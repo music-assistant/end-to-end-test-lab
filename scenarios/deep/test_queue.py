@@ -12,6 +12,7 @@ from scenarios.checks.queue import (
     now_playing_follows,
     resume_advances,
 )
+from scenarios.checks.streams import flow_album_ends_once, flow_rate_switch_ends_once
 
 pytestmark = [
     pytest.mark.deep,
@@ -39,3 +40,13 @@ async def test_next_drops_previous(role: str, ctx: CheckContext) -> None:
 async def test_now_playing_follows(role: str, ctx: CheckContext) -> None:
     """Now playing follows the audio to track 2."""
     await now_playing_follows(ctx, role)
+
+
+async def test_flow_album_ends_once(role: str, ctx: CheckContext) -> None:
+    """In flow mode the album makes each track current once and ends on the last for good."""
+    await flow_album_ends_once(ctx, role)
+
+
+async def test_flow_rate_switch_ends_once(role: str, ctx: CheckContext) -> None:
+    """In flow mode a 44.1 to 48 kHz queue plays each track once and ends on the last for good."""
+    await flow_rate_switch_ends_once(ctx, role)

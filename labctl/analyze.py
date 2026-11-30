@@ -63,6 +63,8 @@ class Track:
     path: str
     freq_hz: float
     duration_s: float
+    # sample rate of the generated file; players and captures still run at 48 kHz
+    rate_hz: int = 48000
 
 
 @dataclass(frozen=True)

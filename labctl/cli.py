@@ -421,6 +421,7 @@ def _test(
     if account_set is None:
         golden = seed.ensure_golden(config, checkout.worktree, ma_image)
         token = seed.prepare_data(golden, checkout.worktree, run.data_dir)
+        seed.ensure_tones(config)
         tracks = len(Manifest.load(REPO_ROOT / "tones" / "manifest.json").tracks)
     else:
         seed.refresh_default_providers(run.data_dir, checkout.worktree)

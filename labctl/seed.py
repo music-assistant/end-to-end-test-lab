@@ -20,6 +20,7 @@ import json
 import secrets
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ import aiohttp
 from music_assistant_client import MusicAssistantClient
 
 from labctl import bootstrap, runs
-from labctl.config import LabConfig
+from labctl.config import REPO_ROOT, LabConfig
 
 TOKEN_FILE = "token"
 SETTINGS_FILE = "settings.json"
@@ -60,6 +61,16 @@ def ensure_golden(config: LabConfig, worktree: Path, ma_image: str) -> Path:
             raise
         shutil.rmtree(build)
     return golden
+
+
+def ensure_tones(config: LabConfig) -> None:
+    """Generate the tone library of this checkout's manifest unless a run already did."""
+    # the generator publishes the directory by renaming a finished build
+    if config.music_dir.is_dir():
+        return
+    # the tones package is not installed with labctl, so the generator runs from the repo root
+    cmd = [sys.executable, "-m", "tones.generate", "--out", str(config.music_dir)]
+    subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
 
 def seed_settings(worktree: Path) -> dict[str, Any]:

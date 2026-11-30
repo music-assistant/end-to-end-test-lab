@@ -22,6 +22,7 @@ from scenarios.checks.players import (
     member_restart_ungroups,
     muted_member_stays_muted,
     pause_holds,
+    stop_sends_teardown,
     volume_after_pause,
     volume_set_audible,
 )
@@ -110,6 +111,13 @@ async def test_pause_holds(role: str, ctx: CheckContext) -> None:
 async def test_disconnect_closes_stream(role: str, ctx: CheckContext) -> None:
     """A stopped player goes unavailable and returns; its queue stops if MA streams to it."""
     await disconnect_closes_stream(ctx, role)
+
+
+@needs_docker
+@pytest.mark.roles("airplay-1")
+async def test_stop_sends_teardown(role: str, ctx: CheckContext) -> None:
+    """Stop sends the AirPlay receiver a TEARDOWN and the receiver ends the session."""
+    await stop_sends_teardown(ctx, role)
 
 
 @pytest.mark.roles(*GROUP_ROLES)
