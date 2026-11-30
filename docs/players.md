@@ -45,7 +45,12 @@ Image `mikebrady/shairport-sync:latest` (5.6.2, AirPlay 2 build, `[images] shair
 `output_rate = 48000`, `output_format = "S16_LE"`, `output_channels = 2`, and
 `audio_backend_buffer_desired_length_in_seconds = 0.15` in `general`: the pipe cannot take back
 what it has written, so with shairport's default of one second a flushed track stays in the
-capture for that second. The image entrypoint
+capture for that second. `log_verbosity = 2` in `diagnostics` makes
+shairport log every RTSP connection, a TEARDOWN (`TEARDOWN (Classic) is stopping a player
+thread`) and the session end after it (`Connection <n>: terminating -- closing RTSP connection
+socket`); a sender that only closes the socket shows `Connection <n>: RTSP closed by client.`
+instead. Level 1 logs none of these. `stop_sends_teardown` reads them from the container log over
+the docker socket. The image entrypoint
 starts dbus, avahi and nqptp; each container has its own IP on the run bridge, so no host
 networking. Pacer without rate limit (shairport output is real time).
 
@@ -259,6 +264,13 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_group_state` (`test_sonos_group`, the first leased Sonos as leader, skipped with one): both Sonos report playing within 15 s of
   `a1t4` starting, next reaches index 1 with both playing and the member still synced, and
   ungroup leaves the member idle and unsynced while the leader plays on.
+- `flow_album_ends_once` and `flow_rate_switch_ends_once` (`scenarios/bench/test_flow.py`, checks
+  in `scenarios/checks/streams.py`, also deep tests on the queue roles): with flow mode on, the
+  10 s album, and the `a5t1 a5t2 a5t3 a5t4` queue whose first two tracks are 44.1 kHz and last two
+  48 kHz (the rate change starts a new flow stream), make each index current once and in order
+  (`current_indexes`), leave playing on the last index within the audio plus 30 s, and do not play
+  again for 10 s after (server#8194: a Sonos restarted the finished flow at 0 s and the queue
+  replayed). A player that does not stream the queue in flow mode skips both.
 - `bench_restart_rediscovers` (`test_restart_rediscovers`, once per run, needs the docker socket of
   the run): after a server restart every leased device is available within 90 s of the server
   answering again, recorded per device as `rediscovered_s_<id>` counted from the restart command,

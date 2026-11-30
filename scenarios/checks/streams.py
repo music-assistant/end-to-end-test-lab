@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import time
@@ -10,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
+import pytest
 from music_assistant_models.enums import EventType, PlaybackState, QueueOption
 from music_assistant_models.errors import MusicAssistantError
 
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
 
 FLOW_ISSUES = ("#4560", "#6570", "#6353")
 FLOW_NEXT_ISSUES = ("server#7147",)
+FLOW_END_ISSUES = ("server#8194",)
 CROSSFADE_ISSUES = ("#4285", "#6440")
 FLOW_CROSSFADE_ISSUES = (*CROSSFADE_ISSUES, "server#8603")
 SEEK_ISSUES = ("#6798", "#6181")
@@ -60,6 +63,8 @@ RADIO_403_ISSUES = ("#6504",)
 
 ALBUM = ("a3t1", "a3t2", "a3t3")
 TWO_TRACKS = ("a1t1", "a1t2")
+# two 44.1 kHz tracks, then two 48 kHz ones: the rate change starts a new flow stream
+RATE_SWITCH = ("a5t1", "a5t2", "a5t3", "a5t4")
 # the server never crossfades two tracks of one album (`allow_crossfade_same_album`)
 CROSSFADE_PAIR = ("a1t1", "a2t1")
 PLAYED_BEFORE_PAUSE_S = 5.0
@@ -80,6 +85,10 @@ CROSSFADE_MODE = "crossfade_mode"
 STANDARD_CROSSFADE = "standard_crossfade"
 
 NO_REPLAY_S = 5.0
+# a Sonos took up to 13 s past the 40 s of audio to end the rate switch queue (2026-11-26)
+FLOW_END_MARGIN_S = 30.0
+# a Sonos that restarted its finished flow stream played again within 2 s of going idle (#8194)
+FLOW_END_SETTLE_S = 10.0
 PLAYED_BEFORE_NEXT_S = 5.0
 # the next skip lands this long before the skipped-to track would end on its own
 NEXT_LEAD_S = 3.0
@@ -233,6 +242,18 @@ async def flow_next_skips_one(ctx: CheckContext, role: str) -> None:
         await stop(ctx, queue_id)
         if restore is not None:
             await set_flow_mode(ctx, role, restore)
+
+
+@check
+async def flow_album_ends_once(ctx: CheckContext, player: str) -> None:
+    """Check a flow mode album makes each track current once, in order, and ends on the last."""
+    await _flow_queue_ends_once(ctx, player, ALBUM)
+
+
+@check
+async def flow_rate_switch_ends_once(ctx: CheckContext, player: str) -> None:
+    """Check a flow queue switching from 44.1 to 48 kHz plays each track once and ends for good."""
+    await _flow_queue_ends_once(ctx, player, RATE_SWITCH)
 
 
 @check
@@ -640,6 +661,106 @@ async def _stays_stopped(ctx: CheckContext, queue_id: str, ended: float) -> None
     except AssertionError:
         return
     raise AssertionError(f"queue played again within {NO_REPLAY_S} s of ending")
+
+
+async def _flow_queue_ends_once(ctx: CheckContext, player: str, tones: tuple[str, ...]) -> None:
+    """Play the tones in flow mode to the end; each must play once and the end must hold."""
+    queue_id = ctx.player_id(player)
+    last = len(tones) - 1
+    with ctx.step("flow_mode_set", FLOW_END_ISSUES):
+        restore = await set_flow_mode(ctx, player, True)
+    try:
+        started = await play(ctx, queue_id, tones, FLOW_END_ISSUES)
+        if not await _streams_flow(ctx, queue_id):
+            pytest.skip(f"{player} does not stream in flow mode")
+        # the replace's first events still carry the previous queue's index
+        first = _recorded_at(ctx, queue_playing(queue_id, 0), started) or started
+        end_timeout = sum(duration(ctx, tone) for tone in tones) + FLOW_END_MARGIN_S
+        ended: float | None = None
+        # a queue that never ends there fails below, after the indexes it went through
+        with contextlib.suppress(AssertionError):
+            event = await ctx.events.wait_for(
+                EventType.QUEUE_UPDATED, _ended_on(queue_id, last), end_timeout, since=first
+            )
+            ended = _recorded_at(ctx, lambda other: other is event, first) or time.time()
+            ctx.record_property("queue_s", round(ended - started, 1))
+            await _sleep_until(ended + FLOW_END_SETTLE_S)
+
+        indexes = _current_indexes(ctx, queue_id, first)
+        ctx.record_property("current_indexes", " ".join(str(index) for index in indexes))
+        with ctx.step("each_current_once", FLOW_END_ISSUES):
+            assert indexes == list(range(len(tones))), (
+                f"current index went {indexes}, expected 0 to {last} once each"
+            )
+        with ctx.step("ends_on_last", FLOW_END_ISSUES):
+            assert ended is not None, (
+                f"queue did not leave playing on index {last} within {end_timeout:.0f} s"
+            )
+            again = _recorded_at(ctx, queue_in(queue_id, "playing"), ended)
+        with ctx.step("stays_ended", FLOW_END_ISSUES):
+            assert again is None, f"queue played again {again - ended:.1f} s after it ended"
+    finally:
+        await stop(ctx, queue_id)
+        if restore is not None:
+            await set_flow_mode(ctx, player, restore)
+
+
+async def _streams_flow(ctx: CheckContext, queue_id: str) -> bool:
+    """Whether the server streams the playing queue in flow mode within 5 s."""
+    deadline = time.monotonic() + COMMAND_TIMEOUT_S
+    while True:
+        queue = await ctx.client.send_command("player_queues/get", queue_id=queue_id)
+        flow = bool(queue and queue["flow_mode"])
+        if flow or time.monotonic() > deadline:
+            ctx.record_property("flow_mode", flow)
+            return flow
+        await asyncio.sleep(POLL_S)
+
+
+def _recorded_at(
+    ctx: CheckContext, predicate: Callable[[MassEvent], bool], since: float
+) -> float | None:
+    """Time the first QUEUE_UPDATED event matching `predicate` was recorded at or after `since`."""
+    return next(
+        (
+            recorded.time
+            for recorded in ctx.events.events
+            if recorded.time >= since
+            and recorded.event.event == EventType.QUEUE_UPDATED
+            and predicate(recorded.event)
+        ),
+        None,
+    )
+
+
+def _ended_on(queue_id: str, index: int) -> Callable[[MassEvent], bool]:
+    """Match a QUEUE_UPDATED event of the queue that left playing on `index`."""
+
+    def ended(event: MassEvent) -> bool:
+        return (
+            event.object_id == queue_id
+            and queue_field(event, "state") != "playing"
+            and queue_field(event, "current_index") == index
+        )
+
+    ended.__name__ = f"queue ended on index {index}"
+    return ended
+
+
+def _current_indexes(ctx: CheckContext, queue_id: str, since: float) -> list[int | None]:
+    """Return the current indexes of the queue's QUEUE_UPDATED events since `since`, merged."""
+    indexes: list[int | None] = []
+    for recorded in ctx.events.events:
+        event = recorded.event
+        if (
+            recorded.time >= since
+            and event.event == EventType.QUEUE_UPDATED
+            and event.object_id == queue_id
+        ):
+            index = queue_field(event, "current_index")
+            if not indexes or indexes[-1] != index:
+                indexes.append(index)
+    return indexes
 
 
 def _tones_after(ctx: CheckContext, role: str, after: float) -> list[Segment]:

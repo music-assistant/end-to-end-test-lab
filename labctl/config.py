@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -12,6 +13,8 @@ from labctl.devices import Device
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
+# the tone generator and manifest; together they name the tone library they produce
+TONE_SOURCES = (REPO_ROOT / "tones" / "generate.py", REPO_ROOT / "tones" / "manifest.json")
 # virtual player kinds a run starts as `<kind>-<n>` roles
 PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd")
 
@@ -100,8 +103,9 @@ class LabConfig:
 
     @property
     def music_dir(self) -> Path:
-        """Generated tone library, bind-mounted read-only at /music/tones."""
-        return self.root / "music" / "tones"
+        """Tone library of this checkout's manifest, bind-mounted read-only at /music/tones."""
+        # one directory per version, so runs of an older checkout keep the library they expect
+        return self.root / "music" / tones_version()
 
     @property
     def cache_dir(self) -> Path:
@@ -164,6 +168,12 @@ def load_config(path: Path | None = None) -> LabConfig:
         ),
         notify_url=raw.get("notify", {}).get("webhook_url") or None,
     )
+
+
+def tones_version() -> str:
+    """Return the hash of the tone generator and manifest that names their tone library."""
+    digest = hashlib.sha256(b"".join(source.read_bytes() for source in TONE_SOURCES))
+    return digest.hexdigest()[:16]
 
 
 def register_account(config_file: Path, name: str, data_dir: Path) -> None:

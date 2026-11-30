@@ -1,4 +1,4 @@
-"""Player checks: sync groups, volume, pause and announcements."""
+"""Player checks: sync groups, volume, pause, announcements, disconnect and stop."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 from music_assistant_models.enums import EventType, PlaybackState, PlayerFeature, QueueOption
 from music_assistant_models.errors import PlayerUnavailableError
 
-from scenarios.checks.containers import restart_role, start_role, stop_role
+from scenarios.checks.containers import restart_role, role_log, start_role, stop_role
 from scenarios.checks.context import check
 from scenarios.checks.queue import (
     CAPTURE_SETTLE_S,
@@ -55,6 +55,7 @@ VOLUME_PAUSE_ISSUES = ("#6633",)
 PAUSE_ISSUES = ("#6614", "#5276", "#2794")
 DISCONNECT_ISSUES = ("#6581", "#6064")
 CLIENT_QUEUE_ISSUES = ("server#7265",)
+TEARDOWN_ISSUES = ("support#6997", "server#7671")
 ANNOUNCE_ISSUES = ("#6179", "#6616", "#4377", "#4791")
 ANNOUNCE_IDLE_ISSUES = ("#3468",)
 ANNOUNCE_SHORT_ISSUES = ("#4008", "#3373", "#4001", "#6663")
@@ -130,6 +131,14 @@ MAX_RESUME_ADVANCE_S = 4.0
 DISCONNECT_TIMEOUT_S = 30.0
 # the server sends a dropped queue's final idle update with the unregister
 CLIENT_QUEUE_IDLE_S = 10.0
+PLAYED_BEFORE_STOP_S = 5.0
+# MA gives airplay-cli up to 2 s to release the receiver before it ends the process
+TEARDOWN_TIMEOUT_S = 5.0
+# what shairport-sync logs at log_verbosity 2 for a TEARDOWN and for the session ending after it
+TEARDOWN_LOGGED = "TEARDOWN"
+SESSION_ENDED_LOGGED = "terminating -- closing RTSP connection socket"
+# what it logs when the sender just closes the socket
+CLOSED_LOGGED = "closed by client"
 ANNOUNCE_MUSIC_VOLUME = 60
 ANNOUNCE_VOLUME = 90
 MUSIC_RESUME_S = 10.0
@@ -591,6 +600,27 @@ async def disconnect_closes_stream(ctx: CheckContext, role: str) -> None:
 
 
 @check
+async def stop_sends_teardown(ctx: CheckContext, role: str) -> None:
+    """Check stop sends the AirPlay receiver a TEARDOWN and the receiver ends the session."""
+    queue_id = ctx.player_id(role)
+    try:
+        await play(ctx, queue_id, (LONG_TONE,), TEARDOWN_ISSUES)
+        await asyncio.sleep(PLAYED_BEFORE_STOP_S)
+        stopped = time.time()
+        await ctx.client.player_queues.stop(queue_id)
+        with ctx.step("teardown_received", TEARDOWN_ISSUES):
+            teardown = await _until_logged(role, TEARDOWN_LOGGED, stopped, TEARDOWN_TIMEOUT_S)
+            ctx.record_property("teardown_s", round(teardown - stopped, 2))
+        with ctx.step("session_ended", TEARDOWN_ISSUES):
+            ended = await _until_logged(
+                role, SESSION_ENDED_LOGGED, teardown, _left(stopped + TEARDOWN_TIMEOUT_S)
+            )
+            ctx.record_property("session_ended_s", round(ended - stopped, 2))
+    finally:
+        await stop(ctx, queue_id)
+
+
+@check
 async def announce_ducks_and_resumes(ctx: CheckContext, role: str) -> None:
     """Check an announcement over music plays, then the music resumes at its volume and place."""
     queue_id = ctx.player_id(role)
@@ -954,6 +984,21 @@ async def _until_ungrouped(ctx: CheckContext, leader: str, member: str) -> None:
 
     ungrouped.__name__ = f"{member} ungrouped from {leader}"
     await until(ungrouped, UNGROUP_TIMEOUT_S, POLL_S)
+
+
+async def _until_logged(role: str, text: str, since: float, timeout: float) -> float:
+    """Poll the role's container log for a line with `text` from `since` on; return its time."""
+    deadline = time.monotonic() + timeout
+    while True:
+        lines = await role_log(role, since)
+        if found := [logged for logged, line in lines if text in line]:
+            return found[0]
+        if time.monotonic() > deadline:
+            closed = [line for _, line in lines if CLOSED_LOGGED in line]
+            raise AssertionError(
+                f"receiver logged no {text!r} within {timeout:.1f} s; closed: {closed or 'none'}"
+            )
+        await asyncio.sleep(POLL_S)
 
 
 def _player(ctx: CheckContext, player_id: str) -> Player:
