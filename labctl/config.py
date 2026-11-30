@@ -13,7 +13,6 @@ from labctl.devices import Device
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
-# the tone generator and manifest; together they name the tone library they produce
 TONE_SOURCES = (REPO_ROOT / "tones" / "generate.py", REPO_ROOT / "tones" / "manifest.json")
 # virtual player kinds a run starts as `<kind>-<n>` roles
 PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd")
