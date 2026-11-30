@@ -49,7 +49,7 @@ def generate(out: Path) -> bool:
         build.rename(out)
     except OSError:
         shutil.rmtree(build)
-        # another run published the same version first; anything else stays for a person
+        # another run published this version first; a different library there is left alone
         if not _holds(out, version):
             msg = f"{out} holds another tone library; remove it first"
             raise FileExistsError(msg) from None
