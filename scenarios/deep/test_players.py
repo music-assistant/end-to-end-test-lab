@@ -13,6 +13,7 @@ from scenarios.checks.players import (
     announce_idle_only_clip,
     announce_short_and_back_to_back,
     disconnect_closes_stream,
+    full_takeover_releases_group,
     group_announce_restores,
     group_plays_in_sync,
     group_skip_intact,
@@ -21,6 +22,8 @@ from scenarios.checks.players import (
     member_removed_keeps_leader,
     member_restart_ungroups,
     muted_member_stays_muted,
+    partial_takeover_stop_taken,
+    partial_takeover_stop_taker,
     pause_holds,
     volume_after_pause,
     volume_set_audible,
@@ -30,6 +33,8 @@ pytestmark = [pytest.mark.deep, pytest.mark.area_players, pytest.mark.timeout(30
 
 # group checks take the role's next index of the same kind as partner
 GROUP_ROLES = ("slim-1", "snap-1", "sendspin-1")
+# takeover checks take the role's next two indexes of the same kind
+TAKEOVER_ROLES = ("slim-1",)
 # the lab Sendspin client has no volume control
 VOLUME_ROLES = ("slim-1", "snap-1")
 needs_docker = pytest.mark.skipif(
@@ -73,6 +78,24 @@ async def test_member_rejoins(role: str, ctx: CheckContext) -> None:
 async def test_member_restart_ungroups(role: str, ctx: CheckContext) -> None:
     """A restarted native group member leaves the group and the leader plays on."""
     await member_restart_ungroups(ctx, role)
+
+
+@pytest.mark.roles(*TAKEOVER_ROLES)
+async def test_full_takeover_releases_group(role: str, ctx: CheckContext) -> None:
+    """A sync group that takes every player of a playing one leaves it idle and inert."""
+    await full_takeover_releases_group(ctx, role)
+
+
+@pytest.mark.roles(*TAKEOVER_ROLES)
+async def test_partial_takeover_stop_taken(role: str, ctx: CheckContext) -> None:
+    """A group left with one player plays on, and stopping it spares the taker."""
+    await partial_takeover_stop_taken(ctx, role)
+
+
+@pytest.mark.roles(*TAKEOVER_ROLES)
+async def test_partial_takeover_stop_taker(role: str, ctx: CheckContext) -> None:
+    """A group left with one player plays on through the taker's stop."""
+    await partial_takeover_stop_taker(ctx, role)
 
 
 @pytest.mark.roles(*VOLUME_ROLES)

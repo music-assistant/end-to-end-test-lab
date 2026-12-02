@@ -54,7 +54,7 @@ The flags pick what runs:
 - `--all`: a gate over everything, `-m gate`: every area and every journey, on every area's roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
 - Devices: one bench run, see Hardware.
-- `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
+- `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin and a third slim) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
 - Nothing of the above: a smoke run, `-m smoke`, no rerun.
 
 With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, and devices go only with `sendspin` players. Several runs exit with the worst exit code; each prints its own id.

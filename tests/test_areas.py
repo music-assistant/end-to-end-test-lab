@@ -34,6 +34,7 @@ def test_all_roles() -> None:
         "snap-1",
         "sendspin-1",
         "slim-2",
+        "slim-3",
         "mpd-1",
     )
 

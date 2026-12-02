@@ -78,7 +78,7 @@ silent and resumes near where it paused, whether the player pauses in place or s
 - `core`: `boot_clean` (providers loaded, roles registered, no error at boot) and `album_plays_through` on `slim-1`.
 - `queue`: `album_plays_through`, `resume_advances`, `now_playing_follows` on airplay, dlna, slim, snap and sendspin.
 - `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` on slim and sendspin.
-- `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`.
+- `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`, and `full_takeover_releases_group`, `partial_takeover_stop_taken`, `partial_takeover_stop_taker` (a sync group taking players of a playing one) on `slim-1` to `slim-3`.
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.
 - `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`).

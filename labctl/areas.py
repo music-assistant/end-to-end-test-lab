@@ -12,7 +12,7 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     CORE_AREA: ("slim-1",),
     "queue": ("airplay-1", "dlna-1", "slim-1", "snap-1", "sendspin-1"),
     "streams": ("slim-1", "sendspin-1"),
-    "players": ("slim-1", "slim-2"),
+    "players": ("slim-1", "slim-2", "slim-3"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
     "library": ("slim-1",),
 }
@@ -36,7 +36,8 @@ ACCOUNT_SET_PROVIDERS = {
 }
 # music areas, one per frozen account provider; selected by --providers, never by --areas
 MUSIC_AREAS = tuple(ACCOUNT_SET_PROVIDERS.values())
-# every role a deep run boots: the deep matrices want two of slim, snap and sendspin
+# every role a deep run boots: the deep matrices want two of slim, snap and sendspin, the
+# sync group takeover checks three of slim
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
@@ -44,6 +45,7 @@ DEEP_ROLES = (
     "dlna-1",
     "slim-1",
     "slim-2",
+    "slim-3",
     "snap-1",
     "snap-2",
     "mpd-1",

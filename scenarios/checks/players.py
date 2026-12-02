@@ -24,6 +24,7 @@ from scenarios.checks.queue import (
     POLL_S,
     START_TIMEOUT_S,
     TAIL_TONE_S,
+    TONE_EDGE_LOSS_S,
     describe,
     duration,
     play,
@@ -48,6 +49,7 @@ GROUP_SKIP_ISSUES = ("server#6611",)
 GROUP_ANNOUNCE_ISSUES = ("#6341", "#6159")
 REJOIN_ISSUES = ("#6191", "#5880")
 RESTART_UNGROUP_ISSUES = ("#6191",)
+TAKEOVER_ISSUES = ("#7306",)
 MUTED_MEMBER_ISSUES = ("#5098",)
 VOLUME_SET_ISSUES = ("#5638",)
 GROUP_VOLUME_ISSUES = ("#4324", "#5202")
@@ -144,6 +146,12 @@ SHORT_CLIP_HEARD_S = 1.0
 # two back-to-back clips are at least this far apart, while one clip is never split this long
 CLIP_MERGE_GAP_S = 0.3
 CHIME_MIN_S = 0.3
+# the group that is taken over plays one tone, the group that takes over others
+TAKEN_TONE = LONG_TONE
+TAKER_TONES = ALBUM
+# a takeover releases the other group at once (0.3 s on dev 9f80172a); a group that held on until
+# the server's 10 s idle grace could still stop the taker meanwhile
+TAKEOVER_TIMEOUT_S = 5.0
 
 
 def partner(role: str) -> str:
@@ -364,6 +372,54 @@ async def member_restart_ungroups(ctx: CheckContext, role: str) -> None:
             await _heard(ctx, role, (LONG_TONE,), ungrouped_at, HEARD_MIN_S, HEARD_TIMEOUT_S)
     finally:
         await _teardown(ctx, leader, member)
+
+
+@check
+async def full_takeover_releases_group(ctx: CheckContext, role: str) -> None:
+    """Check a sync group taking every player of a playing one leaves that one idle and inert."""
+    roles = _trio(role)
+    first, second, third = (ctx.player_id(r) for r in roles)
+    groups: list[str] = []
+    try:
+        with ctx.step("groups", TAKEOVER_ISSUES):
+            taken = await _create_syncgroup(
+                ctx, groups, f"lab taken {role}", (first, second), dynamic=True
+            )
+            taker = await _create_syncgroup(
+                ctx, groups, f"lab taker {role}", (first, second, third), dynamic=False
+            )
+        started = await _play_group(ctx, taken, (TAKEN_TONE,), TAKEOVER_ISSUES, "taken_starts")
+        with ctx.step("taken_plays", TAKEOVER_ISSUES):
+            await _heard(ctx, role, (TAKEN_TONE,), started, HEARD_MIN_S, HEARD_TIMEOUT_S)
+
+        took = await _play_group(ctx, taker, TAKER_TONES, TAKEOVER_ISSUES, "taker_starts")
+        with ctx.step("taken_released", TAKEOVER_ISSUES):
+            await _until_released(ctx, taken, took)
+            await _until_player_sources(ctx, (first, second, third), taker, TAKEOVER_TIMEOUT_S)
+
+        with ctx.step("taker_plays", TAKEOVER_ISSUES):
+            for heard_on in roles:
+                await _heard(ctx, heard_on, TAKER_TONES, took, HEARD_MIN_S, HEARD_TIMEOUT_S)
+
+        with ctx.step("taken_stop_keeps_taker", TAKEOVER_ISSUES):
+            stopped = time.time()
+            await ctx.client.player_queues.stop(taken)
+            for kept_on in roles:
+                await _kept_playing(ctx, taker, kept_on, TAKER_TONES, stopped)
+    finally:
+        await _remove_syncgroups(ctx, groups, (first, second, third))
+
+
+@check
+async def partial_takeover_stop_taken(ctx: CheckContext, role: str) -> None:
+    """Check a group left with one player by a takeover plays on, and its stop spares the taker."""
+    await _partial_takeover(ctx, role, stop_taken=True)
+
+
+@check
+async def partial_takeover_stop_taker(ctx: CheckContext, role: str) -> None:
+    """Check a group left with one player by a takeover plays on through the taker's stop."""
+    await _partial_takeover(ctx, role, stop_taken=False)
 
 
 @check
@@ -717,12 +773,16 @@ async def _group(ctx: CheckContext, leader: str, member: str, issues: tuple[str,
 
 
 async def _play_group(
-    ctx: CheckContext, leader: str, tone_ids: tuple[str, ...], issues: tuple[str, ...]
+    ctx: CheckContext,
+    leader: str,
+    tone_ids: tuple[str, ...],
+    issues: tuple[str, ...],
+    step: str = "starts",
 ) -> float:
     """Like `play`, but any playing index passes, as the server may resume instead of replace."""
     media = await tracks(ctx, tone_ids)
     started = time.time()
-    with ctx.step("starts", issues):
+    with ctx.step(step, issues):
         await ctx.client.player_queues.play_media(leader, media, QueueOption.REPLACE)
         await ctx.events.wait_for(
             EventType.QUEUE_UPDATED, queue_in(leader, "playing"), START_TIMEOUT_S, since=started
@@ -750,6 +810,144 @@ async def _remove_syncgroup(ctx: CheckContext, group_id: str, leader: str, membe
     await _restore_volume(ctx, leader)
     await _restore_volume(ctx, member)
     await _until_ungrouped(ctx, leader, member)
+    await asyncio.sleep(UNGROUP_SETTLE_S)
+
+
+async def _partial_takeover(ctx: CheckContext, role: str, stop_taken: bool) -> None:
+    """Let a fixed pair take the leader and one member of a playing trio, then stop one group."""
+    roles = _trio(role)
+    first, second, third = (ctx.player_id(r) for r in roles)
+    groups: list[str] = []
+    try:
+        with ctx.step("groups", TAKEOVER_ISSUES):
+            taken = await _create_syncgroup(
+                ctx, groups, f"lab taken {role}", (first, second, third), dynamic=True
+            )
+            taker = await _create_syncgroup(
+                ctx, groups, f"lab taker {role}", (first, second), dynamic=False
+            )
+        started = await _play_group(ctx, taken, (TAKEN_TONE,), TAKEOVER_ISSUES, "taken_starts")
+        # the taker must take the leader, not only members
+        with ctx.step("taken_led_by_first", TAKEOVER_ISSUES):
+            for member in (second, third):
+                await _until_synced(ctx, member, first, GROUP_TIMEOUT_S)
+            await _heard(ctx, roles[2], (TAKEN_TONE,), started, HEARD_MIN_S, HEARD_TIMEOUT_S)
+
+        took = await _play_group(ctx, taker, TAKER_TONES, TAKEOVER_ISSUES, "taker_starts")
+        with ctx.step("taken_keeps_third", TAKEOVER_ISSUES):
+            await _until_player(
+                ctx,
+                taken,
+                f"playing on {third} alone",
+                lambda p: p.group_members == [third] and p.playback_state == PlaybackState.PLAYING,
+                TAKEOVER_TIMEOUT_S,
+            )
+            await _kept_playing(ctx, taken, roles[2], (TAKEN_TONE,), took)
+
+        with ctx.step("taker_plays", TAKEOVER_ISSUES):
+            for heard_on in roles[:2]:
+                await _heard(ctx, heard_on, TAKER_TONES, took, HEARD_MIN_S, HEARD_TIMEOUT_S)
+
+        if stop_taken:
+            with ctx.step("taken_stop_keeps_taker", TAKEOVER_ISSUES):
+                stopped = time.time()
+                await ctx.client.player_queues.stop(taken)
+                for kept_on in roles[:2]:
+                    await _kept_playing(ctx, taker, kept_on, TAKER_TONES, stopped)
+        else:
+            with ctx.step("taker_stop_keeps_taken", TAKEOVER_ISSUES):
+                stopped = time.time()
+                await ctx.client.player_queues.stop(taker)
+                await _kept_playing(ctx, taken, roles[2], (TAKEN_TONE,), stopped)
+    finally:
+        await _remove_syncgroups(ctx, groups, (first, second, third))
+
+
+def _trio(role: str) -> tuple[str, str, str]:
+    """Return the role and the next two of its kind: `slim-1` -> `slim-1`, `slim-2`, `slim-3`."""
+    second = partner(role)
+    return role, second, partner(second)
+
+
+async def _create_syncgroup(
+    ctx: CheckContext, groups: list[str], name: str, members: tuple[str, ...], dynamic: bool
+) -> str:
+    """Create a syncgroup player, add it to `groups` and return its id once it lists its members."""
+    group = await ctx.client.players.create_group_player(
+        SYNCGROUP_PROVIDER, name, list(members), dynamic=dynamic
+    )
+    groups.append(group.player_id)
+    await _until_player(
+        ctx,
+        group.player_id,
+        f"members {', '.join(members)}",
+        lambda p: set(p.group_members) == set(members),
+        GROUP_TIMEOUT_S,
+    )
+    return group.player_id
+
+
+async def _until_released(ctx: CheckContext, group_id: str, took: float) -> None:
+    """Fail unless a taken group leaves playing within 5 s of the takeover."""
+    deadline = took + TAKEOVER_TIMEOUT_S
+    while _is_playing(ctx, group_id) and time.time() < deadline:
+        await asyncio.sleep(POLL_S)
+    group = _player(ctx, group_id)
+    assert group.playback_state != PlaybackState.PLAYING, (
+        f"taken group still playing {TAKEOVER_TIMEOUT_S:.0f} s after the takeover,"
+        f" members {list(group.group_members)}"
+    )
+    ctx.record_property("released_s", round(time.time() - took, 1))
+
+
+async def _until_player_sources(
+    ctx: CheckContext, player_ids: tuple[str, ...], source: str, timeout: float
+) -> None:
+    """Poll until every player reports `source` as its active source."""
+
+    def on_source() -> bool:
+        return all(_player(ctx, player_id).active_source == source for player_id in player_ids)
+
+    on_source.__name__ = f"{', '.join(player_ids)} on source {source}"
+    await until(on_source, timeout, POLL_S)
+
+
+async def _kept_playing(
+    ctx: CheckContext, group_id: str, role: str, tone_ids: tuple[str, ...], since: float
+) -> None:
+    """Fail unless the role sounds the group's tones without a gap for 10 s after `since`."""
+    watched = since + LEADER_WATCH_S
+    await _sleep_until(watched + CAPTURE_SETTLE_S)
+    timeline = ctx.capture(role).timeline()
+    gaps = [seg for seg in silences(timeline, since, watched) if seg.duration >= MAX_LEADER_GAP_S]
+    assert not gaps, f"{role} silent: {describe(gaps, since)}"
+    # also fails on another group's tone, or both mixed; a track change costs up to its edge loss
+    covered = sum(
+        min(run.t1, watched) - max(run.t0, since)
+        for run in tone_runs(timeline, tone_ids)
+        if run.t1 > since and run.t0 < watched
+    )
+    other = [seg for seg in _sound(ctx, role, since, watched) if seg.kind not in tone_ids]
+    assert covered >= LEADER_WATCH_S - TONE_EDGE_LOSS_S, (
+        f"{role} sounds its group's tones {covered:.1f} s: {describe(other, since)}"
+    )
+    state = _player(ctx, group_id).playback_state
+    assert state == PlaybackState.PLAYING, f"group {group_id} {state}"
+
+
+async def _remove_syncgroups(
+    ctx: CheckContext, group_ids: list[str], player_ids: tuple[str, ...]
+) -> None:
+    """Stop and delete syncgroup players, then wait until their players are ungrouped."""
+    try:
+        for group_id in group_ids:
+            await stop(ctx, group_id)
+    finally:
+        for group_id in group_ids:
+            await ctx.client.players.remove_group_player(group_id)
+    leader, *members = player_ids
+    for member in members:
+        await _until_ungrouped(ctx, leader, member)
     await asyncio.sleep(UNGROUP_SETTLE_S)
 
 
