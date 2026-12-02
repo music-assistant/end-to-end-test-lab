@@ -7,7 +7,7 @@ import os
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 from music_assistant_models.enums import EventType, PlaybackState, QueueOption
@@ -65,7 +65,12 @@ PLAYED_BEFORE_PAUSE_S = 5.0
 # track 1 plays this long before the seek, so the seek does not race the start
 PLAYED_BEFORE_SEEK_S = 3.0
 
-FLOW_MODE = "flow_mode"
+# the settings that make a player play a queue as one stream, each with the value that does so:
+# the playback method, and the flow mode switch of a server from before that setting
+FLOW_SETTINGS: tuple[tuple[str, str | bool], ...] = (
+    ("playback_method", "continuous"),
+    ("flow_mode", True),
+)
 # protocol outputs show their settings on the visible player as `<protocol id>||protocol||<key>`
 PROTOCOL_KEY_SPLITTER = "||protocol||"
 QUEUES_DOMAIN = "player_queues"
@@ -598,20 +603,22 @@ async def radio_403_rejected(ctx: CheckContext, role: str) -> None:
         await stop(ctx, queue_id)
 
 
-async def set_flow_mode(ctx: CheckContext, role: str, enabled: bool) -> bool | None:
-    """Set flow mode on the role's player; return the old value, None when it has no flow mode."""
+async def set_flow_mode(
+    ctx: CheckContext, role: str, wanted: Literal[True] | dict[str, str | bool]
+) -> dict[str, str | bool] | None:
+    """Switch the role's player to flow mode (True) or to `wanted`; return what to put back."""
     player_id = ctx.player_id(role)
-    values = await _flow_mode_values(ctx, player_id)
-    ctx.record_property("flow_mode_keys", ", ".join(values) or "none")
-    if not values:
+    previous = await _flow_settings(ctx, player_id)
+    ctx.record_property("flow_mode_keys", ", ".join(previous) or "none")
+    if wanted is True:
+        wanted = {key: flow_value(key) for key in previous}
+    # a player without the setting, or with flow mode as its only choice, is left as it is
+    if previous == wanted:
         return None
-    previous = next(iter(values.values()))
-    await ctx.client.send_command(
-        "config/players/save", player_id=player_id, values=dict.fromkeys(values, enabled)
-    )
-    stored = await _flow_mode_values(ctx, player_id)
-    unchanged = {key: value for key, value in stored.items() if value != enabled}
-    assert not unchanged, f"flow mode {enabled} did not stick on {player_id}: {unchanged}"
+    await ctx.client.send_command("config/players/save", player_id=player_id, values=wanted)
+    stored = await _flow_settings(ctx, player_id)
+    unchanged = {key: value for key, value in stored.items() if value != wanted.get(key)}
+    assert not unchanged, f"flow mode settings did not stick on {player_id}: {unchanged}"
 
     def available() -> bool:
         player = ctx.client.players.get(player_id)
@@ -621,19 +628,33 @@ async def set_flow_mode(ctx: CheckContext, role: str, enabled: bool) -> bool | N
     return previous
 
 
+def flow_settings(config_values: dict[str, Any]) -> dict[str, str | bool]:
+    """Return the value of each setting that decides flow mode, protocol outputs included."""
+    for setting, _ in FLOW_SETTINGS:
+        found = {
+            key: entry["default_value"] if entry["value"] is None else entry["value"]
+            for key, entry in config_values.items()
+            if key == setting or key.endswith(PROTOCOL_KEY_SPLITTER + setting)
+        }
+        if found:
+            return found
+    return {}
+
+
+def flow_value(key: str) -> str | bool:
+    """Return the value that switches flow mode on for the setting a key belongs to."""
+    return next(value for setting, value in FLOW_SETTINGS if key.endswith(setting))
+
+
 def radio_url(path: str) -> str:
     """URL of a path on the lab radio."""
     return os.environ["LAB_RADIO_URL"] + path
 
 
-async def _flow_mode_values(ctx: CheckContext, player_id: str) -> dict[str, bool]:
-    """Return the stored flow mode per flow mode key of the player, protocol outputs included."""
+async def _flow_settings(ctx: CheckContext, player_id: str) -> dict[str, str | bool]:
+    """Return the flow mode settings of a player as the server holds them."""
     config = await ctx.client.send_command("config/players/get", player_id=player_id)
-    return {
-        key: bool(entry["default_value"] if entry["value"] is None else entry["value"])
-        for key, entry in config["values"].items()
-        if key == FLOW_MODE or key.endswith(PROTOCOL_KEY_SPLITTER + FLOW_MODE)
-    }
+    return flow_settings(config["values"])
 
 
 async def _record_flow_mode(ctx: CheckContext, queue_id: str) -> None:
