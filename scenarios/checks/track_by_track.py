@@ -48,8 +48,9 @@ RATES_ALBUM = "Rates Album"
 RATE_TONES = (("a3t1", 44100), ("a3t2", 96000), ("a3t3", 48000))
 FILESYSTEM_DOMAIN = "filesystem_local"
 SCAN_TIMEOUT_S = 30.0
-# the queue waits 1 s at the end of a track, then the player opens the next stream
-MAX_TRACK_GAP_S = 5.0
+# the queue waits 1 s at the end of a track, then the player opens the next stream: 1.6-1.7 s on
+# MPD; a player whose end is only seen by its 5 s poll gives up to 5 s
+MAX_TRACK_GAP_S = 3.0
 # commands land this long before the end of the track, inside the server's 5 s end margin
 COMMAND_BEFORE_END_S = 2.5
 # well past the 1 s the queue waits before it starts the next track
