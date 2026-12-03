@@ -141,7 +141,8 @@ async def track_by_track_holds_at_the_end(ctx: CheckContext, role: str) -> None:
                     COMMAND_TIMEOUT_S,
                     since=commanded,
                 )
-                await _holds(ctx, queue_id, commanded)
+                # held from here: updates of the playing queue still arrive as the command lands
+                await _holds(ctx, queue_id, time.time())
                 queue = ctx.client.player_queues.get(queue_id)
                 assert queue is not None, f"queue {queue_id} unknown"
                 assert queue.current_index == 0, f"queue moved to index {queue.current_index}"
