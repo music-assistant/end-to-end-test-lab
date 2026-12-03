@@ -163,7 +163,16 @@ async def _set_track_by_track(ctx: CheckContext, role: str) -> dict[str, str | b
     config = await ctx.client.send_command("config/players/get", player_id=ctx.player_id(role))
     keys = [key for key in config["values"] if key.split("||")[-1] == "playback_method"]
     assert keys, "the player has no playback method setting"
-    return await set_flow_mode(ctx, role, dict.fromkeys(keys, TRACK_BY_TRACK))
+    offered = [
+        key
+        for key in keys
+        if any(
+            option["value"] == TRACK_BY_TRACK and not option.get("disabled")
+            for option in config["values"][key]["options"]
+        )
+    ]
+    assert offered, f"this server does not offer track by track on {role}: {', '.join(keys)}"
+    return await set_flow_mode(ctx, role, dict.fromkeys(offered, TRACK_BY_TRACK))
 
 
 async def _rate_tracks(ctx: CheckContext) -> list[Track]:
