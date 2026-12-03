@@ -617,7 +617,9 @@ async def set_flow_mode(
         return None
     await ctx.client.send_command("config/players/save", player_id=player_id, values=wanted)
     stored = await _flow_settings(ctx, player_id)
-    unchanged = {key: value for key, value in stored.items() if value != wanted.get(key)}
+    unchanged = {
+        key: value for key, value in stored.items() if key in wanted and value != wanted[key]
+    }
     assert not unchanged, f"flow mode settings did not stick on {player_id}: {unchanged}"
 
     def available() -> bool:

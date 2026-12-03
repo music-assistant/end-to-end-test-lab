@@ -90,13 +90,13 @@ async def test_radio_403_rejected(role: str, ctx: CheckContext) -> None:
     await radio_403_rejected(ctx, role)
 
 
-@pytest.mark.roles("mpd-1")
+@pytest.mark.roles("mpd-1", "dlna-1", "slim-1")
 async def test_track_by_track_plays_through(role: str, ctx: CheckContext) -> None:
     """Tracks of three sample rates play in order, each started by the queue."""
     await track_by_track_plays_through(ctx, role)
 
 
-@pytest.mark.roles("mpd-1")
+@pytest.mark.roles("mpd-1", "dlna-1", "slim-1")
 async def test_track_by_track_holds_at_the_end(role: str, ctx: CheckContext) -> None:
     """A stop and a pause just before the end of a track do not start the next one."""
     await track_by_track_holds_at_the_end(ctx, role)
