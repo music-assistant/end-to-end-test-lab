@@ -19,6 +19,10 @@ from scenarios.checks.streams import (
     short_file_plays,
     stop_after_end_position,
 )
+from scenarios.checks.track_by_track import (
+    track_by_track_holds_at_the_end,
+    track_by_track_plays_through,
+)
 
 pytestmark = [
     pytest.mark.deep,
@@ -84,3 +88,15 @@ async def test_radio_hls_plays(role: str, ctx: CheckContext) -> None:
 async def test_radio_403_rejected(role: str, ctx: CheckContext) -> None:
     """A stream that answers 403 is refused at once and the player stays silent."""
     await radio_403_rejected(ctx, role)
+
+
+@pytest.mark.roles("mpd-1")
+async def test_track_by_track_plays_through(role: str, ctx: CheckContext) -> None:
+    """Tracks of three sample rates play in order, each started by the queue."""
+    await track_by_track_plays_through(ctx, role)
+
+
+@pytest.mark.roles("mpd-1")
+async def test_track_by_track_holds_at_the_end(role: str, ctx: CheckContext) -> None:
+    """A stop and a pause just before the end of a track do not start the next one."""
+    await track_by_track_holds_at_the_end(ctx, role)
