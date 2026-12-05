@@ -30,7 +30,7 @@ nightly, agents that gate PRs, and anyone reproducing a player bug against virtu
 | `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `bench/`; markers `gate`, `deep`, `smoke`, `music`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |
 | `tests/` | unit tests for the lab code itself (synthetic data only) |
 | `config/` | `lab.example.toml` (tracked) and `lab.toml` (untracked, house-specific) |
-| `deploy/` | VM bootstrap, systemd unit, docker daemon config |
+| `deploy/` | VM bootstrap, systemd units and timers, docker daemon config |
 | `docs/` | runbook, per-player verified flags, PR gate map |
 
 House-specific values (IPs, account dirs, secrets) live only in `config/lab.toml` and

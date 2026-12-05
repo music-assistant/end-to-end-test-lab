@@ -34,6 +34,11 @@ potoken = "brainicism/bgutil-ytdlp-pot-provider:latest"
 [secrets]
 app_vars_file = "/srv/lab/secrets/app_vars.json"
 
+[notify]
+# Webhook the lab POSTs notifications to as JSON with `title` and `message` (the Soloist canary's
+# report on a new build); empty for none.
+webhook_url = ""
+
 [hardware]
 # Shared macvlan network device runs join, on VLAN 50; `lab hw init` creates it and the host shim.
 network = "lab-hw"

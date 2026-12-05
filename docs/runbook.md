@@ -377,6 +377,20 @@ ssh lab 'journalctl -u lab-gc'
 ssh lab 'docker ps'              # leftover lab-<run id> projects point at forgotten --keep runs
 ```
 
+Soloist canary. Spotify replaces the Soloist build on its CDN without notice and serves only the newest one per architecture. A new Music Assistant setup downloads whatever is newest, while an existing install, such as an account set's, only looks for a new build once its own is 76 days old, so the music runs would keep testing an old build. The `lab-soloist-canary.timer` runs `labctl soloist-canary` as `lab` at 07:00 and 19:00 (`Persistent=true`). It sends a `HEAD` for the x86_64 archive and compares its etag with the build stored in `/srv/lab/soloist-canary/state.json`; the first call only stores the current build. On a new etag it:
+
+1. downloads the archive into a new temporary directory, reads `soloist --version` and `CHANGELOG.md`, and deletes the directory again: Spotify forbids redistributing the archive, so the lab keeps neither archive nor binary;
+2. takes the Spotify account set's lease (`--providers spotify` resolves the set) and deletes the set's install, `data/soloist/`, so the server downloads the new build itself as a new setup does, then runs the set's music scenarios on `dev` under that lease;
+3. runs the same on `stable`, on the build the first run installed;
+4. stores the new build and POSTs one message as JSON with `title` and `message` to `[notify] webhook_url` in `lab.toml`: the version, its build date, the headings the changelog gained, a line when the set does not run the new build after the first run, and each run's outcome and id. Without a URL, or when the POST fails, the message is only printed.
+
+The canary's runs show as `music <ref> <set> canary` in `lab status` and `lab runs`, wait in the queue for the set like any run, and keep their run directories. A failed CDN request, download or version read ends the call before anything is stored, so the next tick tries again; failed runs do not, the message reports them. A lock in the state directory makes a second call exit at once while one is running. `labctl soloist-canary --test` on the VM (or `lab soloist-canary --test`) gates the current build as if it were new, stores nothing and titles the message `Test: ...`.
+
+```
+ssh lab 'systemctl list-timers lab-soloist-canary.timer'
+ssh lab 'journalctl -u lab-soloist-canary'
+```
+
 Images. The server image `lab/ma:<tag>` is rebuilt by every `lab run` with `--pull`, so a tag-only base such as `server:stable` moves to its latest release; it is a cached no-op unless the base or `images/ma/entrypoint.sh` changed. The players image is not: rebuild it after a change to `images/players/` (its first stage builds snapclient 0.31 from source with `snapclient-file-player-alive.patch`, see the Dockerfile; drop the stage once the snapclient package the image installs carries the fix), to `labctl/pacer.py` or `labctl/sendspin_client.py`, or to the dependencies in `pyproject.toml` (the tests run from the venv baked into it), otherwise the old code runs (the first AirPlay run after a pacer change died on a missing FIFO). Scenarios and `labctl` are copied from the synced repo into the run's `src/` when the run is created and need no rebuild.
 
 Nightly digest. The nightly image is pinned in `[images] nightly` in `/srv/lab/src/config/lab.toml`. To move it, pull the tag, read the digest, edit the line, then prewarm:

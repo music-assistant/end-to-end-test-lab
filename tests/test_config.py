@@ -18,6 +18,8 @@ def test_example_config_loads() -> None:
     assert cfg.devices["sonos-1"].provider == "sonos"
     assert cfg.hardware is not None
     assert cfg.hardware.network == "lab-hw"
+    assert cfg.notify_url is None
+    assert cfg.soloist_canary_dir == Path("/srv/lab/soloist-canary")
 
 
 def test_device_id_with_player_kind_rejected(tmp_path: Path) -> None:
@@ -59,3 +61,11 @@ def test_unregister_account(tmp_path: Path) -> None:
     assert load_config(path).accounts == {"apple-a": apple}
     removed = [line for line in example.splitlines() if line not in path.read_text().splitlines()]
     assert removed == []
+
+
+def test_notify_url(tmp_path: Path) -> None:
+    """A filled-in webhook URL is the notify URL."""
+    path = tmp_path / "lab.toml"
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    path.write_text(example.replace('webhook_url = ""', 'webhook_url = "http://hook.test/x"'))
+    assert load_config(path).notify_url == "http://hook.test/x"

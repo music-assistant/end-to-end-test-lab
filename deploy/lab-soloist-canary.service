@@ -1,0 +1,13 @@
+[Unit]
+Description=Music Assistant lab: gate a new Soloist build on the Spotify account set
+ConditionPathExists=/srv/lab/src/.venv/bin/labctl
+Wants=network-online.target
+After=network-online.target labd.service
+
+[Service]
+Type=oneshot
+User=lab
+Environment=LAB_CONFIG=/srv/lab/src/config/lab.toml
+ExecStart=/srv/lab/src/.venv/bin/labctl soloist-canary
+# like Ctrl-C, SIGINT tears a run down and releases its lease; SIGTERM would leave it up
+KillSignal=SIGINT

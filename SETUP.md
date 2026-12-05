@@ -217,7 +217,8 @@ agent (enabled only under QEMU or KVM); installs `deploy/daemon.json` (run bridg
 logs capped); adds `lab` to the docker group; creates the `/srv/lab` tree (`runs refs golden
 accounts music/tones cache secrets`, secrets mode 0700); builds the labctl venv at
 `/srv/lab/src/.venv` with the `test` and `scenarios` extras; installs and enables `labd.service`
-(lease broker) and `lab-gc.timer` (hourly cleanup). `labd` restart-loops until the config exists,
+(lease broker), `lab-gc.timer` (hourly cleanup) and `lab-soloist-canary.timer` (twice daily
+check for a new Soloist build, see the runbook). `labd` restart-loops until the config exists,
 which the next step fixes.
 
 ## 6. Lab configuration
@@ -238,8 +239,8 @@ bin/lab status            # capacity: 0/2 in use
 
 Keys that matter: `[vm] host`, `[broker] capacity` (concurrent runs; 2 fits a 4 vCPU, 8 GB VM, 4 an 8 vCPU, 16 GB one: measured 2026-10-28 at about 0.3 core and 0.7 GB per run plus bootstrap bursts),
 `[images] nightly` pinned by digest and `stable` by tag (every run pulls it), the `shairport` and
-`potoken` sidecar images, `[secrets] app_vars_file`, and `[accounts]`, which `lab accounts
-freeze` fills.
+`potoken` sidecar images, `[secrets] app_vars_file`, `[accounts]`, which `lab accounts
+freeze` fills, and `[notify] webhook_url`, where the Soloist canary sends its report.
 
 ## 7. Images, mirror and tone library
 
@@ -370,7 +371,8 @@ sudo install -m 0600 -o lab -g lab "$HOME/.ssh/authorized_keys" /home/lab/.ssh/
 ```
 
 Creating `lab` is the recommended path. To run as the Lima user instead, edit `User=` in
-`deploy/labd.service` and `deploy/lab-gc.service` before section 5, and bootstrap with
+`deploy/labd.service`, `deploy/lab-gc.service` and `deploy/lab-soloist-canary.service` before
+section 5, and bootstrap with
 `sudo LAB_USER=<lima user> /srv/lab/src/deploy/bootstrap-vm.sh`.
 
 Then continue at section 5. Skip sections 1 and 2, and the LAN checks of section 4; keep the
@@ -398,6 +400,7 @@ machine, so the URL `bin/lab accounts init` prints opens as is. Untested.
 /srv/lab/cache/          uv cache (the only part mounted into servers) and cliairplay binaries
 /srv/lab/secrets/        app_vars.json, mode 0700
 /srv/lab/labd.sock       broker socket; /srv/lab/state.json its persisted leases and queue
+/srv/lab/soloist-canary/ last Soloist build the canary saw (state.json) and its lock
 ```
 
 Outside the VM: the VM definition on the hypervisor, the bridge backup if you made one, and the
