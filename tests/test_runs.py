@@ -244,8 +244,8 @@ def test_run_json_round_trip(config: LabConfig) -> None:
     assert (loaded.areas, loaded.deep, loaded.purpose) == (("queue",), True, "gate dev queue")
 
 
-def test_fresh_run_mounts_docker_socket(config: LabConfig, tmp_path: Path) -> None:
-    """A run without an account set hands the tests container the docker socket and project."""
+def test_runs_mount_docker_socket(config: LabConfig, tmp_path: Path) -> None:
+    """Fresh and music runs hand the tests container the docker socket and their project."""
     tests = render(config, "slim")["tests"]
     assert "/var/run/docker.sock:/var/run/docker.sock" in tests["volumes"]  # type: ignore[operator]
     assert tests["environment"]["LAB_COMPOSE_PROJECT"] == "lab-r1"  # type: ignore[index]
@@ -254,8 +254,8 @@ def test_fresh_run_mounts_docker_socket(config: LabConfig, tmp_path: Path) -> No
     config = dataclasses.replace(config, app_vars_file=app_vars)
     run = runs.Run("r1", config.runs_dir / "r1", ("slim-1",), tmp_path / "data")
     music = runs.render_compose(run, config, Path("/wt"), "img", "tok", MUSIC)["services"]["tests"]
-    assert not any("docker.sock" in volume for volume in music["volumes"])
-    assert "LAB_COMPOSE_PROJECT" not in music["environment"]
+    assert "/var/run/docker.sock:/var/run/docker.sock" in music["volumes"]
+    assert music["environment"]["LAB_COMPOSE_PROJECT"] == "lab-r1"
 
 
 def test_fresh_run_music_folders(config: LabConfig) -> None:
