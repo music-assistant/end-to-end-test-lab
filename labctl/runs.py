@@ -328,14 +328,14 @@ def render_compose(
             f"{run.data_dir}:{TESTS_DATA_DIR}:ro",
         ],
     }
+    # scenarios stop, restart and run commands in the server and player containers through the
+    # docker engine API
+    tests["volumes"].append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}")
+    tests["environment"]["LAB_COMPOSE_PROJECT"] = run.project
     if run.account_data is None:
         radio_host = service_host(run, RADIO_SERVICE)
         tests["environment"]["LAB_RADIO_URL"] = f"http://{radio_host}:{RADIO_PORT}"
         tests["depends_on"] = {RADIO_SERVICE: {"condition": "service_healthy"}}
-        # scenarios stop and restart the server and player containers through the docker
-        # engine API
-        tests["volumes"].append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}")
-        tests["environment"]["LAB_COMPOSE_PROJECT"] = run.project
     else:
         # the Soloist engine's WebSocket listens on the server's loopback and publishes its
         # port in the data dir, so music scenarios share the server's network namespace
@@ -358,6 +358,24 @@ def render_compose(
     if volumes:
         project["volumes"] = volumes
     return project
+
+
+def sendspin_command(role: str, server: str, identity_scope: str) -> list[str]:
+    """Return the command of the headless Sendspin client of `role`, capturing to /captures.
+
+    The player id follows from `identity_scope` and the role, see `Run.identity_scope`.
+    """
+    return [
+        "lab-sendspin",
+        "--role",
+        role,
+        "--dir",
+        "/captures",
+        "--server",
+        server,
+        "--identity",
+        f"{identity_scope}-{role}",
+    ]
 
 
 def service_host(run: Run, service: str) -> str:
@@ -614,17 +632,7 @@ def _sendspin_service(run: Run, role: str) -> dict[str, Any]:
     """Headless Sendspin client that writes its own capture."""
     return {
         "image": PLAYERS_IMAGE,
-        "command": [
-            "lab-sendspin",
-            "--role",
-            role,
-            "--dir",
-            "/captures",
-            "--server",
-            service_host(run, "ma"),
-            "--identity",
-            f"{run.identity_scope}-{role}",
-        ],
+        "command": sendspin_command(role, service_host(run, "ma"), run.identity_scope),
         "volumes": [f"{run.captures_dir}:/captures"],
         "stop_grace_period": f"{STOP_TIMEOUT_S}s",
     }

@@ -36,6 +36,8 @@ COMPOSE_FILE = "compose.yml"
 FIRST_LOGIN_PORT = 8095
 LOGIN_PORTS = 100
 STOP_TIMEOUT_S = 30
+# the player music runs play on by default, see plan.py
+STAGE_ROLE = "sendspin-1"
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,10 @@ def _write_login(
     else:
         project["networks"] = {"default": {"name": _project(name)}}
     project["services"] = {"ma": {**runs.with_app_vars(config, ma), "restart": "unless-stopped"}}
-    if not host_network:
+    if host_network:
+        # a Spotify Connect plugin advertises its device for pairing only while its player is up
+        project["services"][STAGE_ROLE] = _stage_player(name)
+    else:
         # unreachable by service name from a host-network server; only YT Music needs it
         project["services"][runs.POTOKEN_SERVICE] = {
             **runs.potoken_service(config),
@@ -227,6 +232,18 @@ def _write_login(
     meta.write_text(json.dumps({"sha": checkout.sha, "ref": checkout.ref, "url": url}) + "\n")
     (directory / COMPOSE_FILE).write_text(yaml.safe_dump(project, sort_keys=False))
     return url
+
+
+def _stage_player(name: str) -> dict[str, Any]:
+    """Return the set's stage player for a host-network login instance; it keeps no audio."""
+    captures = [f"/captures/{STAGE_ROLE}.{suffix}" for suffix in ("pcm", "stamps")]
+    return {
+        "image": runs.PLAYERS_IMAGE,
+        "command": runs.sendspin_command(STAGE_ROLE, "127.0.0.1", name),
+        "network_mode": "host",
+        "volumes": [f"/dev/null:{capture}" for capture in captures],
+        "restart": "unless-stopped",
+    }
 
 
 def _reset_login_settings(settings: dict[str, Any]) -> None:
