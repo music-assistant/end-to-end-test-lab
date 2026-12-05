@@ -1,0 +1,9 @@
+[Unit]
+Description=Twice daily check for a new Soloist build
+
+[Timer]
+OnCalendar=*-*-* 07,19:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

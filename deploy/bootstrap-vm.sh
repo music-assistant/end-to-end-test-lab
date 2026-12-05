@@ -46,7 +46,8 @@ if [ -f "$SRC/pyproject.toml" ]; then
   sudo -u "$LAB_USER" bash -c "cd '$SRC' && .venv/bin/pip install -q -e '.[test,scenarios]'"
 fi
 
-install -m 0644 "$HERE/labd.service" "$HERE/lab-gc.service" "$HERE/lab-gc.timer" /etc/systemd/system/
+install -m 0644 "$HERE/labd.service" "$HERE/lab-gc.service" "$HERE/lab-gc.timer" \
+  "$HERE/lab-soloist-canary.service" "$HERE/lab-soloist-canary.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now labd lab-gc.timer || true
+systemctl enable --now labd lab-gc.timer lab-soloist-canary.timer || true
 echo "bootstrap done"

@@ -8,13 +8,16 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from collections.abc import Coroutine, Iterator
+from dataclasses import replace
+from http.client import HTTPException
 from typing import Any
 
 import click
 
-from labctl import accounts, areas, bootstrap, flakes, hardware, refs, runs, seed
+from labctl import accounts, areas, bootstrap, canary, flakes, hardware, refs, runs, seed
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, config_path, load_config
@@ -194,6 +197,33 @@ def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
         click.echo(f"removed worktree {path.name}")
 
 
+# the lab-soloist-canary timer runs it, not people
+@cli.command("soloist-canary", hidden=True)
+@click.option(
+    "--test",
+    is_flag=True,
+    help="Gate the current build as if it were new, store nothing and title the message a test.",
+)
+@click.pass_obj
+def soloist_canary(config: LabConfig, test: bool) -> None:
+    """Gate a new Soloist build on the Spotify account set and notify; the first call records it."""
+    try:
+        with canary.locked(config.soloist_canary_dir):
+            _soloist_canary(config, test)
+    except canary.Busy:
+        click.echo("another soloist canary is running")
+    except (
+        HTTPException,
+        KeyError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+    ) as err:
+        raise click.ClickException(str(err)) from err
+
+
 @cli.group("accounts")
 def accounts_group() -> None:
     """Account sets for music runs: log in once on a login instance, then freeze the data dir."""
@@ -349,6 +379,13 @@ def _execute(
 ) -> tuple[runs.Run, refs.Checkout, int]:
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
+    run, checkout = _create_run(config, ref, spec)
+    exit_code = _test(config, lease, run, checkout, spec.account_set, selection, keep, started)
+    return run, checkout, exit_code
+
+
+def _create_run(config: LabConfig, ref: str, spec: RunSpec) -> tuple[runs.Run, refs.Checkout]:
+    """Check out `ref` and create a run for `spec`."""
     account_set = spec.account_set
     if account_set is not None and accounts.is_open(config, account_set):
         msg = f"account set {account_set} has a login instance, freeze it first"
@@ -365,8 +402,7 @@ def _execute(
             spec.devices,
             spec.purpose,
         )
-    exit_code = _test(config, lease, run, checkout, account_set, selection, keep, started)
-    return run, checkout, exit_code
+    return run, checkout
 
 
 def _rerun(
@@ -456,6 +492,78 @@ def _test(
         if junit.exists() and (lines := known_red_lines(runs.testcases(junit))):
             click.echo("\n".join(lines))
     return exit_code
+
+
+def _soloist_canary(config: LabConfig, test: bool) -> None:
+    """Compare the CDN's Soloist build with the stored one; gate, store and report a new one."""
+    account_set = _spotify_set(config)
+    state_file = config.soloist_canary_dir / canary.STATE_FILE
+    stored = canary.load_state(state_file)
+    etag = canary.remote_etag()
+    change = canary.compare(stored, etag)
+    if change is canary.Change.SAME and not test:
+        click.echo(f"soloist build unchanged, etag {etag}")
+        return
+    build = canary.fetch_build()
+    if change is canary.Change.FIRST and not test:
+        canary.save_state(state_file, build)
+        click.echo(f"recorded the current soloist build: {build.version_line}")
+        return
+    click.echo(f"new soloist build: {build.version_line}")
+    dev = _canary_gate(config, "dev", account_set, fresh_install=True)
+    installed = canary.installed_version(config.accounts[account_set])
+    stable = _canary_gate(config, "stable", account_set)
+    if not test:
+        canary.save_state(state_file, build)
+    title, text = canary.message(build, stored, (dev, stable), installed, test)
+    click.echo(f"{title}\n{text}")
+    _notify(config, title, text)
+
+
+def _canary_gate(
+    config: LabConfig, ref: str, account_set: str, fresh_install: bool = False
+) -> canary.Gate:
+    """Run the music scenarios of `account_set` on `ref`, first deleting its Soloist if asked."""
+    selected = areas.Providers(account_sets=(account_set,))
+    (spec,) = plan(ref, selected, (), False, False, False, None, config.accounts)
+    spec = replace(spec, purpose=f"{spec.purpose} canary")
+    names = [account_resource(account_set)]
+    run: runs.Run | None = None
+    try:
+        with _client(config).lease_sync(spec.purpose, ref, names, _print_position) as lease:
+            if fresh_install:
+                # a login instance runs the set's Soloist
+                if accounts.is_open(config, account_set):
+                    msg = f"account set {account_set} has a login instance"
+                    raise RuntimeError(msg)
+                canary.remove_install(config.accounts[account_set])
+            started = time.monotonic()
+            run, checkout = _create_run(config, ref, spec)
+            selection = runs.Selection(spec.marker)
+            exit_code = _test(config, lease, run, checkout, account_set, selection, False, started)
+    except (subprocess.CalledProcessError, RuntimeError, OSError, BrokerError) as err:
+        # a run that failed before its tests keeps its dir, with the server log
+        return canary.Gate(ref, run.id if run else None, error=str(err))
+    junit = run.dir / "junit.xml"
+    totals = runs.junit_totals(junit) if junit.exists() else None
+    return canary.Gate(ref, run.id, exit_code, totals)
+
+
+def _spotify_set(config: LabConfig) -> str:
+    """Return the frozen account set `--providers spotify` resolves to."""
+    (account_set,) = areas.parse_providers("spotify", config.accounts, config.devices).account_sets
+    return account_set
+
+
+def _notify(config: LabConfig, title: str, text: str) -> None:
+    """Send a notification to the [notify] webhook; a failure is only logged."""
+    if config.notify_url is None:
+        click.echo("no [notify] webhook_url in lab.toml, not notifying")
+        return
+    try:
+        canary.notify(config.notify_url, title, text)
+    except (HTTPException, OSError) as err:
+        click.echo(f"notification failed: {err}")
 
 
 def _parse_areas(area_csv: str) -> tuple[str, ...]:

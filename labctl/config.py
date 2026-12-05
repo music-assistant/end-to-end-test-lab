@@ -54,6 +54,8 @@ class LabConfig:
     host: str = "127.0.0.1"
     devices: dict[str, Device] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
+    # webhook the lab POSTs its notifications to, as JSON with `title` and `message`
+    notify_url: str | None = None
 
     @property
     def runs_dir(self) -> Path:
@@ -90,6 +92,11 @@ class LabConfig:
         """Flake ledger: one JSON line per rerun test of a gate run."""
         return self.root / "flakes.jsonl"
 
+    @property
+    def soloist_canary_dir(self) -> Path:
+        """The Soloist canary's last seen build and its lock."""
+        return self.root / "soloist-canary"
+
 
 def config_path() -> Path:
     """Return the config file in use; `LAB_CONFIG` overrides the default location."""
@@ -121,6 +128,7 @@ def load_config(path: Path | None = None) -> LabConfig:
         host=raw["vm"]["host"],
         devices=_devices(raw.get("devices", {})),
         hardware=HardwareConfig(**hardware) if hardware is not None else None,
+        notify_url=raw.get("notify", {}).get("webhook_url") or None,
     )
 
 
