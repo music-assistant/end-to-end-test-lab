@@ -229,7 +229,8 @@ def _gate_line(gate: Gate) -> str:
     """Return one gate's line of the message."""
     if gate.error is not None:
         error = gate.error.splitlines()[0] if gate.error else ""
-        return f"{gate.ref}: ERROR {error[:MAX_ERROR_CHARS]}"
+        line = f"{gate.ref}: ERROR {error[:MAX_ERROR_CHARS]}"
+        return f"{line}, run {gate.run_id}" if gate.run_id else line
     if gate.exit_code == 0:
         outcome = "passed"
     elif gate.exit_code == 1 and gate.totals is not None:

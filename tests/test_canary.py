@@ -97,7 +97,7 @@ def test_message_without_news_or_install() -> None:
     build = Build('"e2"', VERSION_2, CHANGELOG_1)
     gates = (
         Gate("dev", "20260913-060000-aaaa", 124, None),
-        Gate("stable", error="players missing after 60 s: ['sendspin-1']\nmore detail"),
+        Gate("stable", "20260913-061000-bbbb", error="server not running after 180 s\nmore"),
     )
     title, text = canary.message(build, previous, gates, None, test=True)
     assert title == "Test: New Soloist build 3.1.0.3"
@@ -106,7 +106,7 @@ def test_message_without_news_or_install() -> None:
         "Changelog: nothing new",
         "After the first gate the set runs no Soloist.",
         "dev: FAILED, exit 124, run 20260913-060000-aaaa",
-        "stable: ERROR players missing after 60 s: ['sendspin-1']",
+        "stable: ERROR server not running after 180 s, run 20260913-061000-bbbb",
     ]
 
 

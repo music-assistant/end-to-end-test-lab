@@ -379,6 +379,13 @@ def _execute(
 ) -> tuple[runs.Run, refs.Checkout, int]:
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
+    run, checkout = _create_run(config, ref, spec)
+    exit_code = _test(config, lease, run, checkout, spec.account_set, selection, keep, started)
+    return run, checkout, exit_code
+
+
+def _create_run(config: LabConfig, ref: str, spec: RunSpec) -> tuple[runs.Run, refs.Checkout]:
+    """Check out `ref` and create a run for `spec`."""
     account_set = spec.account_set
     if account_set is not None and accounts.is_open(config, account_set):
         msg = f"account set {account_set} has a login instance, freeze it first"
@@ -395,8 +402,7 @@ def _execute(
             spec.devices,
             spec.purpose,
         )
-    exit_code = _test(config, lease, run, checkout, account_set, selection, keep, started)
-    return run, checkout, exit_code
+    return run, checkout
 
 
 def _rerun(
@@ -522,6 +528,7 @@ def _canary_gate(
     (spec,) = plan(ref, selected, (), False, False, False, None, config.accounts)
     spec = replace(spec, purpose=f"{spec.purpose} canary")
     names = [account_resource(account_set)]
+    run: runs.Run | None = None
     try:
         with _client(config).lease_sync(spec.purpose, ref, names, _print_position) as lease:
             if fresh_install:
@@ -530,10 +537,13 @@ def _canary_gate(
                     msg = f"account set {account_set} has a login instance"
                     raise RuntimeError(msg)
                 canary.remove_install(config.accounts[account_set])
+            started = time.monotonic()
+            run, checkout = _create_run(config, ref, spec)
             selection = runs.Selection(spec.marker)
-            run, _, exit_code = _execute(config, lease, ref, spec, selection, keep=False)
+            exit_code = _test(config, lease, run, checkout, account_set, selection, False, started)
     except (subprocess.CalledProcessError, RuntimeError, OSError, BrokerError) as err:
-        return canary.Gate(ref, error=str(err))
+        # a run that failed before its tests keeps its dir, with the server log
+        return canary.Gate(ref, run.id if run else None, error=str(err))
     junit = run.dir / "junit.xml"
     totals = runs.junit_totals(junit) if junit.exists() else None
     return canary.Gate(ref, run.id, exit_code, totals)

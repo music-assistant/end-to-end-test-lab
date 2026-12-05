@@ -33,15 +33,19 @@ PROVIDER_DOMAINS = {
 
 async def wait_running(url: str, timeout: float = READY_TIMEOUT_S) -> None:
     """Wait until `/info` answers and reports the core as running (builtin providers loaded)."""
-    async with aiohttp.ClientSession() as session, asyncio.timeout(timeout):
-        while True:
-            try:
-                async with session.get(f"{url}/info") as response:
-                    if response.ok and (await response.json())["status"] == "running":
-                        return
-            except aiohttp.ClientError:
-                pass
-            await asyncio.sleep(POLL_S)
+    try:
+        async with aiohttp.ClientSession() as session, asyncio.timeout(timeout):
+            while True:
+                try:
+                    async with session.get(f"{url}/info") as response:
+                        if response.ok and (await response.json())["status"] == "running":
+                            return
+                except aiohttp.ClientError:
+                    pass
+                await asyncio.sleep(POLL_S)
+    except TimeoutError:
+        msg = f"server not running after {timeout:.0f} s"
+        raise RuntimeError(msg) from None
 
 
 async def bootstrap(
