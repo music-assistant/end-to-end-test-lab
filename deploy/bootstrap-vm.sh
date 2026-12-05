@@ -35,7 +35,7 @@ esac
 systemctl restart docker
 usermod -aG docker "$LAB_USER"
 
-for d in runs refs golden accounts music/tones cache secrets; do
+for d in runs refs golden accounts music cache secrets; do
   install -d -o "$LAB_USER" -g "$LAB_USER" "$LAB_ROOT/${d%%/*}" "$LAB_ROOT/$d"
 done
 chmod 0700 "$LAB_ROOT/secrets"

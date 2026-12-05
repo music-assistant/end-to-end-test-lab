@@ -8,7 +8,11 @@ import pytest
 from music_assistant_models.enums import PlayerFeature
 
 from scenarios.checks.context import CheckContext
-from scenarios.checks.players import announce_idle_only_clip, volume_set_audible
+from scenarios.checks.players import (
+    announce_idle_only_clip,
+    stop_sends_teardown,
+    volume_set_audible,
+)
 from scenarios.checks.queue import album_plays_through, next_drops_previous, resume_advances
 
 pytestmark = [pytest.mark.gate, pytest.mark.timeout(600)]
@@ -24,8 +28,9 @@ async def test_player_sendspin(role: str, ctx: CheckContext) -> None:
 @pytest.mark.provider_airplay
 @pytest.mark.roles("airplay-1")
 async def test_player_airplay(role: str, ctx: CheckContext) -> None:
-    """An AirPlay player plays an album, resumes, skips, sets volume and announces."""
+    """An AirPlay player plays an album, resumes, skips, sets volume, announces and tears down."""
     await _journey(ctx, role)
+    await stop_sends_teardown(ctx, role)
 
 
 @pytest.mark.provider_dlna

@@ -1,8 +1,10 @@
-"""Stop, start and restart a role's or service's container through the docker engine API."""
+"""Stop, start, restart and read the log of a role's or service's container (docker engine API)."""
 
 from __future__ import annotations
 
+import math
 import os
+from datetime import datetime
 
 import aiohttp
 
@@ -28,10 +30,50 @@ async def start_role(role: str) -> None:
     await _container_action(role, "start")
 
 
+async def role_log(role: str, since: float) -> list[tuple[float, str]]:
+    """Return the container's log lines from `since` on, each with docker's epoch timestamp."""
+    name = _container_name(role)
+    params = {"stdout": "1", "stderr": "1", "timestamps": "1", "since": str(math.floor(since))}
+    timeout = aiohttp.ClientTimeout(total=DOCKER_TIMEOUT_S)
+    async with (
+        aiohttp.ClientSession(
+            connector=aiohttp.UnixConnector(path=DOCKER_SOCKET), timeout=timeout
+        ) as session,
+        session.get(f"http://localhost/containers/{name}/logs", params=params) as response,
+    ):
+        if response.status >= 400:
+            text = await response.text()
+            raise AssertionError(f"docker logs {name}: {response.status} {text}")
+        raw = await response.read()
+    lines: list[tuple[float, str]] = []
+    for line in _demux(raw).decode(errors="replace").splitlines():
+        stamp, _, text = line.partition(" ")
+        logged = datetime.fromisoformat(stamp).timestamp()
+        if logged >= since:
+            lines.append((logged, text))
+    return lines
+
+
+def _container_name(role: str) -> str:
+    """Container of a role or compose service in this run."""
+    # docker compose v2 names the first container of a service `<project>-<service>-1`
+    return f"{os.environ[PROJECT_ENV]}-{role}-1"
+
+
+def _demux(raw: bytes) -> bytes:
+    """Join the payloads of docker's multiplexed log stream (8-byte header per frame)."""
+    payload = bytearray()
+    offset = 0
+    while offset + 8 <= len(raw):
+        size = int.from_bytes(raw[offset + 4 : offset + 8], "big")
+        payload += raw[offset + 8 : offset + 8 + size]
+        offset += 8 + size
+    return bytes(payload)
+
+
 async def _container_action(role: str, action: str) -> None:
     """POST a container action to the docker engine for a role's or service's container."""
-    # docker compose v2 names the first container of a service `<project>-<service>-1`
-    name = f"{os.environ[PROJECT_ENV]}-{role}-1"
+    name = _container_name(role)
     timeout = aiohttp.ClientTimeout(total=DOCKER_TIMEOUT_S)
     async with (
         aiohttp.ClientSession(
