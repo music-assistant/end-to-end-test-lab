@@ -84,7 +84,10 @@ def ensure_worktree(mirror: Path, refs_dir: Path, sha: str) -> Path:
 
 
 def base_image(mirror: Path, sha: str, images: dict[str, str]) -> str:
-    """Pick `images.stable` for commits on or forked from stable, else `images.nightly`."""
+    """Pick `images.stable` for commits only on or forked from stable, else `images.nightly`."""
+    # During an RC phase stable sits on dev's history while its image is still the last release.
+    if _is_ancestor(mirror, sha, "dev"):
+        return images["nightly"]
     if _is_ancestor(mirror, sha, "stable"):
         return images["stable"]
     # Stable only receives cherry-picks, so a branch forked from stable shares a newer

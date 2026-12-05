@@ -32,9 +32,10 @@ def shas(tmp_path: Path) -> dict[str, str]:
     upstream.mkdir()
     git(upstream, "init", "-q", "-b", "dev")
     git(upstream, "commit", "-q", "--allow-empty", "-m", "base")
+    shas = {"base": git(upstream, "rev-parse", "HEAD")}
     git(upstream, "branch", "stable")
     commit(upstream, "stable", "stable_fix")
-    shas = {"dev_change": commit(upstream, "dev", "dev_change")}
+    shas["dev_change"] = commit(upstream, "dev", "dev_change")
     git(upstream, "branch", "feature")
     shas["feature"] = commit(upstream, "feature", "feature")
     git(upstream, "branch", "backport", "stable")
@@ -67,9 +68,10 @@ def test_worktree(tmp_path: Path, shas: dict[str, str]) -> None:
 
 
 def test_base_image(tmp_path: Path, shas: dict[str, str]) -> None:
-    """Stable and branches forked from it get the stable image, the rest nightly."""
+    """Commits only on stable or forked from it get the stable image, the rest nightly."""
     mirror = tmp_path / "server.git"
     assert refs.base_image(mirror, shas["stable"], IMAGES) == "server:stable"
     assert refs.base_image(mirror, shas["backport"], IMAGES) == "server:stable"
     assert refs.base_image(mirror, shas["dev"], IMAGES) == "server:nightly"
     assert refs.base_image(mirror, shas["feature"], IMAGES) == "server:nightly"
+    assert refs.base_image(mirror, shas["base"], IMAGES) == "server:nightly"
