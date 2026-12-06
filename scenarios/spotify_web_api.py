@@ -1,4 +1,4 @@
-"""The Spotify Web API as the account of a music run's server: its Connect devices and transfers.
+"""The Spotify Web API as the account of a music run's server: its Connect devices and playback.
 
 The server's Spotify provider holds the account's access token in memory only. `access_token`
 borrows it by running a few lines inside the server process with Python's `sys.remote_exec`;
@@ -93,9 +93,9 @@ async def devices(token: str) -> list[dict[str, Any]]:
     return result
 
 
-async def transfer(token: str, device_id: str) -> None:
-    """Move the account's playback to a device and start it, as picking it in the app does."""
-    await _request(token, "PUT", "me/player", {"device_ids": [device_id], "play": True})
+async def play(token: str, device_id: str, uri: str) -> None:
+    """Play a track on a device, as picking a song in the app with that device selected does."""
+    await _request(token, "PUT", f"me/player/play?device_id={device_id}", {"uris": [uri]})
 
 
 async def _request(

@@ -268,9 +268,11 @@ commands in the run's containers.
   server restart would cut the tests container's network, which it shares with the server.
 - `spotify_connect_plays` (sets with a `spotify` provider and the Spotify Connect plugin connected
   to the role's player, skipped elsewhere): waits up to 30 s for the plugin's device, named after
-  `lab-<role>`, in the account's Connect devices, then moves the account's playback to it through
-  the Web API (`PUT /v1/me/player` with `play: true`), as picking the device in the Spotify app
-  does. The queue must report playing and the capture must hear audio within 20 s. The plugin
+  `lab-<role>`, in the account's Connect devices, then plays a track of the set on it through the
+  Web API (`PUT /v1/me/player/play` with the device and the track), as picking a song in the
+  Spotify app with that device selected does. A transfer (`PUT /v1/me/player`) would move
+  whatever the account played last, and a Soloist single-track run leaves a context no other
+  device plays. The player must report playing and the capture must hear audio within 20 s. The plugin
   runs the Soloist build the server downloads, so the Soloist canary covers it as well. The Web
   API calls use the access token of the run's own Spotify provider, which the server keeps in
   memory only: the test runs a few lines inside the server process with Python's

@@ -1,6 +1,6 @@
 """Music checks on a real streaming account: track boundaries, last track, pause, long start.
 
-Plus the Spotify Connect plugin: playback a Spotify app moves to its device reaches the player.
+Plus the Spotify Connect plugin: a track a Spotify app starts on its device reaches the player.
 """
 
 from __future__ import annotations
@@ -290,7 +290,7 @@ async def long_track_starts_fast(ctx: CheckContext, role: str) -> None:
 
 @check
 async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
-    """Check playback moved through the Web API to the role's Spotify Connect device is heard."""
+    """Check a track started through the Web API on the role's Spotify Connect device is heard."""
     plugin = next((p for p in ctx.client.providers if p.domain == "spotify_connect"), None)
     spotify = next((p for p in ctx.client.providers if p.domain == "spotify"), None)
     if plugin is None or spotify is None:
@@ -301,15 +301,28 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
     )
     if not isinstance(connected, list) or player_id not in connected:
         pytest.skip(f"the Spotify Connect plugin has no device for lab-{role}")
+    [track] = await pick_tracks(ctx.client, 1)
+    ctx.record_property("track", describe(track))
+    # an explicit track, not a transfer: a transfer moves whatever the account played last,
+    # which a provider run in single-track mode leaves as a context no other device plays
+    uri = next(
+        (
+            f"spotify:track:{mapping.item_id}"
+            for mapping in track.provider_mappings
+            if mapping.provider_domain == "spotify"
+        ),
+        None,
+    )
+    assert uri is not None, f"{describe(track)} has no Spotify mapping"
     token = await spotify_web_api.access_token(spotify.instance_id)
     await ctx.client.player_queues.stop(player_id)
     try:
         with ctx.step("device_listed"):
             device = await _connect_device(token, f"lab-{role}")
             ctx.record_property("device", device["name"])
-        moved = time.time()
-        with ctx.step("transfers"):
-            await spotify_web_api.transfer(token, device["id"])
+        started = time.time()
+        with ctx.step("starts"):
+            await spotify_web_api.play(token, device["id"], uri)
 
         with ctx.step("plays"):
             # the plugin plays as a source of the player, so its queue stays idle
@@ -317,7 +330,7 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
                 EventType.PLAYER_UPDATED,
                 lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
                 CONNECT_START_TIMEOUT_S,
-                since=moved,
+                since=started,
             )
 
         with ctx.step("heard"):
@@ -325,12 +338,12 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
 
             def audio_written() -> bool:
                 nonlocal first
-                first = ctx.capture(role, moved).first_sound(moved)
+                first = ctx.capture(role, started).first_sound(started)
                 return first is not None
 
             await until(audio_written, CONNECT_START_TIMEOUT_S)
             assert first is not None
-            ctx.record_property("start_s", f"{first - moved:.2f}")
+            ctx.record_property("start_s", f"{first - started:.2f}")
     finally:
         # the plugin then releases the Spotify session, so no device stays active
         await ctx.client.players.stop(player_id)
