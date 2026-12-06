@@ -312,9 +312,10 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
             await spotify_web_api.transfer(token, device["id"])
 
         with ctx.step("plays"):
+            # the plugin plays as a source of the player, so its queue stays idle
             await ctx.events.wait_for(
-                EventType.QUEUE_UPDATED,
-                lambda e: e.object_id == player_id and queue_field(e, "state") == "playing",
+                EventType.PLAYER_UPDATED,
+                lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
                 CONNECT_START_TIMEOUT_S,
                 since=moved,
             )
@@ -332,7 +333,7 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
             ctx.record_property("start_s", f"{first - moved:.2f}")
     finally:
         # the plugin then releases the Spotify session, so no device stays active
-        await ctx.client.player_queues.stop(player_id)
+        await ctx.client.players.stop(player_id)
 
 
 async def _connect_device(token: str, player_name: str) -> dict[str, Any]:
