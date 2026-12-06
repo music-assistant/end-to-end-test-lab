@@ -195,7 +195,8 @@ and the sets lease independently. Keep one provider per set.
 Spotify with the Soloist backend pairs from the Spotify app on a phone, which must discover the
 server over mDNS. A container on a private bridge is invisible to it, so start that set with
 `lab accounts init spotify-a --host-network`: the server then shares the VM's network (web and
-stream ports picked free on every interface) and the phone joins the `MA Lab` Wi-Fi (VLAN 50).
+stream ports picked free on every interface), and a phone on the VM's network finds it (in the
+setup above the `MA Lab` Wi-Fi; a VM on the house LAN needs no other network).
 Autoplay must be OFF on the Spotify account, see Music scenarios.
 
 A host-network login also starts the set's stage player `lab-sendspin-1`, with the identity music
