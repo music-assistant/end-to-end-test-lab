@@ -195,8 +195,16 @@ and the sets lease independently. Keep one provider per set.
 Spotify with the Soloist backend pairs from the Spotify app on a phone, which must discover the
 server over mDNS. A container on a private bridge is invisible to it, so start that set with
 `lab accounts init spotify-a --host-network`: the server then shares the VM's network (web and
-stream ports picked free on every interface) and the phone joins the `MA Lab` Wi-Fi (VLAN 50).
+stream ports picked free on every interface), and a phone on the VM's network finds it (in the
+setup above the `MA Lab` Wi-Fi; a VM on the house LAN needs no other network).
 Autoplay must be OFF on the Spotify account, see Music scenarios.
+
+A host-network login also starts the set's stage player `lab-sendspin-1`, with the identity music
+runs give that role and its audio discarded. The Spotify Connect plugin runs a Connect device only
+for a player that is up, so this is where the plugin's device pairs: add the plugin with the
+Soloist backend, connect it to `lab-sendspin-1`, and pick that device once in the Spotify app on
+the phone. Its engine keeps the credentials in the golden, so in music runs the device logs in by
+itself and `spotify_connect_plays` can find it.
 
 YT Music needs a PO token server. Login instances (except host-network ones) and music runs start
 a `potoken` sidecar (`[images] potoken`, bgutil-ytdlp-pot-provider); enter `http://potoken:4416`
@@ -230,6 +238,8 @@ In a music run the tests container shares the server's network namespace
 (`network_mode: service:ma`) and mounts the set's data dir read-only at `/data`: scenarios read the
 live server log (`/data/musicassistant.log`) and reach the Soloist engine's WebSocket, which listens
 on the server's loopback and publishes its port in `/data/spotify/<instance>/soloist-data/ws.port`.
+Like every run, it also gets the docker socket and its compose project, so scenarios can run
+commands in the run's containers.
 
 ### Music scenarios
 
@@ -256,12 +266,24 @@ on the server's loopback and publishes its port in `/data/spotify/<instance>/sol
 - `provider_reload` (every set, once): reloads every non-builtin music provider, which must be
   available again within 60 s and return `The Beatles` tracks from its own domain (#6119). A
   server restart would cut the tests container's network, which it shares with the server.
+- `spotify_connect_plays` (sets with a `spotify` provider and the Spotify Connect plugin connected
+  to the role's player, skipped elsewhere): waits up to 30 s for the plugin's device, named after
+  `lab-<role>`, in the account's Connect devices, then moves the account's playback to it through
+  the Web API (`PUT /v1/me/player` with `play: true`), as picking the device in the Spotify app
+  does. The queue must report playing and the capture must hear audio within 20 s. The plugin
+  runs the Soloist build the server downloads, so the Soloist canary covers it as well. The Web
+  API calls use the access token of the run's own Spotify provider, which the server keeps in
+  memory only: the test runs a few lines inside the server process with Python's
+  `sys.remote_exec` (a `docker exec` into the server container, which Debian's default
+  `kernel.yama.ptrace_scope=0` allows), and they hand the token over an abstract unix socket in
+  the network namespace the tests container shares with the server. The token is never logged
+  or written to disk.
 
 Music tests carry no area marker: their `area` property is `music_<provider>` of the account
 set (`ACCOUNT_SET_PROVIDERS` in `labctl/areas.py`), passed as `LAB_ACCOUNT_SET`.
 
 The tracks used (`tracks` or `track`), the boundary gap (`boundary_gap_s`), the stop latency
-(`stop_s`), the start latency (`start_s`), the reloaded providers (`providers`) and their time to available (`available_s`) are
+(`stop_s`), the start latency (`start_s`), the reloaded providers (`providers`), their time to available (`available_s`) and the Connect device (`device`) are
 testcase properties in `junit.xml`, next to the checkpoints.
 
 ### Re-login
