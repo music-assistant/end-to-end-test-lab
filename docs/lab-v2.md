@@ -90,7 +90,12 @@ the same way.
 
 ## Components
 
-A run names the components it needs, and `labd` starts only those.
+A request says what to test: a PR, an area, a provider, a device or a scenario. Each scenario
+declares the components it needs, and `labd` derives the run's components from the scenarios it
+collects. It starts and leases only those. A Sendspin sync check starts an MA server and its Sendspin
+players, with no Jellyfin, HAOS or microphone. v1 already works this way for players: an area lists
+its roles, and the run starts only those players. v2 extends it to music sources, bench devices,
+capture and HAOS.
 
 | Component | Notes |
 |---|---|
@@ -117,8 +122,8 @@ host when the budget allows. Two microphone runs in the same room take turns.
 ## Requests
 
 - **API.** An HTTP API on the lab container, reachable from the lab segment and over WireGuard. It can:
-  - request a run (lab ref, MA ref, components, scenarios), follow it, cancel it, and fetch its
-    results (`summary.json`, `junit.xml`, `ma.log`, captures);
+  - request a run (lab ref, MA ref, and what to test), follow it, cancel it, and fetch its results
+    (`summary.json`, `junit.xml`, `ma.log`, captures);
   - lease a HAOS instance, which returns its URL, login and expiry, and extend or release that lease;
   - show the bench: devices, leases and queue.
 - **MCP.** An MCP server with the same operations, for agents.
