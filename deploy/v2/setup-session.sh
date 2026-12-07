@@ -3,12 +3,15 @@
 # with the given keys, the lab repo checked out in /opt/lab and the shared volume at /srv/lab.
 # It leases from the labd in lab-control and runs no lab services of its own.
 # Usage: setup-session.sh <ctid> <ip/cidr> <gateway> <authorized_keys file>
-# LAB_REF picks the lab repo ref of the checkout (default main).
+# LAB_REF picks the lab repo ref of the checkout (default main); LAB_CONTROL is the lab-control
+# container that holds the session CA (default 100). make-template.sh turns the result into the
+# session template.
 set -euo pipefail
 
 CTID="$1"; IP="$2"; GW="$3"; KEYS="$4"
 LAB_REPO="${LAB_REPO:-https://github.com/music-assistant/end-to-end-test-lab.git}"
 LAB_REF="${LAB_REF:-main}"
+LAB_CONTROL="${LAB_CONTROL:-100}"
 DEPLOY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmpl=$(pveam list local | awk '/debian-13-standard_.*_amd64/ {print $1}' | sort -V | tail -1)
 
@@ -55,4 +58,13 @@ cd /opt/lab
 docker build -q -t lab/players:latest -f images/players/Dockerfile . >/dev/null
 [ -n "$(ls -A /srv/lab/music/tones)" ] || .venv/bin/python -m tones.generate --out /srv/lab/music/tones
 EOF
+
+# a session certificate from lab-control's CA opens a clone for that session's principal only,
+# which lab-session writes into the clone
+pct exec "$CTID" -- bash -c 'cat > /etc/ssh/lab_ca.pub' <<<"$(pct exec "$LAB_CONTROL" -- cat /etc/lab/ssh_ca.pub)"
+pct exec "$CTID" -- bash -c 'cat > /etc/ssh/sshd_config.d/lab-session.conf' <<'EOF'
+TrustedUserCAKeys /etc/ssh/lab_ca.pub
+AuthorizedPrincipalsFile /etc/ssh/lab_principals
+EOF
+pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemctl try-restart ssh'
 echo "session container $CTID ready at ${IP%/*}"

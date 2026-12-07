@@ -46,7 +46,7 @@ set -e
 git -C /opt/lab fetch -q origin "$2"
 git -C /opt/lab checkout -q --detach FETCH_HEAD
 [ -x /opt/lab/.venv/bin/python ] || python3 -m venv /opt/lab/.venv
-/opt/lab/.venv/bin/pip install -q -e /opt/lab
+/opt/lab/.venv/bin/pip install -q -e "/opt/lab[scenarios]"
 EOF
 pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/labd.service' <<'EOF'
 [Unit]
@@ -68,6 +68,54 @@ WantedBy=multi-user.target
 EOF
 pct exec "$CTID" -- bash -c 'systemctl daemon-reload && systemctl enable -q labd && systemctl restart labd
   echo "labd at $(runuser -u lab -- git -C /opt/lab rev-parse --short HEAD): $(systemctl is-active labd)"'
+
+# the scheduler: its ssh CA for session certificates, and its key for the host's lab-session
+# helper, which may run nothing else
+pct exec "$CTID" -- bash -c 'install -d -m 700 -o lab -g lab /etc/lab
+  [ -f /etc/lab/ssh_ca ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab session CA" -f /etc/lab/ssh_ca
+  [ -f /etc/lab/host_key ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab-scheduler" -f /etc/lab/host_key'
+install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-session" /usr/local/sbin/lab-session
+host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
+grep -qF "$host_key" /root/.ssh/authorized_keys \
+  || echo "command=\"/usr/local/sbin/lab-session\",restrict $host_key" >> /root/.ssh/authorized_keys
+
+# lab-control is the jump host into the sessions: user `jump` with a session certificate may only
+# forward to a session's ssh port
+permit=$(for n in $(seq 1 20); do printf '10.50.0.%d:22 ' $((100 + n)); done)
+pct exec "$CTID" -- bash -c 'id jump >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin jump
+  echo jump > /etc/ssh/jump_principals'
+pct exec "$CTID" -- bash -c 'cat > /etc/ssh/sshd_config.d/lab-jump.conf' <<EOF
+TrustedUserCAKeys /etc/lab/ssh_ca.pub
+Match User jump
+    AuthorizedPrincipalsFile /etc/ssh/jump_principals
+    AllowTcpForwarding local
+    PermitOpen ${permit% }
+    PermitTTY no
+    X11Forwarding no
+    AllowAgentForwarding no
+    ForceCommand /usr/sbin/nologin
+EOF
+pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/lab-scheduler.service' <<'EOF'
+[Unit]
+Description=Music Assistant lab session scheduler
+After=network-online.target labd.service
+ConditionPathExists=/opt/lab/.venv/bin/lab-scheduler
+ConditionPathExists=/srv/lab/lab.toml
+
+[Service]
+User=lab
+Group=lab
+Environment=LAB_CONFIG=/srv/lab/lab.toml
+ExecStart=/opt/lab/.venv/bin/lab-scheduler
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemctl try-restart ssh
+  systemctl daemon-reload && systemctl enable -q lab-scheduler && systemctl restart lab-scheduler
+  echo "lab-scheduler: $(systemctl is-active lab-scheduler)"'
 
 [ -n "$TOKEN" ] || exit 0
 # token as an environment file, never on a command line

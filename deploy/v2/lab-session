@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Create and destroy session containers for the scheduler in lab-control. Runs as root on the
+# host, as the forced command of the scheduler's ssh key, so it reads its arguments from
+# SSH_ORIGINAL_COMMAND (or from the command line when run by hand).
+# Usage: lab-session create <n> <lease> | destroy <n> | list
+# Session n is container 200+n at 10.50.0.(100+n), a linked clone of the newest session template.
+set -euo pipefail
+
+FIRST_CTID=200
+MAX_SESSIONS=20
+NET=10.50.0
+GATEWAY=10.50.0.1
+
+read -r -a args <<<"${SSH_ORIGINAL_COMMAND:-$*}"
+cmd="${args[0]:-}"
+
+session_ctid() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= MAX_SESSIONS)) \
+    || { echo "session number must be 1-$MAX_SESSIONS" >&2; exit 2; }
+  echo $((FIRST_CTID + 10#$1))
+}
+
+is_session() {
+  grep -qs '^tags:.*session-clone' "/etc/pve/lxc/$1.conf"
+}
+
+case "$cmd" in
+  create)
+    ctid=$(session_ctid "${args[1]:-}")
+    lease="${args[2]:-}"
+    [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
+    template=$(grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
+      | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1)
+    [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
+    ip="${NET}.$((100 + 10#${args[1]}))"
+    pct clone "$template" "$ctid" --hostname "session-${args[1]}" >/dev/null
+    # a template cannot carry the shared volume: Proxmox does not clone bind mounts
+    pct set "$ctid" --net0 "name=eth0,bridge=vmbr1,ip=${ip}/24,gw=${GATEWAY}" \
+      --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
+    pct start "$ctid"
+    # the session's lease for labd, its address for account set logins, its ssh principal
+    pct exec "$ctid" -- bash -c "printf 'LAB_SESSION=%s\nLAB_HOST=%s\n' '$lease' '$ip' >> /etc/environment
+      echo 'session-$lease' > /etc/ssh/lab_principals"
+    echo "$ip"
+    ;;
+  destroy)
+    ctid=$(session_ctid "${args[1]:-}")
+    pct status "$ctid" >/dev/null 2>&1 || exit 0
+    is_session "$ctid" || { echo "container $ctid is not a session" >&2; exit 1; }
+    pct stop "$ctid" >/dev/null 2>&1 || true
+    pct destroy "$ctid" --purge >/dev/null
+    ;;
+  list)
+    for n in $(seq 1 "$MAX_SESSIONS"); do
+      if is_session $((FIRST_CTID + n)); then echo "$n"; fi
+    done
+    ;;
+  *)
+    echo "usage: lab-session create <n> <lease> | destroy <n> | list" >&2
+    exit 2
+    ;;
+esac

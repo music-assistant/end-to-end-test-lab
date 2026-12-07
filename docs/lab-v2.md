@@ -74,7 +74,7 @@ Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NU
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the credential that creates session tokens; only the bench owner logs in here |
+| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the key for the host's `lab-session` helper; the SSH jump host into the sessions; only the bench owner logs in here |
 | `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
 | `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
@@ -161,11 +161,17 @@ The lab hands out sessions, and the requester's agent does the work.
    - The request names capabilities, and specific devices where they matter: a room microphone, a
      HomePod mini and a Sonos, two line inputs, a HAOS, or nothing but virtual players.
    - The scheduler turns that into leases.
-   - A small client, `lab book`, does this from the command line, and an agent runs it in the
+   - A small client, `bin/lab-book`, does this from the command line, and an agent runs it in the
      background.
 2. **Turn.** While the request waits, the scheduler pushes its place in the queue. When the session
    starts, it signs the public key as an OpenSSH certificate that is valid for this session only, and
-   pushes that to the client.
+   pushes that to the client. The certificate opens only this session's container, through
+   `lab-control` as the jump host.
+   - The container comes from the host's `lab-session` helper: a linked clone of the newest
+     `session-template`, with its own address, the shared volume, and the session's lease id
+     (`LAB_SESSION`). It is ready in about 10 seconds.
+   - The helper runs as root on the host, as the only command the scheduler's SSH key may run.
+     Proxmox lets only root give a container the shared volume, and it does not clone that mount.
 3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
    or the session ends after a short grace period.
 4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
