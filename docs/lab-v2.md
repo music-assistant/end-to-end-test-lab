@@ -102,8 +102,11 @@ for runs.
     connection, so `ssh lab-marcel` just works.
   - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
   - Each bench gets first-level hostnames under `music-assistant.io`, for example
-    `lab-marcel.music-assistant.io`, and `lab-marcel-haos-1.music-assistant.io` for a lease.
-    Cloudflare's free certificate covers only one subdomain level.
+    `lab-marcel.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
+  - HAOS uses a fixed set of names per bench, such as `lab-marcel-haos-1.music-assistant.io`, so
+    the zone does not change per clone.
+  - The infra team sets this up once per bench: the tunnel, the hostnames and one Access application.
+    The Access policy follows a GitHub team, so nothing changes when a maintainer joins or leaves.
 
 A home router without VLAN support is enough. A VLAN-capable network as in SETUP.md section 1 works
 the same way.
@@ -249,9 +252,10 @@ They stay on the home LAN:
 
 Core maintainers get in through Cloudflare Access, in two ways:
 
-- **In a browser:** a GitHub login, limited to the Music Assistant organisation.
-- **For their agents:** a service token per maintainer, for the scheduler and for
-  `cloudflared access ssh`.
+- **In a browser:** a GitHub login, limited to a Music Assistant team.
+- **For their agents:** the maintainer's own login, cached by `cloudflared access`, for the scheduler
+  and for SSH. There are no per-person service tokens, which would need the infra team for every new
+  maintainer.
 
 Behind Access, a session's SSH certificate opens the session container for that session only. The bench
 owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
@@ -271,7 +275,8 @@ isolation from the house, not access inside the lab.
 
 ## Migration of Marcel's bench
 
-1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
+1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router. Ask the
+   infra team for the bench's tunnel, hostnames and Access application.
 2. Install Proxmox on the mini PC.
    - Create `lab-control` with the scheduler, the SSH CA and `cloudflared`.
    - Create `session-template` with an adapted `deploy/bootstrap-vm.sh`, the device nodes and the
@@ -287,8 +292,6 @@ isolation from the house, not access inside the lab.
 - **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
   The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
   does flashing work that way on every bench device?
-- **Remote access.** The infra team runs the `music-assistant.io` zone. Is Cloudflare worth that
-  dependency, or does a self-managed route serve better?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** What are its host and network?
