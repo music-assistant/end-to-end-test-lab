@@ -1,0 +1,345 @@
+# Lab v2
+
+Lab v2 turns the lab from one VM driven by one person into a small appliance per bench that every
+core maintainer, and their agents, can use. This document describes the whole lab as v2 intends it
+and marks what changes from v1. It is a proposal: the open questions at the end are not settled yet.
+
+## Goals
+
+- Every core maintainer, and their agents, can book a session on any bench lab and test there.
+- Most testing needs only virtual players (Sendspin and the other player kinds). Real speakers on a
+  bench are for the short list of protocols and brands the core team focuses on; the rest is left to
+  the community.
+- Real speakers are heard by a microphone or recorded by cable, next to the virtual players.
+- A Home Assistant OS instance on demand, with the Music Assistant dev app on a PR build. Later the
+  same for MAOS.
+- Parts of the stack start on their own: a check that one speaker plays does not boot the whole gate
+  stack.
+- Sessions lease only what they need and share the bench. A weekend-long run on virtual players
+  leaves the speakers free for others.
+- A bench is isolated from the house it stands in.
+
+## One lab per bench
+
+Each bench runs its own lab with the same software and the same scheduler. Labs do not depend on each
+other.
+
+Each lab announces its **capabilities**:
+
+- its bench devices;
+- its capture (a room microphone, the number of line inputs);
+- its HAOS and MAOS templates;
+- its video acceleration, such as Intel QuickSync;
+- how many sessions it runs side by side;
+- when it is available.
+
+A requester's agent reads these and picks the lab that has what it needs. A run that checks whether a
+HomePod mini and a Sonos play in sync over AirPlay needs a lab with both speakers and a room
+microphone. A lab without a microphone does not offer microphone capture.
+
+A lab can be part-time. Paulus offers his office, mainly Sendspin, every morning before 08:00.
+
+### Marcel's bench
+
+A dedicated room, so speakers can play at real volume.
+
+| How the lab uses it | Devices |
+|---|---|
+| Heard by the room microphone | HomePod mini 2 x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, Denon Home x2 (to buy) |
+| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Apollo CAST PRO 1, Voice PE |
+| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 1, Roam 2 pair, Move 2, Sonos Port, Edifier MS50A x2, JBL MA9100 |
+
+### Marvin's bench
+
+It runs without a room microphone. Its speakers get state checks, and its line-out devices are
+recorded by cable.
+
+| How the lab uses it | Devices |
+|---|---|
+| On the bench, state checks | Sonos Play:1 x2, HomePod mini, Nest Mini x2, Bluesound speaker x2 (to buy) |
+| Line out, recorded by cable | WiiM Ultra, WiiM Mini, Sonos Port S1, Squeezelite player, Sendspin AUX-2, Apollo CAST, Apollo CAST PRO (source) |
+| Production, owner confirms each use | NAD with BluOS, WiiM Sound, WiiM Bar, WiiM Amp Pro, Sonos One SL, Sonos Move 2, Nest Hub |
+
+Line-out devices are recorded once the bench has its line inputs. Production devices get state checks
+only.
+
+## Host
+
+Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NUC 14 Essential:
+
+- Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
+- a 2.5 GbE Realtek RTL8125 NIC;
+- about 5.4 W at idle, as Notebookcheck measured it;
+- Intel QuickSync for video tests.
+
+| Guest | Kind | Holds |
+|---|---|---|
+| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the credential that creates session tokens; only the bench owner logs in here |
+| `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
+| `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
+| `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
+| `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
+| `hass-test` | VM | the owner's own HA test instance, outside the lab |
+
+Data that has to outlive a session sits on a volume that every session container mounts: the Docker
+image cache, the frozen account sets and the run results. Everything else goes with the container.
+
+A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
+start from the newest version. Proxmox keeps a template as long as linked clones of it exist, so an
+older version goes once its last session has ended.
+
+The session runs in a container rather than a VM:
+
+- **Memory.** Memory and CPU are used only while runs run. The v1 VM reserves its memory up front.
+- **Devices.** The microphones, the line inputs and the USB serial devices stay on the host's
+  drivers and enter the container as device nodes. A VM would need its USB controller passed through,
+  which pins all of the VM's memory, or USB device passthrough, which risks audio dropouts.
+- **Root.** Root inside an unprivileged container maps to an unprivileged user on the host. The
+  session holder can install, flash and break things without touching the host.
+- **Reset.** A fresh clone per session is the reset. Nothing a session changes outlives it, except
+  what it writes to the shared volume.
+
+Docker does not run on the Proxmox host itself: its firewall rules clash with the bridges the VMs use,
+and Proxmox advises against it. Proxmox's documentation recommends a VM for Docker. Docker in an
+unprivileged container with nesting is a common setup that works well in practice.
+
+Memory: on 7 Dec 2026, gate runs with 15 containers ran in the 3.9 GB v1 VM, without swap and
+without an OOM kill. On 16 GB, after the host (about 1.5 GB) and one HAOS (4 GB), about 10 GB is left
+for sessions.
+
+## Network
+
+- **Bench router.** An OpenWrt-based travel router with its WAN port on the home LAN.
+  - The lab segment sits behind it (`10.50.0.0/24`, as in SETUP.md), with a Wi-Fi SSID for wireless
+    bench devices.
+  - Wired and Wi-Fi share one bridge, with no guest or IoT network and IGMP snooping off, so mDNS
+    reaches every device.
+- **Home to lab.** A static route on the home router sends the lab segment to the bench router. The
+  owner reaches the lab from the house without the tunnel.
+- **Lab to home.** Blocked, except for a pinhole to a production device while a session holds it (see
+  [Production devices](#production-devices)).
+- **Remote maintainers.** `cloudflared` in `lab-control` keeps an outbound Cloudflare Tunnel open, so
+  no port is opened on the home router or the bench router.
+  - The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
+    hostname.
+  - SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each connection,
+    so `ssh lab-marcel` just works.
+  - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
+  - Each bench gets first-level hostnames under `music-assistant.io`, for example
+    `lab-marcel.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
+  - HAOS uses a fixed set of names per bench, such as `lab-marcel-haos-1.music-assistant.io`, so the
+    zone does not change per clone.
+  - The infra team sets this up once per bench: the tunnel, the hostnames and one Access
+    application. The Access policy follows a GitHub team, so nothing changes when a maintainer joins
+    or leaves.
+
+A home router without VLAN support is enough. A VLAN-capable network as in SETUP.md section 1 works
+the same way.
+
+## Sessions
+
+The lab hands out sessions, and the requester's agent does the work.
+
+1. **Request.** A maintainer's agent opens a WebSocket to the lab's scheduler, reached through the
+   tunnel. It asks for a session with what it needs, an expected duration and its SSH public key.
+   - The request names capabilities, and specific devices where they matter: a room microphone, a
+     HomePod mini and a Sonos, two line inputs, a HAOS, or nothing but virtual players.
+   - The scheduler turns that into leases.
+   - A small client, `lab book`, does this from the command line, and an agent runs it in the
+     background.
+2. **Turn.** While the request waits, the scheduler pushes its place in the queue. When the session
+   starts, it signs the public key as an OpenSSH certificate that is valid for this session only, and
+   pushes that to the client.
+3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
+   or the session ends after a short grace period.
+4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
+   It builds a PR, changes a file, restarts MA, flashes a Voice PE over USB, clones a HAOS, runs
+   `lab run`, and reads logs and captures in place. Its own model and tokens do the thinking; the lab
+   spends none.
+   - VMs go through a **session token**: a Proxmox API token that expires with the session.
+   - The token is limited to the session's own pool, where it can create, start, stop and configure
+     VMs.
+   - Nobody but the bench owner has root on the Proxmox host.
+5. **End.** The client closes the connection, or the session's time runs out. The certificate and the
+   session token expire. The scheduler destroys the session container and everything in its pool, and
+   releases the leases.
+
+MCP's [events extension](https://modelcontextprotocol.io/extensions/events/overview) would give the
+same push. It is in beta, though, and the MCP client matrix does not list Claude Code yet. An MCP
+wrapper around the scheduler can come later.
+
+There is no whole-lab claim: a session leases only what it needs, so the queue stays short. Sessions
+run side by side when their leases do not overlap and the memory budget allows; otherwise a request
+waits.
+
+- **Hardware.** USB and audio devices go only into the container of the session that leased them.
+- **Network speakers.** These cannot be fenced off that way. Another session's speakers are off limits
+  by the house rules in `AGENTS.md`.
+
+Session length:
+
+- **With bench hardware.** A session that holds bench hardware runs 1 hour by default and 4 hours at
+  most. It can be extended while nobody waits for that hardware.
+- **Virtual players only.** A session may run long, for example a weekend run of the WAV and HLS
+  tests, since it blocks no hardware.
+- **When done.** A session ends as soon as its agent is done and closes the connection.
+
+The bench owner keeps permanent SSH access.
+
+Each session works in its own checkout of the lab repo, at the lab ref it wants (default `main`). In
+v1, `bin/lab` rsyncs the caller's checkout into the one shared `/srv/lab/src`, so two users overwrite
+each other.
+
+Each lab keeps an `AGENTS.md` on the host with its house rules: what the bench holds, which
+production devices need the owner's confirmation, and what not to touch.
+
+### Considered: a T3 endpoint on the lab
+
+A T3 environment on the lab: a maintainer's agent launches a thread there, messages it and reads the
+answer. It ships with T3, and T3 handles the connection and the access. As the way in, it was not
+chosen:
+
+- **An agent sits between the request and the result.** It interprets the request, picks the commands
+  and writes an answer. The result is prose instead of the lab's own files, and the same request can
+  run differently twice.
+- **It spends the lab owner's tokens.** The agent runs on the lab owner's provider account, so every
+  maintainer's request spends that account's tokens. When the account hits its limit, the lab is
+  closed to everyone.
+- **The requester's agent can do the work itself.** It does so over SSH, with its own tokens.
+
+Inside a session, a T3 agent on the lab remains an alternative to SSH.
+
+## Components
+
+A run says what to test: a PR, an area, a provider, a device or a scenario. Each scenario declares the
+components it needs, and the run starts only those. A Sendspin sync check starts an MA server and its
+Sendspin players, with no Jellyfin, HAOS or microphone. v1 already works this way for players: an area
+lists its roles, and the run starts only those players. v2 extends it to music sources, bench devices,
+capture and HAOS.
+
+| Component | Notes |
+|---|---|
+| MA server | at a ref (`dev`, `pr/<n>`, a sha), on a fresh data dir |
+| virtual player | one per kind and role, as in v1 ([players.md](players.md)) |
+| music source | a frozen account set, or a local library container (Jellyfin, Plex) |
+| bench device | a real speaker from the registry |
+| capture | the room microphone, or a line input |
+| HAOS | a leased clone, with the MA dev app on the run's ref |
+
+## Scheduling
+
+`labd`, the v1 lease broker, moves into `lab-control` and leases to sessions the way v1 leases to runs.
+v1 already gives each run its devices exclusively, queues a run whose device is busy while runs on
+other devices go ahead, and runs up to `capacity` runs side by side. Marvin's lab runs four.
+
+- **Exclusive leases.** Each bench device, each room microphone, each line input and each HAOS slot.
+  A session that records the room holds its microphone alone, so two microphone sessions in one room
+  take turns.
+- **A budget instead of `capacity`.** `capacity`, a fixed number of concurrent runs, becomes a memory
+  and CPU budget. A session declares roughly what it needs and starts when that fits.
+- **Inside a session.** The agent starts as many runs as it likes on what its session holds.
+
+## HAOS on demand
+
+- **Template.** A HAOS VM with the MA dev app installed, onboarded, with a lab user.
+- **Clone.** A linked clone takes seconds. The session clones one into its pool, with `lab` or
+  directly through its session token. The dev app is set to the requested MA ref, and the clone starts.
+- **URL.** The URL is the clone's own hostname on the tunnel, behind the same access check.
+- **End.** The clone goes when the session ends.
+- **Size.** 4 GB per clone. HAOS is leased less often than runs, and 16 GB holds one clone next to
+  other sessions.
+- **MAOS.** MAOS becomes a second template with the same flow.
+
+## Capture
+
+- **One interface.** A Behringer UMC1820 per bench: 8 class-compliant inputs on one clock. Each is a
+  combo input that takes a plain jack cable or a phantom-powered microphone.
+- **Room microphone.** A Behringer ECM8000 measurement microphone on one of those inputs.
+  - It records at 48 kHz, without processing, on the same clock as the line inputs.
+  - The lab tells the speakers apart by the test signal it gives each one.
+  - Not every bench has one: Marvin's runs without a room microphone.
+- **Line inputs.** Marcel's bench uses 5 next to the microphone, Marvin's 7.
+  - One channel per device is enough for timing and dropouts.
+  - Line-out devices connect with 3.5 mm or RCA to 6.35 mm cables.
+- **Clocks.** The microphone and the line inputs share the interface's clock, so timing between them
+  is sample-accurate.
+- **Considered: ReSpeaker XVF3800.** Its four raw microphone channels and its direction finding tell
+  speakers apart by where the sound comes from. Its USB firmware records at 16 kHz, though, so it
+  hears only up to 8 kHz. It stays an option for direction experiments.
+- **Digital inputs.** The UMC1820 also has a Toslink input (S/PDIF or ADAT) and a coaxial S/PDIF
+  input.
+  - On Linux, the ALSA mixer's `WordClockSource` picks the clock. Clocked from the optical input,
+    the interface follows the device's own clock and records its digital output bit-exact.
+  - The analog inputs then run on that clock too, so a digital capture holds the whole interface. It
+    is meant for occasional measurements, such as the optical output of a Sendspin AUX-2.
+  - It shows bit-exactness, dropped or inserted samples, and the device's clock drift against the
+    host clock.
+  - It does not show the jitter of the optical signal itself: the interface's receiver absorbs that,
+    so the samples look the same either way.
+  - The lab does not measure interface jitter. If that is ever needed, a device goes out for review,
+    for example to Audio Science Review.
+  - This still has to be verified on the hardware.
+- **Leasing.** Capture devices are leased like bench devices.
+
+## Production devices
+
+Speakers in the house that the lab may use, for state checks only. They stay on the home LAN.
+
+- **Address.** Each one gets a static address on the home router.
+- **Pinhole.** The pinhole from the lab segment to that address is open only while a session holds
+  the device. The scheduler switches the rule on the bench router when the session starts and ends.
+- **Who may use them.** Only a maintainer's session, with the owner's confirmation, gets a production
+  device. Automated runs, such as the ones Bot-Marley starts, are limited to bench devices.
+
+## Access
+
+Core maintainers get in through Cloudflare Access, in two ways:
+
+- **In a browser:** a GitHub login, limited to a Music Assistant team.
+- **For their agents:** the maintainer's own login, cached by `cloudflared access`, for the scheduler
+  and for SSH. There are no per-person service tokens, which would need the infra team for every new
+  maintainer.
+
+Behind Access, a session's SSH certificate opens the session container for that session only. The
+bench owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
+isolation from the house, not access inside the lab.
+
+## Changes from v1
+
+| v1 | v2 |
+|---|---|
+| one VM per lab | a fresh container per session, plus HAOS VMs, on Proxmox |
+| memory reserved up front | memory used per session |
+| `capacity` concurrent runs | a memory and CPU budget |
+| runs lease bench devices | sessions lease bench devices, room microphones, line inputs and HAOS slots, with the same broker |
+| `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | a session scheduler; the requester's agent works over SSH, in its own checkout |
+| no capture on real devices | a room microphone and line capture on one interface |
+| one user | every core maintainer, in parallel sessions, through a Cloudflare Tunnel |
+| one lab | labs per bench that announce their capabilities |
+
+## Migration of Marcel's bench
+
+1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router. Ask the
+   infra team for the bench's tunnel, hostnames and Access application.
+2. Install Proxmox on the mini PC.
+   - Create `lab-control` with `labd`, the scheduler, the SSH CA and `cloudflared`.
+   - Create `session-template` with an adapted `deploy/bootstrap-vm.sh`, the device nodes and the
+     shared volume.
+3. Move `hass-test` from the home server with a backup and restore.
+4. Build the HAOS template.
+5. Register the bench devices, and attach the audio interface with the microphone and the line inputs.
+6. Write the lab's `AGENTS.md`.
+7. Retire the v1 VM on the home server.
+
+## Open questions
+
+- **Capabilities.** In what format does a lab announce its capabilities and its hours, and where can
+  a requester list all labs?
+- **Digital capture.** Does the UMC1820 lock to a device's optical S/PDIF output on Linux, and is the
+  capture bit-exact?
+- **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
+  The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
+  does flashing work that way on every bench device?
+- **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
+  container set up that shim?
+- **Marvin's bench.** How is its network set up?
