@@ -270,7 +270,12 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
   input.
   - On Linux, the ALSA mixer's `WordClockSource` picks the clock. Clocked from the optical input,
     the interface follows the device's own clock and records its digital output bit-exact.
-  - The analog inputs then run on that clock too, so a digital capture holds the whole interface.
+  - The analog inputs then run on that clock too, so a digital capture holds the whole interface. It
+    is meant for occasional measurements, such as the optical output of a Sendspin AUX-2.
+  - It shows bit-exactness, dropped or inserted samples, and the device's clock drift against the
+    host clock.
+  - It does not show the jitter of the optical signal itself: the interface's receiver absorbs that,
+    so the samples look the same either way.
   - This still has to be verified on the hardware.
 - **Leasing.** Capture devices are leased like bench devices.
 
