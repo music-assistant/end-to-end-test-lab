@@ -19,6 +19,7 @@ scenarios = ["music-assistant-client>=1.7,<2"]
 [project.scripts]
 labctl = "labctl.cli:main"
 labd = "labctl.broker:main"
+lab-scheduler = "labctl.scheduler:main"
 lab-pacer = "labctl.pacer:main"
 lab-pipecopy = "labctl.pipecopy:main"
 lab-sendspin = "labctl.sendspin_client:main"

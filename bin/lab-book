@@ -1,0 +1,103 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["aiohttp>=3.10"]
+# ///
+"""Book a session on a lab bench and hold it while this runs.
+
+Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
+then `queued`, `ready`, `ending` and `ended`. The session ends when this exits, on Ctrl-C or
+SIGTERM, or when the scheduler ends it.
+
+    bin/lab-book --list
+    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import sys
+from typing import Any
+
+import aiohttp
+
+DEFAULT_URL = "ws://127.0.0.1:8470/session"
+
+
+def main() -> None:
+    """Parse the arguments and hold the session."""
+    parser = argparse.ArgumentParser(description="Book a session on a lab bench.")
+    parser.add_argument("names", nargs="*", help="resource names to lease, see --list")
+    parser.add_argument("--minutes", type=float, default=60, help="session length (default 60)")
+    parser.add_argument("--purpose", default="session", help="what the session is for")
+    parser.add_argument("--owner", default=os.environ.get("USER"), help="owner on a local URL")
+    parser.add_argument("--resume", metavar="SESSION", help="reattach to a dropped session")
+    parser.add_argument("--list", action="store_true", help="print the bench's names and exit")
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("LAB_SCHEDULER", DEFAULT_URL),
+        help=f"scheduler WebSocket, default $LAB_SCHEDULER or {DEFAULT_URL}",
+    )
+    args = parser.parse_args()
+    sys.exit(asyncio.run(_hold(args)))
+
+
+async def _hold(args: argparse.Namespace) -> int:
+    """Book or resume, then hold the connection until the session ends; return the exit code."""
+    async with aiohttp.ClientSession() as http, http.ws_connect(args.url, heartbeat=30) as ws:
+        _print(await ws.receive_json())
+        if args.list:
+            return 0
+        if args.resume:
+            await ws.send_json({"type": "resume", "session": args.resume, "owner": args.owner})
+        else:
+            await ws.send_json(
+                {
+                    "type": "book",
+                    "names": args.names,
+                    "minutes": args.minutes,
+                    "purpose": args.purpose,
+                    "owner": args.owner,
+                }
+            )
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        reader = asyncio.create_task(_read(ws))
+        stopping = asyncio.create_task(stop.wait())
+        await asyncio.wait({reader, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        if not reader.done():
+            await ws.send_json({"type": "end"})
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(reader), 10)
+        stopping.cancel()
+        return reader.result() if reader.done() else 1
+
+
+async def _read(ws: aiohttp.ClientWebSocketResponse) -> int:
+    """Print messages until the connection closes; return 0 if the session got going, else 1."""
+    started = False
+    async for msg in ws:
+        if msg.type != aiohttp.WSMsgType.TEXT:
+            continue
+        message = msg.json()
+        _print(message)
+        started = started or message["type"] == "ready"
+        if message["type"] == "ended":
+            break
+    return 0 if started else 1
+
+
+def _print(message: dict[str, Any]) -> None:
+    """Print one message as a JSON line, flushed for agents that tail the output."""
+    print(json.dumps(message), flush=True)
+
+
+if __name__ == "__main__":
+    main()
