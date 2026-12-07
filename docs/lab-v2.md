@@ -51,11 +51,12 @@ A dedicated room, so speakers can play at real volume.
 
 ### Marvin's bench
 
-The recorder runs on the Mac Studio.
+It runs without a room microphone. Its speakers get state checks, and its line-out devices are
+recorded by cable.
 
 | How the lab uses it | Devices |
 |---|---|
-| Heard by the room microphone | Sonos Play:1 x2, HomePod mini, Nest Mini x2, Bluesound speaker x2 (to buy) |
+| On the bench, state checks | Sonos Play:1 x2, HomePod mini, Nest Mini x2, Bluesound speaker x2 (to buy) |
 | Line out, recorded by cable | WiiM Ultra, WiiM Mini, Sonos Port S1, Squeezelite player, Sendspin AUX-2, Apollo CAST, Apollo CAST PRO (source) |
 | Production, owner confirms each use | NAD with BluOS, WiiM Sound, WiiM Bar, WiiM Amp Pro, Sonos One SL, Sonos Move 2, Nest Hub |
 
@@ -222,7 +223,7 @@ capture and HAOS.
 | virtual player | one per kind and role, as in v1 ([players.md](players.md)) |
 | music source | a frozen account set, or a local library container (Jellyfin, Plex) |
 | bench device | a real speaker from the registry |
-| capture | the room microphone array, or a line input |
+| capture | the room microphone, or a line input |
 | HAOS | a leased clone, with the MA dev app on the run's ref |
 
 ## Scheduling
@@ -251,18 +252,20 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 
 ## Capture
 
-- **Room microphone.** A ReSpeaker XVF3800 USB 4-Mic Array per room.
-  - Its 6-channel USB firmware gives four raw microphone channels on one clock, next to two processed
-    ones. The lab records the raw channels: the processing (noise suppression, automatic gain)
-    flattens a steady test tone.
-  - With four microphones the lab can tell which direction a sound comes from, so it knows which
-    speaker plays. It tunes this by playing one speaker at a time and checking that it identifies each.
-- **Line inputs.** At least 8 per bench: Marcel's bench has 5 line-out devices, Marvin's 7.
-  - One class-compliant multi-input USB card records them on one clock.
-  - Line level is enough: no microphone preamps or XLR needed.
+- **One interface.** A Behringer UMC1820 per bench: 8 class-compliant inputs on one clock. Each is a
+  combo input that takes a plain jack cable or a phantom-powered microphone.
+- **Room microphone.** A Behringer ECM8000 measurement microphone on one of those inputs.
+  - It records at 48 kHz, without processing, on the same clock as the line inputs.
+  - The lab tells the speakers apart by the test signal it gives each one.
+  - Not every bench has one: Marvin's runs without a room microphone.
+- **Line inputs.** Marcel's bench uses 5 next to the microphone, Marvin's 7.
   - One channel per device is enough for timing and dropouts.
-- **Clocks.** Timing is compared within one device. Across the microphone array and the line inputs,
-  it goes through the host clock, which is fine for short checks.
+  - Line-out devices connect with 3.5 mm or RCA to 6.35 mm cables.
+- **Clocks.** The microphone and the line inputs share the interface's clock, so timing between them
+  is sample-accurate.
+- **Considered: ReSpeaker XVF3800.** Its four raw microphone channels and its direction finding tell
+  speakers apart by where the sound comes from. Its USB firmware records at 16 kHz, though, so it
+  hears only up to 8 kHz. It stays an option for direction experiments.
 - **Digital inputs.** Deferred. No affordable interface turned up that follows the S/PDIF clock on
   Linux without sample-rate conversion.
 - **Leasing.** Capture devices are leased like bench devices.
@@ -313,14 +316,12 @@ isolation from the house, not access inside the lab.
      shared volume.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
-5. Register the bench devices, and attach the microphone array and the line inputs.
+5. Register the bench devices, and attach the audio interface with the microphone and the line inputs.
 6. Write the lab's `AGENTS.md`.
 7. Retire the v1 VM on the home server.
 
 ## Open questions
 
-- **Line-input hardware.** Which multi-input card has at least 8 line inputs, works well on Linux,
-  and stays cheap?
 - **Capabilities.** In what format does a lab announce its capabilities and its hours, and where can
   a requester list all labs?
 - **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
@@ -328,4 +329,4 @@ isolation from the house, not access inside the lab.
   does flashing work that way on every bench device?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
-- **Marvin's bench.** How is its network set up, and does its recorder stay on the Mac Studio?
+- **Marvin's bench.** How is its network set up?
