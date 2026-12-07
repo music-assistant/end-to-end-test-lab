@@ -276,8 +276,8 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
     host clock.
   - It does not show the jitter of the optical signal itself: the interface's receiver absorbs that,
     so the samples look the same either way.
-  - Interface jitter needs separate gear. Either a J-test through a DAC, recorded with a low-noise
-    ADC, or an oscilloscope with time-interval-error analysis on the S/PDIF signal.
+  - The lab does not measure interface jitter. If that is ever needed, a device goes out for review,
+    for example to Audio Science Review.
   - This still has to be verified on the hardware.
 - **Leasing.** Capture devices are leased like bench devices.
 
