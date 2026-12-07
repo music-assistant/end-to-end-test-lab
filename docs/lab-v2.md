@@ -302,7 +302,7 @@ isolation from the house, not access inside the lab.
 | `capacity` concurrent runs | a memory and CPU budget |
 | runs lease bench devices | sessions lease bench devices, room microphones, line inputs and HAOS slots, with the same broker |
 | `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | a session scheduler; the requester's agent works over SSH, in its own checkout |
-| no capture on real devices | a room microphone array and line capture |
+| no capture on real devices | a room microphone and line capture on one interface |
 | one user | every core maintainer, in parallel sessions, through a Cloudflare Tunnel |
 | one lab | labs per bench that announce their capabilities |
 
