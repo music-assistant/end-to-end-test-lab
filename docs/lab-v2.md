@@ -49,7 +49,7 @@ The exact model is still to be chosen.
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab` | unprivileged LXC with nesting | Docker, `labd` and its scheduler endpoint, `cloudflared`, the capture devices (`/dev/snd`) |
+| `lab` | unprivileged LXC with nesting | Docker, `labd` and its scheduler, `cloudflared`, the capture devices (`/dev/snd`) |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | one leased HAOS instance, destroyed when its lease ends |
 | `hass-test` | VM | the owner's own HA test instance, not leased |
@@ -81,8 +81,8 @@ for runs.
   [Production devices](#production-devices)).
 - **Remote maintainers.** `cloudflared` in the lab container keeps an outbound Cloudflare Tunnel
   open, so no port is opened on the home router or the bench router.
-  - The tunnel serves the scheduler endpoint over HTTPS, SSH to the Proxmox host, and each HAOS
-    lease on its own hostname.
+  - The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
+    hostname.
   - SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each
     connection, so `ssh lab-marcel` just works.
   - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
@@ -97,19 +97,25 @@ the same way.
 
 The lab hands out sessions, and the requester's agent does the work.
 
-1. **Request.** A maintainer's agent asks the scheduler endpoint for a session, with an expected
-   duration and its SSH public key. The endpoint is a thin layer over `labd`, as an MCP server or as
-   plain HTTP, reached through the tunnel.
-2. **Turn.** When the session starts, the lab signs that public key as an OpenSSH certificate that is
-   valid for this session only, and tells the requester. An MCP client that supports the
-   [events extension](https://modelcontextprotocol.io/extensions/events/overview) gets an event;
-   other clients ask the status tool. The extension is in beta, and the MCP client matrix does not
-   list Claude Code yet.
-3. **Work.** The agent logs into the Proxmox host over SSH and does everything itself. It builds a PR,
-   changes a file, restarts MA, flashes firmware, leases a HAOS, runs `lab run`, and reads logs and
-   captures in place. Its own model and tokens do the thinking; the lab spends none.
-4. **End.** The agent releases the session, or its time runs out. The certificate expires, and the
-   lab closes any logins that are left.
+1. **Request.** A maintainer's agent opens a WebSocket to the lab's scheduler, reached through the
+   tunnel, and asks for a session with an expected duration and its SSH public key.
+   - The scheduler is a thin layer over `labd`.
+   - A small client, `lab book`, does this from the command line, and an agent runs it in the
+     background.
+2. **Turn.** While the request waits, the scheduler pushes its place in the queue. When the session
+   starts, it signs the public key as an OpenSSH certificate that is valid for this session only, and
+   pushes that to the client.
+3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
+   or the session ends after a short grace period.
+4. **Work.** The agent logs in over SSH and does everything itself. It builds a PR, changes a file,
+   restarts MA, flashes firmware, leases a HAOS, runs `lab run`, and reads logs and captures in
+   place. Its own model and tokens do the thinking; the lab spends none.
+5. **End.** The client closes the connection, or the session's time runs out. The certificate
+   expires, and the lab closes any logins that are left.
+
+MCP's [events extension](https://modelcontextprotocol.io/extensions/events/overview) would give the
+same push. It is in beta, though, and the MCP client matrix does not list Claude Code yet. An MCP
+wrapper around the scheduler can come later.
 
 A session holds the whole lab. Requests queue, and the next session starts when the current one ends.
 The bench owner keeps permanent SSH access.
@@ -208,10 +214,10 @@ They stay on the home LAN:
 Core maintainers get in through Cloudflare Access, in two ways:
 
 - **In a browser:** a GitHub login, limited to the Music Assistant organisation.
-- **For their agents:** a service token per maintainer, for the scheduler endpoint and for
+- **For their agents:** a service token per maintainer, for the scheduler and for
   `cloudflared access ssh`.
 
-Behind Access, a session's SSH certificate opens the Proxmox host for that session only. The bench
+Behind Access, a session's SSH certificate opens the lab for that session only. The bench
 owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
 isolation from the house, not access inside the lab.
 
@@ -231,7 +237,7 @@ isolation from the house, not access inside the lab.
 
 1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
 2. Install Proxmox on the mini PC. Create the lab container with an adapted `deploy/bootstrap-vm.sh`,
-   and add `cloudflared` and the scheduler endpoint.
+   and add `cloudflared` and the scheduler.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
 5. Register the bench devices, and attach the microphone array and the audio interface.
@@ -240,6 +246,10 @@ isolation from the house, not access inside the lab.
 
 ## Open questions
 
+- **Session root.** Where does a session get root?
+  - On the Proxmox host. It can then drive everything, but the host needs a full reset after each
+    session.
+  - In the lab container, plus a Proxmox API token for the VMs. The reset is then a snapshot rollback.
 - **Session length.** What are the default and the maximum session length? Can a session be extended
   while others wait?
 - **Cloudflare.** Who manages the `music-assistant.io` zone, and the tunnel and Access policy of each
