@@ -9,6 +9,8 @@ Prints every scheduler message as one JSON line: `hello` lists the bench's resou
 then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
 session's container with the session's certificate, which this keeps in ~/.ssh while it runs.
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
+A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
+`cloudflared access login`.
 
     bin/lab-book --list
     bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
@@ -23,9 +25,11 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -63,7 +67,15 @@ def main() -> None:
 
 async def _hold(args: argparse.Namespace) -> int:
     """Book or resume, then hold the connection until the session ends; return the exit code."""
-    async with aiohttp.ClientSession() as http, http.ws_connect(args.url, heartbeat=30) as ws:
+    try:
+        headers = _access_headers(args.url)
+    except RuntimeError as err:
+        _print({"type": "error", "error": str(err)})
+        return 1
+    async with (
+        aiohttp.ClientSession() as http,
+        http.ws_connect(args.url, heartbeat=30, headers=headers) as ws,
+    ):
         _print(await ws.receive_json())
         if args.list:
             return 0
@@ -128,6 +140,24 @@ def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, cert: Path) ->
     jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
     target = f"{ready['user']}@{ready['host']}"
     return shlex.join(["ssh", *login, "-o", f"ProxyCommand={jump}", target])
+
+
+def _access_headers(url: str) -> dict[str, str]:
+    """Return the Cloudflare Access token header for a wss:// URL; none for a local one."""
+    if not url.startswith("wss://"):
+        return {}
+    app = f"https://{urlsplit(url).hostname}"
+    try:
+        token = subprocess.run(
+            ["cloudflared", "access", "token", f"-app={app}"], capture_output=True, text=True
+        )
+    except FileNotFoundError as err:
+        msg = "cloudflared is not installed, see https://developers.cloudflare.com/cloudflare-one/"
+        raise RuntimeError(msg) from err
+    if token.returncode != 0 or not token.stdout.strip():
+        msg = f"log in once in your browser: cloudflared access login {app}"
+        raise RuntimeError(msg)
+    return {"cf-access-token": token.stdout.strip()}
 
 
 def _default_key() -> Path | None:

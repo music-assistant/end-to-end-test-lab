@@ -190,6 +190,37 @@ on account sets or virtual players only may run longer. It can be extended while
 its resources. A dropped connection keeps the session for 60 s, for a resume. `LAB_SCHEDULER`
 sets the URL; the protocol is in `labctl/scheduler.py`.
 
+When the session starts, the scheduler clones its container and signs your public ssh key
+(`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through
+`lab-control` as the jump host, until the session ends. `ready` carries the ssh command; `--jump`
+(or `LAB_JUMP`) is how your ssh reaches `lab-control`. The container goes when the session ends.
+
+From outside the bench, both go through the bench's Cloudflare Tunnel and Access, with your own
+login. Once:
+
+```
+brew install cloudflared
+cloudflared access login https://lab-marcel.music-assistant.io   # in the browser, cached
+```
+
+and in `~/.ssh/config`:
+
+```
+Host lab-*-ssh.music-assistant.io
+  ProxyCommand cloudflared access ssh --hostname %h
+```
+
+then:
+
+```
+export LAB_SCHEDULER=wss://lab-marcel.music-assistant.io/session
+export LAB_JUMP=lab-marcel-ssh.music-assistant.io
+bin/lab-book device:sonos-1 --minutes 90 --purpose "pr 2817 grouping"
+```
+
+The tunnel's public hostnames point at `lab-control`: `lab-<bench>` at `http://localhost:8470`
+(the scheduler) and `lab-<bench>-ssh` at `ssh://localhost:22` (the jump host).
+
 ## Account sets
 
 An account set is a Music Assistant data dir with streaming providers logged in (for example
