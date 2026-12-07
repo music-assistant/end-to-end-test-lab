@@ -50,7 +50,7 @@ Marcel's bench runs on a Beelink EQi (Core 3 304, 16 GB, 512 GB UFS, Intel i226-
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab` | unprivileged LXC with nesting | Docker, `labd`, the T3 environment (later the MCP server), WireGuard, the capture devices (`/dev/snd`) |
+| `lab` | unprivileged LXC with nesting | Docker, `labd`, the MCP server, WireGuard, the capture devices (`/dev/snd`) |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | one leased HAOS instance, destroyed when its lease ends |
 | `hass-test` | VM | the owner's own HA test instance, not leased |
@@ -83,8 +83,7 @@ for runs.
   [Production devices](#production-devices)).
 - **Remote maintainers.** WireGuard runs in the lab container on its own UDP port, forwarded by the
   home router and the bench router. A peer lands in the lab segment only. A VPN the home router already
-  serves keeps working. Requests through the T3 endpoint need no VPN. WireGuard is for a shell and for
-  looking at HAOS and the device UIs.
+  serves keeps working. WireGuard carries the MCP server, ssh, and the HAOS and device UIs.
 
 A home router without VLAN support is enough. A VLAN-capable network as in SETUP.md section 1 works
 the same way.
@@ -122,27 +121,40 @@ host when the budget allows. Two microphone runs in the same room take turns.
 
 ## Requests
 
-Every way in ends at `labd`, which schedules, leases and runs. The ways in differ only in who drives
-them:
+The way in is the lab MCP server. It is a small service around `labd`, which does the scheduling,
+leasing and running, and it drives the whole lab:
 
-- **`lab` CLI.** For a maintainer or an agent with a shell on the lab segment or over WireGuard, and
-  for agents running on the lab itself.
-- **T3 endpoint, first.** A T3 environment on the lab. A maintainer's agent launches a thread there,
-  messages it and reads it, and the agent on the lab runs the `lab` commands.
-  - It ships with T3. T3 handles the connection and the access (its levels and pairing code).
-  - The agent can improvise, which suits exploring and debugging on the bench.
-  - Each request spends tokens on the lab owner's Claude login.
-  - The result is the agent's written answer.
-- **Lab MCP server, later.** Tools such as `lab_run`, `lab_status`, `lab_logs` and a HAOS lease, as a
-  small service around `labd`.
-  - The lab side runs no agent and spends no tokens.
-  - The result is the lab's own pass or fail and its files (`summary.json`, `junit.xml`, `ma.log`,
-    captures), which is what an agent gating a PR needs.
-  - It gets built once routine runs or token use make the T3 endpoint costly.
+- **Runs.** Request a run (lab ref, MA ref, and what to test), follow it, and cancel it.
+- **Results.** Fetch the lab's own pass or fail and its files: `summary.json`, `junit.xml`, `ma.log`
+  and the captures.
+- **HAOS, and later MAOS.** Lease an instance, which returns its URL, login and expiry, and extend or
+  release that lease.
+- **Bench.** Show the devices, the leases and the queue.
+
+The lab side runs no agent and spends no tokens. The requester's own agent does the thinking: it picks
+what to test, reads the results and decides what to try next. The server listens on the lab
+container, reachable from the lab segment and over WireGuard, with a token per maintainer.
+
+Anything the tools do not cover yet goes over ssh: maintainers into the lab container, and the bench
+owner into the Proxmox host. The `lab` CLI stays for whoever has a shell on the lab.
 
 In v1, `bin/lab` rsyncs the caller's checkout into the one shared `/srv/lab/src` and runs `labctl`
 there over ssh, so two users overwrite each other. In v2 each run checks out the lab repo at the
 requested lab ref (default `main`). Scenario work on a branch then runs without touching other runs.
+
+### Considered: a T3 endpoint on the lab
+
+A T3 environment on the lab: a maintainer's agent launches a thread there, messages it and reads the
+answer. It ships with T3, and T3 handles the connection and the access. It was not chosen:
+
+- **An agent sits between the request and the result.** It interprets the request, picks the commands
+  and writes an answer. The result is prose instead of the lab's own files, and the same request can
+  run differently twice.
+- **It spends the lab owner's tokens.** The agent runs on the lab owner's provider account, so every
+  maintainer's request spends that account's tokens. When the account hits its limit, the lab is
+  closed to everyone.
+- **Improvising needs no agent on the lab.** The requester's agent already improvises, with the tools
+  and with ssh.
 
 ## HAOS on demand
 
@@ -183,7 +195,8 @@ They stay on the home LAN:
 
 ## Access
 
-Core maintainers get access to the T3 endpoint, a WireGuard peer and sudo in the lab container. The lab is a test environment:
+Core maintainers get a WireGuard peer, an MCP token and sudo in the lab container. The bench owner
+also has ssh to the Proxmox host. The lab is a test environment:
 the security boundary is its isolation from the house, not access inside the lab.
 
 ## Changes from v1
@@ -194,7 +207,7 @@ the security boundary is its isolation from the house, not access inside the lab
 | memory reserved up front | memory used per component |
 | `capacity` concurrent runs | a memory and CPU budget |
 | bench devices leased | bench devices, room microphones, line inputs and HAOS slots leased |
-| `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | a T3 endpoint now and an MCP server later; each run checks out its own lab ref |
+| `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | an MCP server that drives the whole lab; each run checks out its own lab ref |
 | no capture on real devices | room microphone and line capture |
 | one user | every core maintainer, over WireGuard |
 
@@ -202,7 +215,7 @@ the security boundary is its isolation from the house, not access inside the lab
 
 1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
 2. Install Proxmox on the EQi. Create the lab container with an adapted `deploy/bootstrap-vm.sh`, and
-   add WireGuard and the T3 environment.
+   add WireGuard and the MCP server.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
 5. Register the bench devices and attach the capture devices.
@@ -210,11 +223,9 @@ the security boundary is its isolation from the house, not access inside the lab
 
 ## Open questions
 
-- **MCP timing.** When do routine runs move from the T3 endpoint to the MCP server: at some run
-  volume, or when token use starts to hurt?
-- **MCP identity.** Is the WireGuard peer the identity, or does each maintainer get a token?
-- **HAOS proxy.** Should the T3 endpoint or the MCP server hand out a proxied HAOS UI, so the VPN
-  becomes optional?
+- **First tools.** Which tools does the first MCP version ship with? Are large files such as captures
+  returned inline, or as a download URL?
+- **HAOS proxy.** Should the MCP server hand out a proxied HAOS UI, so the VPN becomes optional?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Microphone checks.** How does a room recording tell the speakers apart, and what does each check
