@@ -1,6 +1,7 @@
 """Session scheduler over a real WebSocket and a real labd socket."""
 
 import asyncio
+import subprocess
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -15,6 +16,7 @@ from labctl.broker import Broker
 from labctl.broker_client import BrokerClient
 from labctl.config import BrokerConfig
 from labctl.scheduler import ACCESS_USER_HEADER, Scheduler
+from labctl.sessions import SessionHost, SessionHostError
 
 NAMES = ["device:sonos-1", "account:spotify-a"]
 
@@ -137,6 +139,87 @@ async def test_access_user_is_the_owner(client: TestClient[Any, Any], broker: Br
     await _next(ws, "ready")
     [lease] = (await broker.status())["leases"]
     assert lease["owner"] == "marcel@example.com"
+
+
+class FakeHost(SessionHost):
+    """Session containers that exist only in memory."""
+
+    def __init__(self, leftovers: list[int] | None = None, fail: bool = False) -> None:
+        """Start with containers `leftovers`; with `fail`, creating one fails."""
+        super().__init__("root@host", Path("key"))
+        self.containers = set(leftovers or [])
+        self.fail = fail
+
+    async def create(self, number: int, lease: str) -> str:
+        """Record the container and return its address."""
+        if self.fail:
+            msg = "lab-session create failed: no session template"
+            raise SessionHostError(msg)
+        self.containers.add(number)
+        return f"10.50.0.{100 + number}"
+
+    async def destroy(self, number: int) -> None:
+        """Forget the container."""
+        self.containers.discard(number)
+
+    async def numbers(self) -> list[int]:
+        """Return the containers that exist."""
+        return sorted(self.containers)
+
+
+@pytest.fixture
+def keys(tmp_path: Path) -> tuple[Path, str]:
+    """Return a session CA and a maintainer's public key."""
+    for name in ("ca", "user"):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / name)], check=True
+        )
+    return tmp_path / "ca", (tmp_path / "user.pub").read_text()
+
+
+async def test_session_container_and_certificate(
+    broker: BrokerClient, keys: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session gets a container and a certificate for it; leftovers and ended ones go."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    ca, public_key = keys
+    host = FakeHost(leftovers=[1])
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host, ca=ca)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        assert host.containers == set()
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "owner": "marcel", "ssh_key": public_key})
+        ready = await _next(ws, "ready")
+        assert (ready["host"], ready["user"], ready["jump_user"]) == ("10.50.0.101", "lab", "jump")
+        assert host.containers == {1}
+
+        cert = ca.parent / "user-cert.pub"
+        cert.write_text(ready["cert"])
+        listing = subprocess.run(
+            ["ssh-keygen", "-L", "-f", str(cert)], check=True, capture_output=True, text=True
+        ).stdout
+        assert "jump" in listing
+        assert f"session-{ready['session']}" in listing
+
+        await ws.send_json({"type": "end"})
+        await _next(ws, "ended")
+        assert host.containers == set()
+
+
+async def test_container_failure_ends_the_session(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session whose container cannot start ends right away and frees its lease."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=FakeHost(fail=True))
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "owner": "marcel"})
+        ended = await _next(ws, "ended")
+        assert "no session template" in ended["reason"]
+        assert (await broker.status())["leases"] == []
 
 
 async def _book(

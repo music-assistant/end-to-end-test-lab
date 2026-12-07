@@ -6,11 +6,12 @@
 """Book a session on a lab bench and hold it while this runs.
 
 Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
-then `queued`, `ready`, `ending` and `ended`. The session ends when this exits, on Ctrl-C or
-SIGTERM, or when the scheduler ends it.
+then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
+session's container with the session's certificate, which this keeps in ~/.ssh while it runs.
+The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 
     bin/lab-book --list
-    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
+    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ import asyncio
 import contextlib
 import json
 import os
+import shlex
 import signal
 import sys
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -38,6 +41,17 @@ def main() -> None:
     parser.add_argument("--owner", default=os.environ.get("USER"), help="owner on a local URL")
     parser.add_argument("--resume", metavar="SESSION", help="reattach to a dropped session")
     parser.add_argument("--list", action="store_true", help="print the bench's names and exit")
+    parser.add_argument(
+        "--key",
+        type=Path,
+        default=os.environ.get("LAB_SSH_KEY") or _default_key(),
+        help="public ssh key for the session certificate, default $LAB_SSH_KEY or ~/.ssh/id_*.pub",
+    )
+    parser.add_argument(
+        "--jump",
+        default=os.environ.get("LAB_JUMP"),
+        help="ssh destination of the bench's lab-control, default $LAB_JUMP",
+    )
     parser.add_argument(
         "--url",
         default=os.environ.get("LAB_SCHEDULER", DEFAULT_URL),
@@ -63,13 +77,14 @@ async def _hold(args: argparse.Namespace) -> int:
                     "minutes": args.minutes,
                     "purpose": args.purpose,
                     "owner": args.owner,
+                    "ssh_key": args.key.read_text().strip() if args.key else None,
                 }
             )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        reader = asyncio.create_task(_read(ws))
+        reader = asyncio.create_task(_read(ws, args))
         stopping = asyncio.create_task(stop.wait())
         await asyncio.wait({reader, stopping}, return_when=asyncio.FIRST_COMPLETED)
         if not reader.done():
@@ -80,18 +95,45 @@ async def _hold(args: argparse.Namespace) -> int:
         return reader.result() if reader.done() else 1
 
 
-async def _read(ws: aiohttp.ClientWebSocketResponse) -> int:
+async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -> int:
     """Print messages until the connection closes; return 0 if the session got going, else 1."""
     started = False
-    async for msg in ws:
-        if msg.type != aiohttp.WSMsgType.TEXT:
-            continue
-        message = msg.json()
-        _print(message)
-        started = started or message["type"] == "ready"
-        if message["type"] == "ended":
-            break
+    cert_file: Path | None = None
+    try:
+        async for msg in ws:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                continue
+            message = msg.json()
+            if message["type"] == "ready":
+                started = True
+                cert_file = Path.home() / ".ssh" / f"lab-{message['session']}-cert.pub"
+            if message.get("cert") and cert_file is not None:
+                cert_file.write_text(message.pop("cert") + "\n")
+                message["cert_file"] = str(cert_file)
+                if message["type"] == "ready":
+                    message["ssh"] = _ssh_command(message, args, cert_file)
+            _print(message)
+            if message["type"] == "ended":
+                break
+    finally:
+        if cert_file is not None:
+            cert_file.unlink(missing_ok=True)
     return 0 if started else 1
+
+
+def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, cert: Path) -> str:
+    """Return the ssh command that opens the session's container through lab-control."""
+    key = str(args.key.with_suffix(""))
+    login = ["-i", key, "-o", f"CertificateFile={cert}"]
+    jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
+    target = f"{ready['user']}@{ready['host']}"
+    return shlex.join(["ssh", *login, "-o", f"ProxyCommand={jump}", target])
+
+
+def _default_key() -> Path | None:
+    """Return the user's first public ssh key."""
+    keys = [Path.home() / ".ssh" / f"id_{kind}.pub" for kind in ("ed25519", "ecdsa", "rsa")]
+    return next((key for key in keys if key.exists()), None)
 
 
 def _print(message: dict[str, Any]) -> None:
