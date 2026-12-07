@@ -61,8 +61,9 @@ NOW_PLAYING_HEARD_S = 0.5
 MAX_NOW_PLAYING_LAG_S = 2.0
 POLL_S = 0.25
 PLAYED_BEFORE_NEXT_S = 6.0
-# the skipped track plays on until the queue hands the player the next item (~1 s)
-MAX_STALE_AFTER_NEXT_S = 1.5
+# the skipped track plays on until the player takes the next item: squeezelite stops it 1.40 to
+# 1.48 s after next (19 runs, 2026-12-07), and an analysis window adds up to 85 ms
+MAX_STALE_AFTER_NEXT_S = 2.0
 MAX_NEXT_HEARD_S = 3.0
 
 
