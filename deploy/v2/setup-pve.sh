@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prepare a fresh Proxmox VE 9 host for lab v2: no-subscription repos, the lab segment with NAT, a Debian template.
+# Prepare a fresh Proxmox VE 9 host for lab v2: no-subscription repos, the lab segment with NAT,
+# the shared lab volume and a Debian template.
 set -euo pipefail
 
 LAB_CIDR="${LAB_CIDR:-10.50.0.1/24}"
@@ -35,6 +36,10 @@ iface vmbr1 inet static
 EOF
   ifreload -a
 fi
+
+# shared lab volume for lab-control and the sessions, owned by `lab` (uid 1000) as unprivileged
+# containers map it
+install -d -o 101000 -g 101000 /srv/lab
 
 # Debian 13 container template
 pveam update >/dev/null

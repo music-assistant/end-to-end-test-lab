@@ -2,10 +2,12 @@
 # Prepare a fresh Debian 13 VM as the lab host. Idempotent; run as root (sudo) from the
 # synced repo: sudo /srv/lab/src/deploy/bootstrap-vm.sh
 # The user must exist; override it with LAB_USER (the systemd units hardcode User=lab).
+# A lab v2 session sets LAB_SRC to its own checkout and LAB_SERVICES=0: it leases from the labd
+# in lab-control and runs none of the lab's services itself.
 set -euo pipefail
 LAB_ROOT=/srv/lab
 LAB_USER=${LAB_USER:-lab}
-SRC="$LAB_ROOT/src"
+SRC="${LAB_SRC:-$LAB_ROOT/src}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -46,8 +48,10 @@ if [ -f "$SRC/pyproject.toml" ]; then
   sudo -u "$LAB_USER" bash -c "cd '$SRC' && .venv/bin/pip install -q -e '.[test,scenarios]'"
 fi
 
-install -m 0644 "$HERE/labd.service" "$HERE/lab-gc.service" "$HERE/lab-gc.timer" \
-  "$HERE/lab-soloist-canary.service" "$HERE/lab-soloist-canary.timer" /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now labd lab-gc.timer lab-soloist-canary.timer || true
+if [ "${LAB_SERVICES:-1}" = 1 ]; then
+  install -m 0644 "$HERE/labd.service" "$HERE/lab-gc.service" "$HERE/lab-gc.timer" \
+    "$HERE/lab-soloist-canary.service" "$HERE/lab-soloist-canary.timer" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now labd lab-gc.timer lab-soloist-canary.timer || true
+fi
 echo "bootstrap done"

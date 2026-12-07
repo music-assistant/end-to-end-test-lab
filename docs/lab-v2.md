@@ -81,8 +81,12 @@ Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NU
 | `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
 | `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
-Data that has to outlive a session sits on a volume that every session container mounts: the Docker
-image cache, the frozen account sets and the run results. Everything else goes with the container.
+Data that has to outlive a session sits on the shared volume, `/srv/lab` on the host, which
+`lab-control` and every session container mount at that same path: `labd`'s socket, the lab config,
+the frozen account sets, the git mirror and worktrees, the caches and the run results. Docker images
+stay out of it: each session runs its own Docker daemon, and daemons cannot share an image store, so
+the template brings the images pre-pulled. Everything else goes with the container. A session works
+in its own checkout of the lab repo, in `/opt/lab`.
 
 A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
 start from the newest version. Proxmox keeps a template as long as linked clones of it exist, so an
@@ -108,8 +112,10 @@ without an OOM kill. On 16 GB, after the host (about 1.5 GB) and one HAOS (4 GB)
 for sessions.
 
 Tested on 7 Dec 2026 in a nested Proxmox VE 9.3: the v1 lab runs unchanged in an unprivileged
-container with nesting and keyctl, with Docker on overlayfs and cgroup v2. Its smoke run passed on all
-six player kinds.
+container with nesting and keyctl, with Docker on overlayfs and cgroup v2. With `labd` in
+`lab-control` and the session leasing through the socket on the shared volume, its smoke run passed
+on all six player kinds, also as a run inside a session lease. `deploy/v2/` sets this up: the host,
+`lab-control`, and the container that becomes `session-template`.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
@@ -353,3 +359,8 @@ isolation from the house, not access inside the lab.
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** How is its network set up?
+- **Bench chores.** `lab gc` and the Soloist canary need Docker, so they cannot run in `lab-control`.
+  Do they get a permanent session, or run from the nightly template build?
+- **Per-session addresses.** `[vm] host`, which account set logins use, and `[hardware]`, the macvlan
+  shim and address range, differ per session, but the config is shared. The scheduler could hand
+  them to each session, the way it hands over `LAB_SESSION`.
