@@ -46,7 +46,8 @@ checks only.
 
 ## Host
 
-Marcel's bench runs on a Beelink EQi (Core 3 304, 16 GB, 512 GB UFS, Intel i226-V) with Proxmox VE 9.
+Marcel's bench runs Proxmox VE 9 on a small x86 mini PC with 16 GB, about 512 GB and an Intel NIC.
+The exact model is still to be chosen.
 
 | Guest | Kind | Holds |
 |---|---|---|
@@ -78,7 +79,7 @@ for runs.
   Wired and Wi-Fi share one bridge, with no guest or IoT network and IGMP snooping off, so mDNS reaches
   every device.
 - **Home to lab.** A static route on the home router sends the lab segment to the bench router. The
-  owner reaches the lab from the house without the VPN.
+  owner reaches the lab from the house without the tunnel.
 - **Lab to home.** Blocked, with one pinhole per production device (see
   [Production devices](#production-devices)).
 - **Remote maintainers.** `cloudflared` in the lab container keeps an outbound Cloudflare Tunnel
@@ -223,7 +224,7 @@ the security boundary is its isolation from the house, not access inside the lab
 ## Migration of Marcel's bench
 
 1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
-2. Install Proxmox on the EQi. Create the lab container with an adapted `deploy/bootstrap-vm.sh`, and
+2. Install Proxmox on the mini PC. Create the lab container with an adapted `deploy/bootstrap-vm.sh`, and
    add `cloudflared` and the MCP server.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
