@@ -49,17 +49,26 @@ The exact model is still to be chosen.
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab` | unprivileged LXC with nesting | Docker, `labd` and its scheduler, `cloudflared`, the capture devices (`/dev/snd`) |
+| `lab-control` | unprivileged LXC | the session scheduler, the SSH CA, `cloudflared`, and the credential that creates session tokens; only the bench owner logs in here |
+| `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling with `labd`, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
+| `session` | linked clone of `session-template` | the current session: its holder is root inside, and the container is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
-| `haos-<n>` | VM, linked clone, 4 GB | one leased HAOS instance, destroyed when its lease ends |
-| `hass-test` | VM | the owner's own HA test instance, not leased |
+| `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in the session pool, destroyed with the session |
+| `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
-The lab runs in a container rather than a VM:
+Data that has to outlive a session sits on a volume that every session container mounts: the Docker
+image cache, the frozen account sets and the run results. Everything else goes with the container.
+
+The session runs in a container rather than a VM:
 
 - Memory and CPU are used only while runs run. The v1 VM reserves its memory up front.
-- The microphones and the audio interface stay on the host's driver and enter the container as
-  `/dev/snd`. A VM would need its USB controller passed through, which pins all of the VM's memory, or
-  USB device passthrough, which risks audio dropouts.
+- The microphones, the audio interface and the USB serial devices stay on the host's drivers and
+  enter the container as device nodes. A VM would need its USB controller passed through, which pins
+  all of the VM's memory, or USB device passthrough, which risks audio dropouts.
+- Root inside an unprivileged container maps to an unprivileged user on the host, so the session
+  holder can install, flash and break things without touching the host.
+- A fresh clone per session is the reset. Nothing a session changes outlives it, except what it writes
+  to the shared volume.
 
 Docker does not run on the Proxmox host itself: its firewall rules clash with the bridges the VMs use,
 and Proxmox advises against it. Proxmox's documentation recommends a VM for Docker. Docker in an
@@ -107,11 +116,16 @@ The lab hands out sessions, and the requester's agent does the work.
    pushes that to the client.
 3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
    or the session ends after a short grace period.
-4. **Work.** The agent logs in over SSH and does everything itself. It builds a PR, changes a file,
-   restarts MA, flashes firmware, leases a HAOS, runs `lab run`, and reads logs and captures in
-   place. Its own model and tokens do the thinking; the lab spends none.
-5. **End.** The client closes the connection, or the session's time runs out. The certificate
-   expires, and the lab closes any logins that are left.
+4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
+   It builds a PR, changes a file, restarts MA, flashes a Voice PE over USB, clones a HAOS, runs
+   `lab run`, and reads logs and captures in place. Its own model and tokens do the thinking; the lab
+   spends none.
+   - VMs go through a **session token**: a Proxmox API token that expires with the session.
+   - The token is limited to the session pool, where it can create, start, stop and configure VMs.
+   - Nobody but the bench owner has root on the Proxmox host.
+5. **End.** The client closes the connection, or the session's time runs out. The certificate and the
+   session token expire. The scheduler destroys the session container and everything in the session
+   pool, and the next session starts from the templates.
 
 MCP's [events extension](https://modelcontextprotocol.io/extensions/events/overview) would give the
 same push. It is in beta, though, and the MCP client matrix does not list Claude Code yet. An MCP
@@ -162,11 +176,12 @@ the run starts only those players. v2 extends it to music sources, bench devices
 
 ## Scheduling
 
-`labd` stays the scheduler, on two levels:
+Scheduling happens on two levels:
 
-- **Sessions.** It queues session requests, and one session holds the whole lab at a time.
-- **Runs inside a session.** `lab run` still leases what each run uses, so an agent can start
-  several runs at once. Each bench device, the room microphone, each line input and each HAOS slot
+- **Sessions.** The scheduler in `lab-control` queues session requests. One session holds the whole
+  lab at a time.
+- **Runs inside a session.** `labd` runs in the session container as in v1. `lab run` still leases
+  what each run uses, so an agent can start several runs at once. Each bench device, the room microphone, each line input and each HAOS slot
   is exclusive.
 - **A budget instead of `capacity`.** `capacity`, a fixed number of concurrent runs, becomes a memory
   and CPU budget. Each component declares its need, and a run starts when its components fit.
@@ -174,12 +189,10 @@ the run starts only those players. v2 extends it to music sources, bench devices
 ## HAOS on demand
 
 - **Template.** A HAOS VM with the MA dev app installed, onboarded, with a lab user.
-- **Lease.** A linked clone takes seconds. The session leases one with `lab`, the dev app is set to
-  the requested MA ref, and the clone starts. The URL is the lease's own hostname on the tunnel,
-  behind the same access check. The lease ends with the session at the latest, and then the clone is
-  destroyed.
-- **Proxmox access.** `labd` drives this through the Proxmox API, with a token limited to the pool
-  that holds the clones.
+- **Clone.** A linked clone takes seconds. The session clones one into its pool, with `lab` or
+  directly through its session token. The dev app is set to the requested MA ref, and the clone starts.
+- **URL.** The URL is the clone's own hostname on the tunnel, behind the same access check.
+- **End.** The clone goes when the session ends.
 - **Size.** 4 GB per clone. HAOS is leased less often than runs, and 16 GB holds one clone next to
   runs.
 - **MAOS.** MAOS becomes a second template with the same flow.
@@ -217,7 +230,7 @@ Core maintainers get in through Cloudflare Access, in two ways:
 - **For their agents:** a service token per maintainer, for the scheduler and for
   `cloudflared access ssh`.
 
-Behind Access, a session's SSH certificate opens the lab for that session only. The bench
+Behind Access, a session's SSH certificate opens the session container for that session only. The bench
 owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
 isolation from the house, not access inside the lab.
 
@@ -225,7 +238,7 @@ isolation from the house, not access inside the lab.
 
 | v1 | v2 |
 |---|---|
-| one VM per lab | an LXC container plus HAOS VMs on Proxmox |
+| one VM per lab | a fresh container per session, plus HAOS VMs, on Proxmox |
 | memory reserved up front | memory used per component |
 | `capacity` concurrent runs | a memory and CPU budget |
 | bench devices leased | sessions queued; inside a session, bench devices, the room microphone, line inputs and HAOS slots leased |
@@ -236,8 +249,10 @@ isolation from the house, not access inside the lab.
 ## Migration of Marcel's bench
 
 1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
-2. Install Proxmox on the mini PC. Create the lab container with an adapted `deploy/bootstrap-vm.sh`,
-   and add `cloudflared` and the scheduler.
+2. Install Proxmox on the mini PC.
+   - Create `lab-control` with the scheduler, the SSH CA and `cloudflared`.
+   - Create `session-template` with an adapted `deploy/bootstrap-vm.sh`, the device nodes and the
+     shared volume.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
 5. Register the bench devices, and attach the microphone array and the audio interface.
@@ -246,10 +261,10 @@ isolation from the house, not access inside the lab.
 
 ## Open questions
 
-- **Session root.** Where does a session get root?
-  - On the Proxmox host. It can then drive everything, but the host needs a full reset after each
-    session.
-  - In the lab container, plus a Proxmox API token for the VMs. The reset is then a snapshot rollback.
+- **Template upkeep.** How often is `session-template` rebuilt for OS updates and pre-pulled images?
+- **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
+  The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
+  does flashing work that way on every bench device?
 - **Session length.** What are the default and the maximum session length? Can a session be extended
   while others wait?
 - **Cloudflare.** Who manages the `music-assistant.io` zone, and the tunnel and Access policy of each
