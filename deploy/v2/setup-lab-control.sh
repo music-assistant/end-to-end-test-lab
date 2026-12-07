@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Create the lab-control container with labd and the bench's Cloudflare Tunnel connector.
+# Create the lab-control container: labd, the session scheduler with its ssh CA and jump host, and
+# the bench's Cloudflare Tunnel connector. On the host: the lab-session helper the scheduler may
+# run, and the nightly session template rebuild (run rebuild-template.sh once for the first one).
 # Usage: setup-lab-control.sh <ctid> <ip/cidr> <gateway> < tunnel-token
-# Without a token on stdin, a rerun updates labd and leaves the tunnel as it is.
-# LAB_REF picks the lab repo ref labd runs from (default main).
+# Without a token on stdin, a rerun updates lab-control and leaves the tunnel as it is. A rerun
+# restarts the scheduler, which ends the sessions that run.
+# LAB_REF picks the lab repo ref labd and the scheduler run from (default main).
 set -euo pipefail
 
 CTID="$1"; IP="$2"; GW="$3"
@@ -11,13 +14,17 @@ TOKEN=""
 LAB_REPO="${LAB_REPO:-https://github.com/music-assistant/end-to-end-test-lab.git}"
 LAB_REF="${LAB_REF:-main}"
 tmpl=$(pveam list local | awk '/debian-13-standard_.*_amd64/ {print $1}' | sort -V | tail -1)
+# the owner's keys only: the host's own list also holds the scheduler's forced-command key
+keys=$(mktemp)
+trap 'rm -f "$keys"' EXIT
+grep -v '^command=' /root/.ssh/authorized_keys > "$keys"
 
 if ! pct status "$CTID" >/dev/null 2>&1; then
   pct create "$CTID" "$tmpl" --hostname lab-control --unprivileged 1 --features nesting=1 \
     --cores 1 --memory 512 --swap 256 --rootfs local-lvm:8 \
     --net0 "name=eth0,bridge=vmbr1,ip=${IP},gw=${GW}" --nameserver 1.1.1.1 \
     --mp0 /srv/lab,mp=/srv/lab --onboot 1 --startup order=1 --tags lab-v2 \
-    --ssh-public-keys /root/.ssh/authorized_keys
+    --ssh-public-keys "$keys"
   pct start "$CTID"
   sleep 5
 fi
@@ -77,7 +84,7 @@ pct exec "$CTID" -- bash -c 'install -d -m 700 -o lab -g lab /etc/lab
 install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-session" /usr/local/sbin/lab-session
 host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
 grep -qF "$host_key" /root/.ssh/authorized_keys \
-  || echo "command=\"/usr/local/sbin/lab-session\",restrict $host_key" >> /root/.ssh/authorized_keys
+  || echo "command=\"/usr/local/sbin/lab-session\",from=\"${IP%/*}\",restrict $host_key" >> /root/.ssh/authorized_keys
 
 # lab-control is the jump host into the sessions: user `jump` with a session certificate may only
 # forward to a session's ssh port
@@ -88,7 +95,10 @@ pct exec "$CTID" -- bash -c 'cat > /etc/ssh/sshd_config.d/lab-jump.conf' <<EOF
 TrustedUserCAKeys /etc/lab/ssh_ca.pub
 Match User jump
     AuthorizedPrincipalsFile /etc/ssh/jump_principals
+    AuthorizedKeysFile none
+    PasswordAuthentication no
     AllowTcpForwarding local
+    AllowStreamLocalForwarding no
     PermitOpen ${permit% }
     PermitTTY no
     X11Forwarding no
@@ -113,6 +123,30 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+# a new session template every night, from this deploy directory
+cat > /etc/systemd/system/lab-template.service <<EOF
+[Unit]
+Description=Music Assistant lab: build a new session template
+
+[Service]
+Type=oneshot
+Environment=LAB_CONTROL=$CTID
+ExecStart=$(realpath "$(dirname "${BASH_SOURCE[0]}")")/rebuild-template.sh
+EOF
+cat > /etc/systemd/system/lab-template.timer <<'EOF'
+[Unit]
+Description=Music Assistant lab: build a new session template every night
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload && systemctl enable -q --now lab-template.timer
+
 pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemctl try-restart ssh
   systemctl daemon-reload && systemctl enable -q lab-scheduler && systemctl restart lab-scheduler
   echo "lab-scheduler: $(systemctl is-active lab-scheduler)"'

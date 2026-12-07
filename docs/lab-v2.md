@@ -89,8 +89,8 @@ the template brings the images pre-pulled. Everything else goes with the contain
 in its own checkout of the lab repo, in `/opt/lab`.
 
 A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
-start from the newest version. Proxmox keeps a template as long as linked clones of it exist, so an
-older version goes once its last session has ended.
+start from the newest version. On LVM-thin a linked clone does not depend on its template, so the
+older version goes right away and running sessions keep their containers.
 
 The session runs in a container rather than a VM:
 
@@ -114,14 +114,18 @@ for sessions.
 Tested on 7 Dec 2026 in a nested Proxmox VE 9.3: the v1 lab runs unchanged in an unprivileged
 container with nesting and keyctl, with Docker on overlayfs and cgroup v2. With `labd` in
 `lab-control` and the session leasing through the socket on the shared volume, its smoke run passed
-on all six player kinds, also as a run inside a session lease. `deploy/v2/` sets this up: the host,
-`lab-control`, and the container that becomes `session-template`.
+on all six player kinds, also as a run inside a session lease. On 8 Dec 2026 the whole session
+worked there: booked, a cloned container, the SSH certificate through the jump host, a run inside
+the session, and the container gone at its end.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
-- `setup-pve.sh`: repos, the lab segment with NAT, and the Debian template;
-- `setup-lab-control.sh`: `lab-control` with the tunnel connector;
-- `setup-session.sh`: the container that becomes `session-template`.
+- `setup-pve.sh`: repos, the lab segment with NAT, the shared volume and the Debian template;
+- `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host and the
+  tunnel connector; on the host, the `lab-session` helper and the nightly template timer;
+- `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
+  every night and once at setup;
+- `lab-session`: the host helper that clones and destroys session containers.
 
 ## Network
 
@@ -324,7 +328,9 @@ Core maintainers get in through Cloudflare Access, in two ways:
 
 Behind Access, a session's SSH certificate opens the session container for that session only. The
 bench owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
-isolation from the house, not access inside the lab.
+isolation from the house, not access inside the lab. Sessions share `labd` and the shared volume, so
+a session's root could meddle with another session's leases or results; maintainers trust each
+other not to.
 
 ## Changes from v1
 

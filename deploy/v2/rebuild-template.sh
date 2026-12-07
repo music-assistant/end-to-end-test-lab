@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build a new session template from LAB_REF (default main), with OS updates and the current
+# images, then drop the older templates. The lab-template timer runs this every night; new
+# sessions clone the newest template.
+# Templates take container ids from 1000 up; the build container runs at BUILD_IP meanwhile.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_IP="${BUILD_IP:-10.50.0.30/24}"
+GATEWAY=10.50.0.1
+
+templates() {
+  grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
+    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n
+}
+
+last=$(templates | tail -1)
+ctid=$(( ${last:-0} >= 1000 ? last + 1 : 1000 ))
+while pct status "$ctid" >/dev/null 2>&1; do ctid=$((ctid + 1)); done
+
+# the owner's keys only: the host's own list also holds the scheduler's forced-command key
+keys=$(mktemp)
+trap 'rm -f "$keys"' EXIT
+grep -v '^command=' /root/.ssh/authorized_keys > "$keys"
+
+"$HERE/setup-session.sh" "$ctid" "$BUILD_IP" "$GATEWAY" "$keys"
+"$HERE/make-template.sh" "$ctid"
+
+# on LVM-thin a linked clone does not depend on its template, so running sessions keep theirs;
+# a destroy that Proxmox refuses leaves the template for the next night
+for old in $(templates); do
+  [ "$old" = "$ctid" ] && continue
+  if pct destroy "$old" >/dev/null 2>&1; then echo "removed template $old"; fi
+done

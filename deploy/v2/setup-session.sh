@@ -28,6 +28,7 @@ pct exec "$CTID" -- bash -c '
   set -e
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q >/dev/null
+  apt-get dist-upgrade -y -q >/dev/null
   apt-get install -y -q sudo rsync locales git >/dev/null
   sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen && locale-gen >/dev/null
   id lab >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash lab
@@ -61,7 +62,9 @@ EOF
 
 # a session certificate from lab-control's CA opens a clone for that session's principal only,
 # which lab-session writes into the clone
-pct exec "$CTID" -- bash -c 'cat > /etc/ssh/lab_ca.pub' <<<"$(pct exec "$LAB_CONTROL" -- cat /etc/lab/ssh_ca.pub)"
+ca=$(pct exec "$LAB_CONTROL" -- cat /etc/lab/ssh_ca.pub)
+[ -n "$ca" ] || { echo "no session CA in container $LAB_CONTROL" >&2; exit 1; }
+pct exec "$CTID" -- bash -c 'cat > /etc/ssh/lab_ca.pub' <<<"$ca"
 pct exec "$CTID" -- bash -c 'cat > /etc/ssh/sshd_config.d/lab-session.conf' <<'EOF'
 TrustedUserCAKeys /etc/ssh/lab_ca.pub
 AuthorizedPrincipalsFile /etc/ssh/lab_principals

@@ -4,6 +4,7 @@
 # SSH_ORIGINAL_COMMAND (or from the command line when run by hand).
 # Usage: lab-session create <n> <lease> | destroy <n> | list
 # Session n is container 200+n at 10.50.0.(100+n), a linked clone of the newest session template.
+# `create` prints the container's address and then its ssh host key, each on a line of its own.
 set -euo pipefail
 
 FIRST_CTID=200
@@ -30,18 +31,25 @@ case "$cmd" in
     lease="${args[2]:-}"
     [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
     template=$(grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
-      | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1)
+      | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1 || true)
     [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
     ip="${NET}.$((100 + 10#${args[1]}))"
     pct clone "$template" "$ctid" --hostname "session-${args[1]}" >/dev/null
+    # a clone that fails halfway goes again, before anything could use it
+    trap 'pct stop "$ctid" >/dev/null 2>&1; pct destroy "$ctid" --purge >/dev/null 2>&1' ERR
     # a template cannot carry the shared volume: Proxmox does not clone bind mounts
     pct set "$ctid" --net0 "name=eth0,bridge=vmbr1,ip=${ip}/24,gw=${GATEWAY}" \
       --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
-    pct start "$ctid"
-    # the session's lease for labd, its address for account set logins, its ssh principal
+    pct start "$ctid" >/dev/null
+    # the session's lease for labd, its address for account set logins, its ssh principal, and
+    # host keys of its own: the template's are shared by every clone
     pct exec "$ctid" -- bash -c "printf 'LAB_SESSION=%s\nLAB_HOST=%s\n' '$lease' '$ip' >> /etc/environment
-      echo 'session-$lease' > /etc/ssh/lab_principals"
+      echo 'session-$lease' > /etc/ssh/lab_principals
+      rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && ssh-keygen -A >/dev/null
+      systemctl try-restart ssh" >/dev/null
+    trap - ERR
     echo "$ip"
+    pct exec "$ctid" -- cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
     ;;
   destroy)
     ctid=$(session_ctid "${args[1]:-}")
