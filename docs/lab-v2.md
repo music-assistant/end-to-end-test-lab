@@ -64,7 +64,7 @@ only.
 
 ## Host
 
-Marcel's bench runs Proxmox VE 9 on an Asus NUC 14 Essential:
+Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NUC 14 Essential:
 
 - Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
 - a 2.5 GbE Realtek RTL8125 NIC;
@@ -328,4 +328,4 @@ isolation from the house, not access inside the lab.
   does flashing work that way on every bench device?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
-- **Marvin's bench.** What are its host and network?
+- **Marvin's bench.** How is its network set up, and does its recorder stay on the Mac Studio?
