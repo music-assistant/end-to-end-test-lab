@@ -12,6 +12,8 @@ and marks what changes from v1. It is a proposal: the open questions at the end 
   same for MAOS.
 - Parts of the stack start on their own: a check that one speaker plays does not boot the whole gate
   stack.
+- Sessions share the bench when their scopes do not overlap. A weekend-long run on virtual players
+  leaves the speakers free for others.
 - A bench is isolated from the house it stands in.
 
 ## One lab per bench
@@ -51,13 +53,17 @@ The exact model is still to be chosen.
 |---|---|---|
 | `lab-control` | unprivileged LXC | the session scheduler, the SSH CA, `cloudflared`, and the credential that creates session tokens; only the bench owner logs in here |
 | `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling with `labd`, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
-| `session` | linked clone of `session-template` | the current session: its holder is root inside, and the container is destroyed when the session ends |
+| `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices in its scope, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
-| `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in the session pool, destroyed with the session |
+| `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
 | `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
 Data that has to outlive a session sits on a volume that every session container mounts: the Docker
 image cache, the frozen account sets and the run results. Everything else goes with the container.
+
+A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
+start from the newest version. Proxmox keeps a template as long as linked clones of it exist, so an
+older version goes once its last session has ended.
 
 The session runs in a container rather than a VM:
 
@@ -107,7 +113,9 @@ the same way.
 The lab hands out sessions, and the requester's agent does the work.
 
 1. **Request.** A maintainer's agent opens a WebSocket to the lab's scheduler, reached through the
-   tunnel, and asks for a session with an expected duration and its SSH public key.
+   tunnel. It asks for a session with a scope, an expected duration and its SSH public key.
+   - The scope names what the session needs: bench devices, the room microphone, line inputs, HAOS
+     instances, or nothing but virtual players.
    - The scheduler is a thin layer over `labd`.
    - A small client, `lab book`, does this from the command line, and an agent runs it in the
      background.
@@ -121,17 +129,32 @@ The lab hands out sessions, and the requester's agent does the work.
    `lab run`, and reads logs and captures in place. Its own model and tokens do the thinking; the lab
    spends none.
    - VMs go through a **session token**: a Proxmox API token that expires with the session.
-   - The token is limited to the session pool, where it can create, start, stop and configure VMs.
+   - The token is limited to the session's own pool, where it can create, start, stop and configure
+     VMs.
    - Nobody but the bench owner has root on the Proxmox host.
 5. **End.** The client closes the connection, or the session's time runs out. The certificate and the
-   session token expire. The scheduler destroys the session container and everything in the session
-   pool, and the next session starts from the templates.
+   session token expire. The scheduler destroys the session container and everything in its pool.
 
 MCP's [events extension](https://modelcontextprotocol.io/extensions/events/overview) would give the
 same push. It is in beta, though, and the MCP client matrix does not list Claude Code yet. An MCP
 wrapper around the scheduler can come later.
 
-A session holds the whole lab. Requests queue, and the next session starts when the current one ends.
+Sessions run side by side when their scopes do not overlap and the memory budget allows. Otherwise
+a request waits, and a whole-lab scope waits for every other session.
+
+- **Hardware.** USB and audio devices go only into the container of the session whose scope holds
+  them.
+- **Network speakers.** These cannot be fenced off that way. Another session's speakers are off limits
+  by the house rules in `AGENTS.md`.
+
+Session length:
+
+- **With bench hardware.** A session that holds bench hardware runs 1 hour by default and 4 hours at
+  most. It can be extended while nobody waits for that hardware.
+- **Virtual players only.** A session may run long, for example a weekend run of the WAV and HLS
+  tests, since it blocks no hardware.
+- **When done.** A session ends as soon as its agent is done and closes the connection.
+
 The bench owner keeps permanent SSH access.
 
 Each session works in its own checkout of the lab repo, at the lab ref it wants (default `main`). In
@@ -178,8 +201,8 @@ the run starts only those players. v2 extends it to music sources, bench devices
 
 Scheduling happens on two levels:
 
-- **Sessions.** The scheduler in `lab-control` queues session requests. One session holds the whole
-  lab at a time.
+- **Sessions.** The scheduler in `lab-control` starts a session when its scope is free and the memory
+  budget allows, and queues it otherwise.
 - **Runs inside a session.** `labd` runs in the session container as in v1. `lab run` still leases
   what each run uses, so an agent can start several runs at once. Each bench device, the room microphone, each line input and each HAOS slot
   is exclusive.
@@ -241,10 +264,10 @@ isolation from the house, not access inside the lab.
 | one VM per lab | a fresh container per session, plus HAOS VMs, on Proxmox |
 | memory reserved up front | memory used per component |
 | `capacity` concurrent runs | a memory and CPU budget |
-| bench devices leased | sessions queued; inside a session, bench devices, the room microphone, line inputs and HAOS slots leased |
+| bench devices leased | sessions scheduled by scope; inside a session, bench devices, the room microphone, line inputs and HAOS slots leased |
 | `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | a session scheduler; the requester's agent works over SSH, in its own checkout |
 | no capture on real devices | a room microphone array and line capture |
-| one user | every core maintainer, one session at a time, through a Cloudflare Tunnel |
+| one user | every core maintainer, in parallel sessions with separate scopes, through a Cloudflare Tunnel |
 
 ## Migration of Marcel's bench
 
@@ -261,14 +284,11 @@ isolation from the house, not access inside the lab.
 
 ## Open questions
 
-- **Template upkeep.** How often is `session-template` rebuilt for OS updates and pre-pulled images?
 - **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
   The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
   does flashing work that way on every bench device?
-- **Session length.** What are the default and the maximum session length? Can a session be extended
-  while others wait?
-- **Cloudflare.** Who manages the `music-assistant.io` zone, and the tunnel and Access policy of each
-  bench?
+- **Remote access.** The infra team runs the `music-assistant.io` zone. Is Cloudflare worth that
+  dependency, or does a self-managed route serve better?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** What are its host and network?
