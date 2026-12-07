@@ -88,7 +88,7 @@ for runs.
   owner reaches the lab from the house without the tunnel.
 - **Lab to home.** Blocked, with one pinhole per production device (see
   [Production devices](#production-devices)).
-- **Remote maintainers.** `cloudflared` in the lab container keeps an outbound Cloudflare Tunnel
+- **Remote maintainers.** `cloudflared` in `lab-control` keeps an outbound Cloudflare Tunnel
   open, so no port is opened on the home router or the bench router.
   - The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
     hostname.
