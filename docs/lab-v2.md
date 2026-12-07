@@ -266,8 +266,12 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 - **Considered: ReSpeaker XVF3800.** Its four raw microphone channels and its direction finding tell
   speakers apart by where the sound comes from. Its USB firmware records at 16 kHz, though, so it
   hears only up to 8 kHz. It stays an option for direction experiments.
-- **Digital inputs.** Deferred. No affordable interface turned up that follows the S/PDIF clock on
-  Linux without sample-rate conversion.
+- **Digital inputs.** The UMC1820 also has a Toslink input (S/PDIF or ADAT) and a coaxial S/PDIF
+  input.
+  - On Linux, the ALSA mixer's `WordClockSource` picks the clock. Clocked from the optical input,
+    the interface follows the device's own clock and records its digital output bit-exact.
+  - The analog inputs then run on that clock too, so a digital capture holds the whole interface.
+  - This still has to be verified on the hardware.
 - **Leasing.** Capture devices are leased like bench devices.
 
 ## Production devices
@@ -324,6 +328,8 @@ isolation from the house, not access inside the lab.
 
 - **Capabilities.** In what format does a lab announce its capabilities and its hours, and where can
   a requester list all labs?
+- **Digital capture.** Does the UMC1820 lock to a device's optical S/PDIF output on Linux, and is the
+  capture bit-exact?
 - **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
   The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
   does flashing work that way on every bench device?
