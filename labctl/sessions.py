@@ -24,9 +24,12 @@ class SessionHost:
         self._target = target
         self._key = key
 
-    async def create(self, number: int, lease: str) -> str:
-        """Clone and start session container `number` for the lease; return its address."""
-        return (await self._run("create", str(number), lease)).strip()
+    async def create(self, number: int, lease: str) -> tuple[str, str]:
+        """Clone and start session container `number` for the lease; return address and host key."""
+        out = await self._run("create", str(number), lease)
+        # its last two lines; pct may print before them
+        address, host_key = out.strip().splitlines()[-2:]
+        return address, host_key
 
     async def destroy(self, number: int) -> None:
         """Stop and destroy session container `number`; a missing one is fine."""
@@ -46,6 +49,10 @@ class SessionHost:
             "BatchMode=yes",
             "-o",
             "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=15",
             self._target,
             *args,
             stdout=asyncio.subprocess.PIPE,

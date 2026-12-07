@@ -15,7 +15,7 @@ from labctl import scheduler as scheduler_module
 from labctl.broker import Broker
 from labctl.broker_client import BrokerClient
 from labctl.config import BrokerConfig
-from labctl.scheduler import ACCESS_USER_HEADER, Scheduler
+from labctl.scheduler import ACCESS_USER_HEADER, CLOUDFLARE_HEADER, Scheduler
 from labctl.sessions import SessionHost, SessionHostError
 
 NAMES = ["device:sonos-1", "account:spotify-a"]
@@ -144,19 +144,27 @@ async def test_access_user_is_the_owner(client: TestClient[Any, Any], broker: Br
 class FakeHost(SessionHost):
     """Session containers that exist only in memory."""
 
-    def __init__(self, leftovers: list[int] | None = None, fail: bool = False) -> None:
-        """Start with containers `leftovers`; with `fail`, creating one fails."""
+    def __init__(
+        self,
+        leftovers: list[int] | None = None,
+        fail: bool = False,
+        gate: asyncio.Event | None = None,
+    ) -> None:
+        """Start with containers `leftovers`; creating fails with `fail`, or waits for `gate`."""
         super().__init__("root@host", Path("key"))
         self.containers = set(leftovers or [])
         self.fail = fail
+        self.gate = gate
 
-    async def create(self, number: int, lease: str) -> str:
-        """Record the container and return its address."""
+    async def create(self, number: int, lease: str) -> tuple[str, str]:
+        """Record the container and return its address and host key."""
+        if self.gate is not None:
+            await self.gate.wait()
         if self.fail:
             msg = "lab-session create failed: no session template"
             raise SessionHostError(msg)
         self.containers.add(number)
-        return f"10.50.0.{100 + number}"
+        return f"10.50.0.{100 + number}", "ssh-ed25519 AAAAhostkey"
 
     async def destroy(self, number: int) -> None:
         """Forget the container."""
@@ -192,6 +200,7 @@ async def test_session_container_and_certificate(
         await ws.send_json({"type": "book", "owner": "marcel", "ssh_key": public_key})
         ready = await _next(ws, "ready")
         assert (ready["host"], ready["user"], ready["jump_user"]) == ("10.50.0.101", "lab", "jump")
+        assert ready["host_key"] == "ssh-ed25519 AAAAhostkey"
         assert host.containers == {1}
 
         cert = ca.parent / "user-cert.pub"
@@ -220,6 +229,75 @@ async def test_container_failure_ends_the_session(
         ended = await _next(ws, "ended")
         assert "no session template" in ended["reason"]
         assert (await broker.status())["leases"] == []
+
+
+async def test_session_that_ends_while_its_container_is_made(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A container finished after its session ended goes right away."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    gate = asyncio.Event()
+    host = FakeHost(gate=gate)
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "owner": "marcel", "minutes": 0.005})
+        assert (await _next(ws, "ended"))["reason"] == "its time is up"
+        gate.set()
+        await _until(lambda: _async(not host.containers and not scheduler.sessions))
+        assert (await broker.status())["leases"] == []
+
+
+async def test_connection_lost_while_its_container_is_made(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client gone during the container's creation leaves a session that ends after the grace."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    gate = asyncio.Event()
+    host = FakeHost(gate=gate)
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, grace_s=0.3, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "owner": "marcel"})
+        await _until(lambda: _async(bool(scheduler.sessions)))
+        await ws.close()
+        gate.set()
+        await _until(lambda: _async(host.containers == {1}))
+        await _until(lambda: _async(not host.containers and not scheduler.sessions))
+        assert (await broker.status())["leases"] == []
+
+
+async def test_bad_minutes(client: TestClient[Any, Any]) -> None:
+    """A length that is not a finite number above 0 is refused."""
+    for minutes in (float("nan"), float("inf"), -1, "soon"):
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "minutes": minutes})
+        assert "minutes must be above 0" in (await ws.receive_json())["error"]
+
+
+async def test_own_runs_do_not_block_extending(
+    client: TestClient[Any, Any], broker: BrokerClient
+) -> None:
+    """The session's own runs waiting for a slot do not count as waiting for its resources."""
+    ws = await _book(client, "marcel", ["device:sonos-1"])
+    session = (await broker.status())["leases"][0]["id"]
+    for _ in range(2):
+        await broker.call(
+            "acquire", owner="marcel", ref="dev", names=["device:sonos-1"], parent=session
+        )
+    assert len((await broker.status())["queue"]) == 1
+    await ws.send_json({"type": "extend", "minutes": 30})
+    assert (await ws.receive_json())["type"] == "extended"
+
+
+async def test_tunnel_without_access_is_refused(client: TestClient[Any, Any]) -> None:
+    """A request that came through Cloudflare without an Access user gets no session."""
+    ws = await client.ws_connect("/session", headers={CLOUDFLARE_HEADER: "203.0.113.7"})
+    await ws.receive_json()
+    assert "not behind Cloudflare Access" in (await ws.receive_json())["error"]
 
 
 async def _book(
@@ -256,3 +334,8 @@ async def _queue_empty(broker: BrokerClient) -> bool:
 async def _no_leases(broker: BrokerClient) -> bool:
     """Return whether labd has no granted leases."""
     return not (await broker.status())["leases"]
+
+
+async def _async(value: bool) -> bool:
+    """Return `value` from a coroutine, for `_until` checks that need no await."""
+    return value

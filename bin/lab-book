@@ -7,7 +7,8 @@
 
 Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
 then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
-session's container with the session's certificate, which this keeps in ~/.ssh while it runs.
+session's container with the session's certificate and host key, which this keeps in ~/.ssh while
+it runs.
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
 `cloudflared access login`.
@@ -69,6 +70,7 @@ async def _hold(args: argparse.Namespace) -> int:
     """Book or resume, then hold the connection until the session ends; return the exit code."""
     try:
         headers = _access_headers(args.url)
+        ssh_key = _public_key(args.key) if args.key else None
     except RuntimeError as err:
         _print({"type": "error", "error": str(err)})
         return 1
@@ -89,7 +91,7 @@ async def _hold(args: argparse.Namespace) -> int:
                     "minutes": args.minutes,
                     "purpose": args.purpose,
                     "owner": args.owner,
-                    "ssh_key": args.key.read_text().strip() if args.key else None,
+                    "ssh_key": ssh_key,
                 }
             )
         stop = asyncio.Event()
@@ -110,7 +112,7 @@ async def _hold(args: argparse.Namespace) -> int:
 async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -> int:
     """Print messages until the connection closes; return 0 if the session got going, else 1."""
     started = False
-    cert_file: Path | None = None
+    session: str | None = None
     try:
         async for msg in ws:
             if msg.type != aiohttp.WSMsgType.TEXT:
@@ -118,28 +120,53 @@ async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -
             message = msg.json()
             if message["type"] == "ready":
                 started = True
-                cert_file = Path.home() / ".ssh" / f"lab-{message['session']}-cert.pub"
-            if message.get("cert") and cert_file is not None:
-                cert_file.write_text(message.pop("cert") + "\n")
-                message["cert_file"] = str(cert_file)
+                session = message["session"]
+                if message.get("host_key"):
+                    known_hosts = _session_file(session, "known_hosts")
+                    known_hosts.write_text(f"{message['host']} {message['host_key']}\n")
+            if message.get("cert") and session is not None:
+                cert = _session_file(session, "cert.pub")
+                cert.write_text(message.pop("cert") + "\n")
+                message["cert_file"] = str(cert)
                 if message["type"] == "ready":
-                    message["ssh"] = _ssh_command(message, args, cert_file)
+                    message["ssh"] = _ssh_command(message, args, session)
             _print(message)
             if message["type"] == "ended":
                 break
     finally:
-        if cert_file is not None:
-            cert_file.unlink(missing_ok=True)
+        if session is not None:
+            for kind in ("cert.pub", "known_hosts"):
+                _session_file(session, kind).unlink(missing_ok=True)
     return 0 if started else 1
 
 
-def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, cert: Path) -> str:
+def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, session: str) -> str:
     """Return the ssh command that opens the session's container through lab-control."""
     key = str(args.key.with_suffix(""))
-    login = ["-i", key, "-o", f"CertificateFile={cert}"]
+    cert = _session_file(session, "cert.pub")
+    login = ["-i", key, "-o", f"CertificateFile={cert}", "-o", "IdentitiesOnly=yes"]
     jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
+    # the container's own host key, from the scheduler; the jump host is checked as usual
+    known = ["-o", f"UserKnownHostsFile={_session_file(session, 'known_hosts')}"]
+    known += ["-o", "StrictHostKeyChecking=yes"]
     target = f"{ready['user']}@{ready['host']}"
-    return shlex.join(["ssh", *login, "-o", f"ProxyCommand={jump}", target])
+    return shlex.join(["ssh", *login, *known, "-o", f"ProxyCommand={jump}", target])
+
+
+def _session_file(session: str, kind: str) -> Path:
+    """Return the path of a file this keeps for the session in ~/.ssh."""
+    ssh_dir = Path.home() / ".ssh"
+    ssh_dir.mkdir(mode=0o700, exist_ok=True)
+    return ssh_dir / f"lab-{session}-{kind}"
+
+
+def _public_key(path: Path) -> str:
+    """Return the public ssh key in `path`, refusing anything else, such as a private key."""
+    key = path.read_text().strip()
+    if not key.startswith(("ssh-", "ecdsa-", "sk-")):
+        msg = f"{path} is not a public ssh key"
+        raise RuntimeError(msg)
+    return key
 
 
 def _access_headers(url: str) -> dict[str, str]:
