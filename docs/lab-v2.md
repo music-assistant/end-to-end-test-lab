@@ -107,6 +107,16 @@ Memory: on 7 Dec 2026, gate runs with 15 containers ran in the 3.9 GB v1 VM, wit
 without an OOM kill. On 16 GB, after the host (about 1.5 GB) and one HAOS (4 GB), about 10 GB is left
 for sessions.
 
+Tested on 7 Dec 2026 in a nested Proxmox VE 9.3: the v1 lab runs unchanged in an unprivileged
+container with nesting and keyctl, with Docker on overlayfs and cgroup v2. Its smoke run passed on all
+six player kinds.
+
+`deploy/v2/` holds the scripts that set up a bench:
+
+- `setup-pve.sh`: repos, the lab segment with NAT, and the Debian template;
+- `setup-lab-control.sh`: `lab-control` with the tunnel connector;
+- `setup-session.sh`: the container that becomes `session-template`.
+
 ## Network
 
 - **Bench router.** An OpenWrt-based travel router with its WAN port on the home LAN.
