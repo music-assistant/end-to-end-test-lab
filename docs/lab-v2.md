@@ -50,7 +50,7 @@ Marcel's bench runs on a Beelink EQi (Core 3 304, 16 GB, 512 GB UFS, Intel i226-
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab` | unprivileged LXC with nesting | Docker, `labd`, the MCP server, WireGuard, the capture devices (`/dev/snd`) |
+| `lab` | unprivileged LXC with nesting | Docker, `labd`, the MCP server, `cloudflared`, the capture devices (`/dev/snd`) |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | one leased HAOS instance, destroyed when its lease ends |
 | `hass-test` | VM | the owner's own HA test instance, not leased |
@@ -81,9 +81,13 @@ for runs.
   owner reaches the lab from the house without the VPN.
 - **Lab to home.** Blocked, with one pinhole per production device (see
   [Production devices](#production-devices)).
-- **Remote maintainers.** WireGuard runs in the lab container on its own UDP port, forwarded by the
-  home router and the bench router. A peer lands in the lab segment only. A VPN the home router already
-  serves keeps working. WireGuard carries the MCP server, ssh, and the HAOS and device UIs.
+- **Remote maintainers.** `cloudflared` in the lab container keeps an outbound Cloudflare Tunnel
+  open, so no port is opened on the home router or the bench router.
+  - The tunnel serves the MCP server over HTTPS, and each HAOS lease on its own hostname.
+  - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
+  - Each bench gets a first-level hostname under `music-assistant.io`, for example
+    `lab-marcel.music-assistant.io`, and `lab-marcel-haos-1.music-assistant.io` for a lease.
+    Cloudflare's free certificate covers only one subdomain level.
 
 A home router without VLAN support is enough. A VLAN-capable network as in SETUP.md section 1 works
 the same way.
@@ -133,10 +137,11 @@ leasing and running, and it drives the whole lab:
 
 The lab side runs no agent and spends no tokens. The requester's own agent does the thinking: it picks
 what to test, reads the results and decides what to try next. The server listens on the lab
-container, reachable from the lab segment and over WireGuard, with a token per maintainer.
+container. Maintainers reach it over HTTPS through the bench's Cloudflare Tunnel (see
+[Network](#network)).
 
-Anything the tools do not cover yet goes over ssh: maintainers into the lab container, and the bench
-owner into the Proxmox host. The `lab` CLI stays for whoever has a shell on the lab.
+Anything the tools do not cover yet is done by the bench owner, over ssh into the lab container or the
+Proxmox host. The `lab` CLI stays for whoever has a shell on the lab.
 
 In v1, `bin/lab` rsyncs the caller's checkout into the one shared `/srv/lab/src` and runs `labctl`
 there over ssh, so two users overwrite each other. In v2 each run checks out the lab repo at the
@@ -153,14 +158,14 @@ answer. It ships with T3, and T3 handles the connection and the access. It was n
 - **It spends the lab owner's tokens.** The agent runs on the lab owner's provider account, so every
   maintainer's request spends that account's tokens. When the account hits its limit, the lab is
   closed to everyone.
-- **Improvising needs no agent on the lab.** The requester's agent already improvises, with the tools
-  and with ssh.
+- **Improvising needs no agent on the lab.** The requester's agent already improvises with the tools.
 
 ## HAOS on demand
 
 - **Template.** A HAOS VM with the MA dev app installed, onboarded, with a lab user.
 - **Lease.** A linked clone takes seconds. The dev app is set to the run's MA ref, the clone starts,
-  and the requester gets the URL and login. The lease expires after a TTL that can be extended, and
+  and the requester gets the URL and login. The URL is the lease's own hostname on the tunnel, behind
+  the same access check as the MCP server. The lease expires after a TTL that can be extended, and
   then the clone is destroyed.
 - **Proxmox access.** `labd` drives this through the Proxmox API, with a token limited to the pool
   that holds the clones.
@@ -195,8 +200,12 @@ They stay on the home LAN:
 
 ## Access
 
-Core maintainers get a WireGuard peer, an MCP token and sudo in the lab container. The bench owner
-also has ssh to the Proxmox host. The lab is a test environment:
+Core maintainers get in through Cloudflare Access, in two ways:
+
+- **In a browser:** a GitHub login, limited to the Music Assistant organisation.
+- **For their agents:** a service token per maintainer, sent as headers with every MCP request.
+
+The bench owner has ssh to the lab container and to the Proxmox host. The lab is a test environment:
 the security boundary is its isolation from the house, not access inside the lab.
 
 ## Changes from v1
@@ -209,13 +218,13 @@ the security boundary is its isolation from the house, not access inside the lab
 | bench devices leased | bench devices, room microphones, line inputs and HAOS slots leased |
 | `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | an MCP server that drives the whole lab; each run checks out its own lab ref |
 | no capture on real devices | room microphone and line capture |
-| one user | every core maintainer, over WireGuard |
+| one user | every core maintainer, through a Cloudflare Tunnel |
 
 ## Migration of Marcel's bench
 
 1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router.
 2. Install Proxmox on the EQi. Create the lab container with an adapted `deploy/bootstrap-vm.sh`, and
-   add WireGuard and the MCP server.
+   add `cloudflared` and the MCP server.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
 5. Register the bench devices and attach the capture devices.
@@ -225,7 +234,10 @@ the security boundary is its isolation from the house, not access inside the lab
 
 - **First tools.** Which tools does the first MCP version ship with? Are large files such as captures
   returned inline, or as a download URL?
-- **HAOS proxy.** Should the MCP server hand out a proxied HAOS UI, so the VPN becomes optional?
+- **Shell tool.** Should the MCP server offer a tool that runs a command in the lab container, for what
+  the other tools do not cover yet?
+- **Cloudflare.** Who manages the `music-assistant.io` zone, and the tunnel and Access policy of each
+  bench?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Microphone checks.** How does a room recording tell the speakers apart, and what does each check
