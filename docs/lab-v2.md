@@ -64,8 +64,12 @@ only.
 
 ## Host
 
-Marcel's bench runs Proxmox VE 9 on a small x86 mini PC with 16 GB and about 512 GB. The exact model
-is still to be chosen.
+Marcel's bench runs Proxmox VE 9 on an Asus NUC 14 Essential:
+
+- Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
+- a 2.5 GbE Realtek RTL8125 NIC;
+- about 5.4 W at idle, as Notebookcheck measured it;
+- Intel QuickSync for video tests.
 
 | Guest | Kind | Holds |
 |---|---|---|
