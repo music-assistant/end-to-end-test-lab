@@ -20,7 +20,7 @@ import click
 from labctl import accounts, areas, bootstrap, canary, flakes, hardware, refs, runs, seed
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
-from labctl.config import REPO_ROOT, LabConfig, config_path, load_config
+from labctl.config import REPO_ROOT, LabConfig, config_path, load_config, session_lease
 from labctl.leases import account_resource, device_resource
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines
@@ -118,11 +118,20 @@ def status(config: LabConfig) -> None:
     """Show granted leases and the queue."""
     state = _run(_client(config).status())
     now = time.time()
-    click.echo(f"capacity: {len(state['leases'])}/{state['capacity']} in use")
+    slots = sum(lease.get("slot", True) for lease in state["leases"])
+    click.echo(f"capacity: {slots}/{state['capacity']} in use")
     for lease in state["leases"]:
         click.echo(f"  {_describe(lease)}  expires in {lease['expires'] - now:.0f}s")
     for position, lease in enumerate(state["queue"], start=1):
         click.echo(f"  queued #{position}  {_describe(lease)}")
+
+
+@cli.command()
+@click.pass_obj
+def reload(config: LabConfig) -> None:
+    """Make labd reread the account sets, devices and bench resources in lab.toml."""
+    _run(_client(config).reload())
+    click.echo("labd reread its lease names")
 
 
 @cli.command()
@@ -282,8 +291,8 @@ def accounts_freeze(config: LabConfig, name: str) -> None:
     """Stop a set's login instance, mint its token and make it leasable."""
     with _cli_errors():
         accounts.freeze(config, name, config_path())
-        _restart_labd()
-    click.echo(f"froze {name}: {config.accounts_dir / name}, labd restarted")
+        _run(_client(config).reload())
+    click.echo(f"froze {name}: {config.accounts_dir / name}, labd reloaded")
 
 
 @accounts_group.command("remove")
@@ -296,7 +305,7 @@ def accounts_remove(config: LabConfig, name: str) -> None:
     with _cli_errors():
         accounts.remove(config, name, config_path())
         if name in config.accounts:
-            _restart_labd()
+            _run(_client(config).reload())
     click.echo(f"removed {name}")
 
 
@@ -607,13 +616,6 @@ def _account_leased(config: LabConfig, name: str) -> bool:
     return any(resource in lease["names"] for lease in [*state["leases"], *state["queue"]])
 
 
-def _restart_labd() -> None:
-    """Restart labd so it rebuilds its lease names from lab.toml; leases survive in state.json."""
-    subprocess.run(
-        ["sudo", "-n", "systemctl", "restart", "labd"], check=True, capture_output=True, text=True
-    )
-
-
 @contextlib.contextmanager
 def _cli_errors() -> Iterator[None]:
     """Turn the expected failures of a lab command into CLI errors."""
@@ -626,8 +628,8 @@ def _cli_errors() -> Iterator[None]:
 
 
 def _client(config: LabConfig) -> BrokerClient:
-    """Return a broker client for this lab."""
-    return BrokerClient(config.broker.socket, config.broker.heartbeat_s)
+    """Return a broker client for this lab, leasing inside the session when it runs in one."""
+    return BrokerClient(config.broker.socket, config.broker.heartbeat_s, session_lease())
 
 
 def _run[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -647,4 +649,5 @@ def _describe(lease: dict[str, Any]) -> str:
     """Format one lease for status output."""
     names = ",".join(lease["names"]) or "-"
     # the broker's owner field carries the run's purpose, which names the ref
-    return f"{lease['id']}  {lease['owner']}  {names}"
+    session = f"  in session {lease['parent']}" if lease.get("parent") else ""
+    return f"{lease['id']}  {lease['owner']}  {names}{session}"

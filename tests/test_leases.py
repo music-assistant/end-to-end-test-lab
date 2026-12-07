@@ -1,7 +1,10 @@
 """Lease manager tests with a fake clock."""
 
+from dataclasses import asdict
+
 import pytest
 
+from labctl.config import BenchConfig
 from labctl.leases import LeaseManager, device_resource, resource_names
 
 
@@ -75,3 +78,103 @@ def test_device_leases() -> None:
     assert manager.position(other.id) == 0
     with pytest.raises(ValueError, match="device:nesthub-1"):
         manager.request("agent-4", "dev", [device_resource("nesthub-1")])
+
+
+def test_session_runs_share_its_names() -> None:
+    """Runs in a session use its device one at a time; other sessions and runs wait for it."""
+    sonos = device_resource("sonos-1")
+    manager = LeaseManager(3, {sonos}, default_ttl=120, clock=FakeClock())
+    session = manager.request("marcel", "session", [sonos], slot=False)
+    run = manager.request("marcel", "dev", [sonos], parent=session.id)
+    sibling = manager.request("marcel", "dev", [sonos], parent=session.id)
+    other_session = manager.request("marvin", "session", [sonos], slot=False)
+    top_level = manager.request("agent", "dev", [sonos])
+
+    assert manager.position(session.id) == 0
+    assert manager.position(run.id) == 0
+    assert manager.position(sibling.id) == 1
+    assert manager.position(other_session.id) == 2
+    assert manager.position(top_level.id) == 3
+
+    manager.release(run.id)
+    assert manager.position(sibling.id) == 0
+    assert manager.position(other_session.id) == 1
+
+
+def test_sessions_take_no_slot() -> None:
+    """Capacity limits runs only: a session starts while every slot is taken."""
+    manager = LeaseManager(1, set(), default_ttl=120, clock=FakeClock())
+    session = manager.request("marcel", "session", slot=False)
+    run = manager.request("marcel", "dev", parent=session.id)
+    second_run = manager.request("marcel", "dev", parent=session.id)
+    other_session = manager.request("marvin", "session", slot=False)
+
+    assert manager.position(run.id) == 0
+    assert manager.position(second_run.id) == 1
+    assert manager.position(other_session.id) == 0
+
+
+def test_run_leases_only_what_its_session_holds() -> None:
+    """A run names only what its session holds, and only from a granted session."""
+    sonos, wiim = device_resource("sonos-1"), device_resource("wiim-1")
+    manager = LeaseManager(2, {sonos, wiim}, default_ttl=120, clock=FakeClock())
+    session = manager.request("marcel", "session", [sonos], slot=False)
+    queued = manager.request("marvin", "session", [sonos], slot=False)
+
+    with pytest.raises(ValueError, match="does not hold device:wiim-1"):
+        manager.request("marcel", "dev", [wiim], parent=session.id)
+    with pytest.raises(ValueError, match="not granted"):
+        manager.request("marvin", "dev", parent=queued.id)
+    with pytest.raises(KeyError, match="unknown lease nope"):
+        manager.request("marcel", "dev", parent="nope")
+    run = manager.request("marcel", "dev", parent=session.id)
+    with pytest.raises(ValueError, match="not a session"):
+        manager.request("marcel", "dev", parent=run.id)
+
+
+def test_releasing_a_session_releases_its_runs() -> None:
+    """A session's granted and queued runs go with it, also when it expires along with them."""
+    clock = FakeClock()
+    manager = LeaseManager(1, set(), default_ttl=120, clock=clock)
+    session = manager.request("marcel", "session", slot=False)
+    manager.request("marcel", "dev", parent=session.id)
+    manager.request("marcel", "dev", parent=session.id)
+
+    manager.release(session.id)
+    assert manager.leases == []
+    assert manager.queue == []
+
+    session = manager.request("marcel", "session", slot=False)
+    manager.request("marcel", "dev", parent=session.id)
+    clock.now = 200
+    assert manager.sweep()
+    assert manager.leases == []
+
+
+def test_bench_resource_names() -> None:
+    """Microphones, line inputs and HAOS slots are numbered from 1."""
+    names = resource_names(["spotify-a"], ["sonos-1"], BenchConfig(1, 2, 1))
+    assert names == {
+        "account:spotify-a",
+        "device:sonos-1",
+        "mic:1",
+        "line:1",
+        "line:2",
+        "haos:1",
+    }
+
+
+def test_state_keeps_sessions() -> None:
+    """A snapshot round trip keeps a run in its session; a snapshot from before sessions loads."""
+    manager = LeaseManager(1, set(), default_ttl=120, clock=FakeClock())
+    session = manager.request("marcel", "session", slot=False)
+    run = manager.request("marcel", "dev", parent=session.id)
+
+    restored = LeaseManager(1, set(), default_ttl=120, clock=FakeClock())
+    restored.load(manager.to_dict())
+    restored.release(session.id)
+    assert restored.leases == []
+
+    old = {key: value for key, value in asdict(run).items() if key not in ("parent", "slot")}
+    restored.load({"leases": [old], "queue": []})
+    assert restored.leases[0].slot

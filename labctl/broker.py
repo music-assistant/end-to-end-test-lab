@@ -4,13 +4,16 @@ Each request is one JSON object per line with an `op` field; each reply is one l
 `ok` plus either result fields or `error`. Ops:
 
 - `acquire {owner, ref, names}` and `hold {owner, ref, names, ttl}` queue a request and reply
-  `{id, position}`; position 0 means granted, n >= 1 is the place in the queue.
+  `{id, position}`; position 0 means granted, n >= 1 is the place in the queue. Both take
+  optional `parent` (the session lease a run leases from) and `slot` (false for a session
+  lease, which takes no capacity slot).
 - `wait {id, timeout}` long-polls: it renews the request and replies with the new
   position after the next state change or after `timeout` seconds. Clients loop on it
   while queued, so a broker restart only drops one poll and the queue survives.
 - `heartbeat {id}` renews a lease, `release {id}` drops it, `status` lists leases and queue.
 - `keep {id, ttl}` turns a lease into a hold of `ttl` seconds in place, so a run kept up
   after `lab run` returns keeps its slot and account without a queue round trip.
+- `reload` rereads the leasable names from the config: account sets, devices and `[bench]`.
 
 State is written to `state_file` (temp file + rename) after every change and reloaded
 on start.
@@ -23,7 +26,7 @@ import contextlib
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from labctl.config import BrokerConfig, load_config
@@ -38,12 +41,13 @@ class Broker:
     def __init__(
         self,
         config: BrokerConfig,
-        names: frozenset[str],
+        names: Callable[[], Iterable[str]],
         clock: Callable[[], float] = time.time,
     ) -> None:
-        """Prepare a broker; call `start` to load state and listen."""
+        """Prepare a broker; `names` returns the leasable names, at start and on `reload`."""
         self._config = config
-        self._manager = LeaseManager(config.capacity, names, config.lease_ttl_s, clock)
+        self._names = names
+        self._manager = LeaseManager(config.capacity, names(), config.lease_ttl_s, clock)
         self._changed = asyncio.Event()
         self._server: asyncio.Server | None = None
         self._sweeper: asyncio.Task[None] | None = None
@@ -94,6 +98,9 @@ class Broker:
             expires = self._manager.keep(req["id"], float(req["ttl"])).expires
             self._save()
             return {"expires": expires}
+        if op == "reload":
+            self._manager.names = frozenset(self._names())
+            return {"names": sorted(self._manager.names)}
         if op == "release":
             self._manager.release(req["id"])
             result: dict[str, Any] = {}
@@ -103,6 +110,8 @@ class Broker:
                 ref=req["ref"],
                 names=req.get("names", ()),
                 ttl=float(req["ttl"]) if op == "hold" else None,
+                parent=req.get("parent"),
+                slot=bool(req.get("slot", True)),
             )
             result = {"id": lease.id, "position": self._manager.position(lease.id)}
         else:
@@ -144,6 +153,12 @@ class Broker:
 def main() -> None:
     """Run labd with the lab config."""
     config = load_config()
-    broker = Broker(config.broker, resource_names(config.accounts, config.devices))
+    broker = Broker(config.broker, _lease_names)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(broker.serve_forever())
+
+
+def _lease_names() -> frozenset[str]:
+    """Return the leasable names of the lab config as it is on disk now."""
+    config = load_config()
+    return resource_names(config.accounts, config.devices, config.bench)

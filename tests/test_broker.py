@@ -29,7 +29,7 @@ def config() -> Iterator[BrokerConfig]:
 
 async def test_queue_release_and_restart(config: BrokerConfig) -> None:
     """The second acquire queues, gets granted on release, and survives a restart."""
-    broker = Broker(config, frozenset())
+    broker = Broker(config, lambda: ())
     await broker.start()
     client = BrokerClient(config.socket, config.heartbeat_s)
 
@@ -44,7 +44,7 @@ async def test_queue_release_and_restart(config: BrokerConfig) -> None:
     assert (await asyncio.wait_for(waiting, 1))["position"] == 0
 
     await broker.stop()
-    restarted = Broker(config, frozenset())
+    restarted = Broker(config, lambda: ())
     await restarted.start()
     status = await client.status()
     await restarted.stop()
@@ -57,7 +57,7 @@ def broker_thread(config: BrokerConfig) -> Iterator[None]:
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
-    broker = Broker(config, frozenset())
+    broker = Broker(config, lambda: ())
     asyncio.run_coroutine_threadsafe(broker.start(), loop).result()
     yield
     asyncio.run_coroutine_threadsafe(broker.stop(), loop).result()
@@ -88,3 +88,41 @@ def test_kept_lease_becomes_hold(config: BrokerConfig, broker_thread: None) -> N
     assert held["expires"] - time.time() > 3000
     asyncio.run(client.release(lease.id))
     assert asyncio.run(client.status())["leases"] == []
+
+
+async def test_reload_rereads_names(config: BrokerConfig) -> None:
+    """A name added to the config becomes leasable after a reload, without a restart."""
+    names = ["account:a"]
+    broker = Broker(config, lambda: names)
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        with pytest.raises(BrokerError, match="unknown resources: account:b"):
+            await client.call("acquire", owner="agent", ref="dev", names=["account:b"])
+        names.append("account:b")
+        await client.reload()
+        granted = await client.call("acquire", owner="agent", ref="dev", names=["account:b"])
+        assert granted["position"] == 0
+    finally:
+        await broker.stop()
+
+
+async def test_client_in_a_session_leases_from_it(config: BrokerConfig) -> None:
+    """A client created for a session acquires runs inside that session lease."""
+    broker = Broker(config, lambda: ["device:sonos-1"])
+    await broker.start()
+    try:
+        owner = BrokerClient(config.socket, config.heartbeat_s)
+        session = await owner.call(
+            "hold", owner="marcel", ref="session", names=["device:sonos-1"], ttl=3600, slot=False
+        )
+        client = BrokerClient(config.socket, config.heartbeat_s, session=session["id"])
+        run_id = await client.acquire("marcel", "dev", ["device:sonos-1"])
+        leases = {lease["id"]: lease for lease in (await client.status())["leases"]}
+        assert leases[run_id]["parent"] == session["id"]
+        assert leases[session["id"]]["slot"] is False
+        stale = BrokerClient(config.socket, config.heartbeat_s, session="gone")
+        with pytest.raises(BrokerError, match="unknown lease gone"):
+            await stale.acquire("marcel", "dev")
+    finally:
+        await broker.stop()

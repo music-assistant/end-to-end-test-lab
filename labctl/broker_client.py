@@ -33,10 +33,14 @@ class HeldLease:
 class BrokerClient:
     """Talk to labd over its Unix socket, one connection per request."""
 
-    def __init__(self, socket_path: Path, heartbeat_s: float) -> None:
-        """Create a client; `heartbeat_s` paces heartbeats and queue polls."""
+    def __init__(self, socket_path: Path, heartbeat_s: float, session: str | None = None) -> None:
+        """Create a client; `heartbeat_s` paces heartbeats and queue polls.
+
+        With `session`, every lease is a run inside that session lease.
+        """
         self._socket = socket_path
         self._heartbeat_s = heartbeat_s
+        self._session = session
 
     async def call(self, op: str, **fields: Any) -> dict[str, Any]:
         """Send one request and return the reply, raising BrokerError on failure."""
@@ -62,7 +66,8 @@ class BrokerClient:
         on_queued: Callable[[int], None] | None = None,
     ) -> str:
         """Block until granted and return the lease id."""
-        reply = await self.call("acquire", owner=owner, ref=ref, names=list(names))
+        parent = {"parent": self._session} if self._session else {}
+        reply = await self.call("acquire", owner=owner, ref=ref, names=list(names), **parent)
         lease_id: str = reply["id"]
         position = 0
         try:
@@ -80,6 +85,10 @@ class BrokerClient:
     async def release(self, lease_id: str) -> None:
         """Release a lease or a queued request."""
         await self.call("release", id=lease_id)
+
+    async def reload(self) -> None:
+        """Make labd reread the leasable names from the config."""
+        await self.call("reload")
 
     async def status(self) -> dict[str, Any]:
         """Return capacity, granted leases and the queue."""

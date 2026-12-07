@@ -116,8 +116,8 @@ section 4 tells you whether the result is right, whatever made it.
 A VM with Debian 13, 4 vCPUs (8 for four concurrent runs) that expose at least the x86-64-v2 baseline (Python 3.14 in the
 official image needs it: pass the host CPU type through, do not use a generic `qemu64` model),
 8 GB RAM (16 GB for four runs), 64 GB disk (128 GB for four runs), one NIC on the lab VLAN, and cloud-init or an equivalent way to create user
-`lab` with your ssh key and passwordless sudo (`labctl` restarts the broker through `sudo -n`
-when an account set is frozen). The VM is the only thing on the lab segment; it needs no second
+`lab` with your ssh key and passwordless sudo (`lab hw init` installs the host shim through
+`sudo -n`). The VM is the only thing on the lab segment; it needs no second
 NIC. Docker, the players, the tests and the server all run inside it.
 
 A bare-metal box on the lab VLAN works just as well; skip to section 3.
@@ -325,12 +325,12 @@ Real speakers join the lab Wi-Fi SSID on the lab segment. Each one gets an entry
 ```
 
 `[hardware]` describes the macvlan network on the VM's lab NIC. Copy the config to the VM and
-restart the broker after every registry change. Set up the network once, check it, then do the
+make the broker reread it after every registry change. Set up the network once, check it, then do the
 first device run:
 
 ```
 scp config/lab.toml lab:/srv/lab/src/config/lab.toml
-ssh lab 'sudo systemctl restart labd'
+bin/lab reload
 bin/lab hw init
 bin/lab hw status
 bin/lab run --ref dev --providers devices

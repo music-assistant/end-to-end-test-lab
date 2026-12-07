@@ -169,8 +169,7 @@ same push. It is in beta, though, and the MCP client matrix does not list Claude
 wrapper around the scheduler can come later.
 
 There is no whole-lab claim: a session leases only what it needs, so the queue stays short. Sessions
-run side by side when their leases do not overlap and the memory budget allows; otherwise a request
-waits.
+run side by side when their leases do not overlap; otherwise a request waits.
 
 - **Hardware.** USB and audio devices go only into the container of the session that leased them.
 - **Network speakers.** These cannot be fenced off that way. Another session's speakers are off limits
@@ -235,9 +234,11 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 - **Exclusive leases.** Each bench device, each room microphone, each line input and each HAOS slot.
   A session that records the room holds its microphone alone, so two microphone sessions in one room
   take turns.
-- **A budget instead of `capacity`.** `capacity`, a fixed number of concurrent runs, becomes a memory
-  and CPU budget. A session declares roughly what it needs and starts when that fits.
-- **Inside a session.** The agent starts as many runs as it likes on what its session holds.
+- **Capacity.** `capacity` still caps the concurrent runs, now across all sessions of the bench. A
+  session takes no slot itself: a container uses memory only while its runs run, so an idle session
+  costs nothing. A HAOS clone does reserve its memory, which is why HAOS slots are leases.
+- **Inside a session.** The agent starts as many runs as it likes on what its session holds. Each run
+  leases from the session, so two runs of one session take turns on a device.
 
 ## HAOS on demand
 
@@ -310,7 +311,7 @@ isolation from the house, not access inside the lab.
 |---|---|
 | one VM per lab | a fresh container per session, plus HAOS VMs, on Proxmox |
 | memory reserved up front | memory used per session |
-| `capacity` concurrent runs | a memory and CPU budget |
+| `capacity` concurrent runs | `capacity` concurrent runs across all sessions |
 | runs lease bench devices | sessions lease bench devices, room microphones, line inputs and HAOS slots, with the same broker |
 | `bin/lab` rsyncs the caller's checkout and runs `labctl` over ssh | a session scheduler; the requester's agent works over SSH, in its own checkout |
 | no capture on real devices | a room microphone and line capture on one interface |
