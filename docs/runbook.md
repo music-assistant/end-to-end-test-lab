@@ -203,9 +203,9 @@ When the session starts, the scheduler clones its container and signs your publi
 Include ~/.ssh/lab-*-config
 ```
 
-Then `ssh lab-<session>` opens the container, and `bin/lab` runs in the session, from your machine
-or from inside another session container. Session containers keep the checkout and venv in
-`/opt/lab`; never sync to `/srv/lab`, the volume shared by all sessions:
+Then `ssh lab-<session>` opens the container, and `bin/lab` runs in the session. Session
+containers keep the checkout and venv in `/opt/lab`; never sync to `/srv/lab`, the volume shared by
+all sessions:
 
 ```
 LAB_SSH_HOST=lab-<session> LAB_SRC=/opt/lab bin/lab run ...
