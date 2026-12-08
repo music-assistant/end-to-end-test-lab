@@ -65,7 +65,7 @@ only.
 
 ## Host
 
-Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NUC 14 Essential:
+Marcel's and Marvin's benches each run Proxmox VE 9 on the same mini PC:
 
 - Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
 - a 2.5 GbE Realtek RTL8125 NIC;
@@ -133,11 +133,12 @@ the session, and the container gone at its end.
 ## Network
 
 A bench is a Proxmox VE host and one lab network of its own, a VLAN, that carries the lab's
-containers and VMs and the bench devices, so runs discover the devices on it. The lab can run on an
-existing Proxmox host, but a separate mini PC dedicated to the lab is recommended. The lab network
-is kept apart from the owner's other networks, and runs reach production devices, if a bench uses
-any, by IP only through what the owner opens. Routing, DHCP, NAT and the firewall around the lab
-network are up to the bench owner.
+containers and VMs and the bench devices, so runs discover the devices on it. Proxmox VE runs on a
+physical box, or as a VM in an existing hypervisor with nested virtualization, as the test bench
+does. A separate mini PC dedicated to the lab is recommended. The lab network is kept apart from
+the owner's other networks, and runs reach production devices, if a bench uses any, by IP only
+through what the owner opens. Routing, DHCP, NAT and the firewall around the lab network are up to
+the bench owner.
 
 The bench config, `/etc/lab/bench.env` on the host and owned by root, names the Proxmox bridge on
 the lab network and the addresses the lab uses there; the scripts in `deploy/v2/` and the
