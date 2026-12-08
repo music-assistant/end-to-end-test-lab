@@ -76,3 +76,9 @@ def test_notify_url(tmp_path: Path) -> None:
     example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
     path.write_text(example.replace('webhook_url = ""', 'webhook_url = "http://hook.test/x"'))
     assert load_config(path).notify_url == "http://hook.test/x"
+
+
+def test_session_address_overrides_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a session container, `LAB_HOST` is the address account set logins use."""
+    monkeypatch.setenv("LAB_HOST", "10.50.0.103")
+    assert load_config(REPO_ROOT / "config" / "lab.example.toml").host == "10.50.0.103"

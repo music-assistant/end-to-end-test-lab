@@ -6,11 +6,15 @@
 """Book a session on a lab bench and hold it while this runs.
 
 Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
-then `queued`, `ready`, `ending` and `ended`. The session ends when this exits, on Ctrl-C or
-SIGTERM, or when the scheduler ends it.
+then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
+session's container with the session's certificate and host key, which this keeps in ~/.ssh while
+it runs.
+The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
+A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
+`cloudflared access login`.
 
     bin/lab-book --list
-    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
+    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
 """
 
 from __future__ import annotations
@@ -20,9 +24,13 @@ import asyncio
 import contextlib
 import json
 import os
+import shlex
 import signal
+import subprocess
 import sys
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -39,6 +47,17 @@ def main() -> None:
     parser.add_argument("--resume", metavar="SESSION", help="reattach to a dropped session")
     parser.add_argument("--list", action="store_true", help="print the bench's names and exit")
     parser.add_argument(
+        "--key",
+        type=Path,
+        default=os.environ.get("LAB_SSH_KEY") or _default_key(),
+        help="public ssh key for the session certificate, default $LAB_SSH_KEY or ~/.ssh/id_*.pub",
+    )
+    parser.add_argument(
+        "--jump",
+        default=os.environ.get("LAB_JUMP"),
+        help="ssh destination of the bench's lab-control, default $LAB_JUMP",
+    )
+    parser.add_argument(
         "--url",
         default=os.environ.get("LAB_SCHEDULER", DEFAULT_URL),
         help=f"scheduler WebSocket, default $LAB_SCHEDULER or {DEFAULT_URL}",
@@ -49,7 +68,16 @@ def main() -> None:
 
 async def _hold(args: argparse.Namespace) -> int:
     """Book or resume, then hold the connection until the session ends; return the exit code."""
-    async with aiohttp.ClientSession() as http, http.ws_connect(args.url, heartbeat=30) as ws:
+    try:
+        headers = _access_headers(args.url)
+        ssh_key = _public_key(args.key) if args.key else None
+    except RuntimeError as err:
+        _print({"type": "error", "error": str(err)})
+        return 1
+    async with (
+        aiohttp.ClientSession() as http,
+        http.ws_connect(args.url, heartbeat=30, headers=headers) as ws,
+    ):
         _print(await ws.receive_json())
         if args.list:
             return 0
@@ -63,13 +91,14 @@ async def _hold(args: argparse.Namespace) -> int:
                     "minutes": args.minutes,
                     "purpose": args.purpose,
                     "owner": args.owner,
+                    "ssh_key": ssh_key,
                 }
             )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        reader = asyncio.create_task(_read(ws))
+        reader = asyncio.create_task(_read(ws, args))
         stopping = asyncio.create_task(stop.wait())
         await asyncio.wait({reader, stopping}, return_when=asyncio.FIRST_COMPLETED)
         if not reader.done():
@@ -80,18 +109,88 @@ async def _hold(args: argparse.Namespace) -> int:
         return reader.result() if reader.done() else 1
 
 
-async def _read(ws: aiohttp.ClientWebSocketResponse) -> int:
+async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -> int:
     """Print messages until the connection closes; return 0 if the session got going, else 1."""
     started = False
-    async for msg in ws:
-        if msg.type != aiohttp.WSMsgType.TEXT:
-            continue
-        message = msg.json()
-        _print(message)
-        started = started or message["type"] == "ready"
-        if message["type"] == "ended":
-            break
+    session: str | None = None
+    try:
+        async for msg in ws:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                continue
+            message = msg.json()
+            if message["type"] == "ready":
+                started = True
+                session = message["session"]
+                if message.get("host_key"):
+                    known_hosts = _session_file(session, "known_hosts")
+                    known_hosts.write_text(f"{message['host']} {message['host_key']}\n")
+            if message.get("cert") and session is not None:
+                cert = _session_file(session, "cert.pub")
+                cert.write_text(message.pop("cert") + "\n")
+                message["cert_file"] = str(cert)
+                if message["type"] == "ready":
+                    message["ssh"] = _ssh_command(message, args, session)
+            _print(message)
+            if message["type"] == "ended":
+                break
+    finally:
+        if session is not None:
+            for kind in ("cert.pub", "known_hosts"):
+                _session_file(session, kind).unlink(missing_ok=True)
     return 0 if started else 1
+
+
+def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, session: str) -> str:
+    """Return the ssh command that opens the session's container through lab-control."""
+    key = str(args.key.with_suffix(""))
+    cert = _session_file(session, "cert.pub")
+    login = ["-i", key, "-o", f"CertificateFile={cert}", "-o", "IdentitiesOnly=yes"]
+    jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
+    # the container's own host key, from the scheduler; the jump host is checked as usual
+    known = ["-o", f"UserKnownHostsFile={_session_file(session, 'known_hosts')}"]
+    known += ["-o", "StrictHostKeyChecking=yes"]
+    target = f"{ready['user']}@{ready['host']}"
+    return shlex.join(["ssh", *login, *known, "-o", f"ProxyCommand={jump}", target])
+
+
+def _session_file(session: str, kind: str) -> Path:
+    """Return the path of a file this keeps for the session in ~/.ssh."""
+    ssh_dir = Path.home() / ".ssh"
+    ssh_dir.mkdir(mode=0o700, exist_ok=True)
+    return ssh_dir / f"lab-{session}-{kind}"
+
+
+def _public_key(path: Path) -> str:
+    """Return the public ssh key in `path`, refusing anything else, such as a private key."""
+    key = path.read_text().strip()
+    if not key.startswith(("ssh-", "ecdsa-", "sk-")):
+        msg = f"{path} is not a public ssh key"
+        raise RuntimeError(msg)
+    return key
+
+
+def _access_headers(url: str) -> dict[str, str]:
+    """Return the Cloudflare Access token header for a wss:// URL; none for a local one."""
+    if not url.startswith("wss://"):
+        return {}
+    app = f"https://{urlsplit(url).hostname}"
+    try:
+        token = subprocess.run(
+            ["cloudflared", "access", "token", f"-app={app}"], capture_output=True, text=True
+        )
+    except FileNotFoundError as err:
+        msg = "cloudflared is not installed, see https://developers.cloudflare.com/cloudflare-one/"
+        raise RuntimeError(msg) from err
+    if token.returncode != 0 or not token.stdout.strip():
+        msg = f"log in once in your browser: cloudflared access login {app}"
+        raise RuntimeError(msg)
+    return {"cf-access-token": token.stdout.strip()}
+
+
+def _default_key() -> Path | None:
+    """Return the user's first public ssh key."""
+    keys = [Path.home() / ".ssh" / f"id_{kind}.pub" for kind in ("ed25519", "ecdsa", "rsa")]
+    return next((key for key in keys if key.exists()), None)
 
 
 def _print(message: dict[str, Any]) -> None:

@@ -3,9 +3,10 @@
 A maintainer's agent opens a WebSocket at `/session`. Every message is a JSON object with a
 `type`. From the client:
 
-- `book {names, minutes, purpose, owner}` books a session on these resource names (see `hello`)
-  for `minutes`, 60 by default and at most 240 with bench hardware. `owner` counts only on a
-  connection that did not come through Cloudflare Access.
+- `book {names, minutes, purpose, owner, ssh_key}` books a session on these resource names (see
+  `hello`) for `minutes`: 60 by default, at most 240 with bench hardware and a week without.
+  `owner` counts only on a connection that did not come through Cloudflare Access. `ssh_key` is
+  the public key the session's certificate is for.
 - `resume {session}` reattaches to a session whose connection dropped less than `grace_s` ago.
 - `extend {minutes}` pushes the end back, while no request waits for the session's resources.
 - `end` ends the session.
@@ -13,20 +14,28 @@ A maintainer's agent opens a WebSocket at `/session`. Every message is a JSON ob
 From the scheduler:
 
 - `hello {names}` on connect: every resource name the bench leases.
-- `queued {position}` while the request waits, then `ready {session, ends}`.
-- `extended {ends}`, `ending {in_s}` before the end, `ended {reason}` and `error {error}`.
+- `queued {position}` while the request waits, then `ready {session, ends, host, host_key, user,
+  jump_user, cert}`: ssh to `user@host`, which has `host_key`, through `jump_user` on lab-control,
+  with `cert`.
+- `extended {ends, cert}`, `ending {in_s}` before the end, `ended {reason}` and `error {error}`.
 
-The session is a session lease in labd, which the scheduler heartbeats while the session lasts.
-It ends on `end`, at its end time, or when its connection stays gone for `grace_s`.
+A request that came through Cloudflare without an Access user is refused.
+
+The session is a session lease in labd, which the scheduler heartbeats while the session lasts,
+and a container on the host that only the session's certificate opens. It ends on `end`, at its
+end time, or when its connection stays gone for `grace_s`; its container goes with it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
+import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import click
@@ -35,14 +44,21 @@ from aiohttp import WSMsgType, web
 from labctl.broker import lease_names
 from labctl.broker_client import BrokerClient, BrokerError
 from labctl.config import load_config
+from labctl.sessions import SessionHost, SessionHostError, sign_key
 
 DEFAULT_MINUTES = 60.0
 MAX_HARDWARE_MINUTES = 240.0
+MAX_MINUTES = 7 * 24 * 60.0
 # resource kinds that are bench hardware, which caps a session's length
 HARDWARE_KINDS = ("device", "mic", "line", "haos")
 # header Cloudflare Access sets to the logged in user's email
 ACCESS_USER_HEADER = "Cf-Access-Authenticated-User-Email"
+# header on every request that came through Cloudflare, Access or not
+CLOUDFLARE_HEADER = "Cf-Connecting-Ip"
 TICK_S = 1.0
+# session containers the host's lab-session helper numbers 1 to this
+MAX_SESSIONS = 20
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,6 +73,11 @@ class Session:
     beat: float
     detached: float | None = None
     warned: bool = False
+    ssh_key: str | None = None
+    # its container on the host: number, address and ssh host key
+    number: int | None = None
+    address: str | None = None
+    host_key: str | None = None
 
 
 class Scheduler:
@@ -70,11 +91,14 @@ class Scheduler:
         grace_s: float = 60,
         warn_s: float = 300,
         clock: Callable[[], float] = time.time,
+        host: SessionHost | None = None,
+        ca: Path | None = None,
     ) -> None:
         """Prepare a scheduler; `names` returns the bench's resource names.
 
         `heartbeat_s` paces lease heartbeats and queue polls. A session warns `warn_s` before its
-        end and survives a dropped connection for `grace_s`.
+        end and survives a dropped connection for `grace_s`. With `host`, each session gets its own
+        container; with `ca`, a certificate for the ssh key it books with.
         """
         self._broker = broker
         self._names = names
@@ -82,7 +106,14 @@ class Scheduler:
         self._grace_s = grace_s
         self._warn_s = warn_s
         self._clock = clock
+        self._host = host
+        self._ca = ca
         self._sessions: dict[str, Session] = {}
+        # container numbers in use, until their container is destroyed
+        self._numbers: set[int] = set()
+        # the host makes one container at a time
+        self._creating = asyncio.Lock()
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._keeper: asyncio.Task[None] | None = None
 
     @property
@@ -104,15 +135,25 @@ class Scheduler:
         await ws.prepare(request)
         inbox: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         reader = asyncio.create_task(_read(ws, inbox))
+        access_user = request.headers.get(ACCESS_USER_HEADER)
         try:
             await ws.send_json({"type": "hello", "names": sorted(self._names())})
-            session = await self._open(ws, inbox, request.headers.get(ACCESS_USER_HEADER))
-            if session is not None:
+            if access_user is None and CLOUDFLARE_HEADER in request.headers:
+                # through the tunnel, but nobody checked who this is
+                error = "this bench's tunnel is not behind Cloudflare Access"
+                await ws.send_json({"type": "error", "error": error})
+            elif (session := await self._open(ws, inbox, access_user)) is not None:
                 await self._serve(ws, inbox, session)
-        except (BrokerError, OSError) as err:
+        except (BrokerError, OSError, ValueError, asyncio.IncompleteReadError) as err:
             await _send(ws, {"type": "error", "error": str(err)})
         finally:
             reader.cancel()
+            # aiohttp cancels the handler when the connection drops; a session on this
+            # connection then waits for a resume until the keeper ends it
+            for session in self.sessions:
+                if session.ws is ws:
+                    session.ws = None
+                    session.detached = self._clock()
             await ws.close()
         return ws
 
@@ -143,8 +184,8 @@ class Scheduler:
     ) -> Session | None:
         """Lease the session's names, report the queue position until granted, and start it."""
         names = tuple(str(name) for name in req.get("names", ()))
-        minutes = float(req.get("minutes", DEFAULT_MINUTES))
-        if minutes <= 0 or (_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
+        minutes = _minutes(req.get("minutes", DEFAULT_MINUTES))
+        if minutes is None or (_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
             limit = f"at most {MAX_HARDWARE_MINUTES:.0f} with bench hardware"
             await _send(ws, {"type": "error", "error": f"minutes must be above 0 and {limit}"})
             return None
@@ -180,9 +221,19 @@ class Scheduler:
                 await self._broker.release(lease_id)
             raise
         now = self._clock()
-        session = Session(lease_id, owner, names, now + minutes * 60, ws, beat=now)
+        ssh_key = str(req["ssh_key"]) if req.get("ssh_key") else None
+        session = Session(lease_id, owner, names, now + minutes * 60, ws, now, ssh_key=ssh_key)
         self._sessions[session.id] = session
-        await ws.send_json({"type": "ready", "session": session.id, "ends": session.ends})
+        try:
+            cert = await self._certificate(session)
+            if self._host is not None:
+                # its own task, so a dropped connection does not stop the host halfway
+                await asyncio.shield(self._spawn(self._create_container(session)))
+        except (SessionHostError, ValueError) as err:
+            await self._end(session, f"it could not start: {err}")
+            return None
+        LOGGER.info("session %s of %s: %s", session.id, owner, ", ".join(names) or "-")
+        await ws.send_json(_ready(session, cert))
         return session
 
     async def _resume(
@@ -197,7 +248,7 @@ class Scheduler:
             await session.ws.close()
         session.ws = ws
         session.detached = None
-        await ws.send_json({"type": "ready", "session": session.id, "ends": session.ends})
+        await ws.send_json(_ready(session, await self._certificate(session)))
         return session
 
     async def _serve(
@@ -207,44 +258,51 @@ class Scheduler:
         session: Session,
     ) -> None:
         """Answer the client's messages until the session ends or its connection drops."""
-        try:
-            while session.id in self._sessions and session.ws is ws:
-                message = await inbox.get()
-                if message is None:
-                    return
-                if message.get("type") == "end":
-                    await self._end(session, "ended by its holder")
-                elif message.get("type") == "extend":
-                    await self._extend(session, float(message.get("minutes", 0)))
-                else:
-                    error = f"unknown type {message.get('type')}"
-                    await ws.send_json({"type": "error", "error": error})
-        finally:
-            # aiohttp cancels the handler when the connection drops; the session then waits
-            # for a resume until the keeper ends it
-            if session.ws is ws:
-                session.ws = None
-                session.detached = self._clock()
+        while session.id in self._sessions and session.ws is ws:
+            message = await inbox.get()
+            if message is None:
+                return
+            if message.get("type") == "end":
+                # its own task, so the container goes even when the client leaves right away
+                await asyncio.shield(self._spawn(self._end(session, "ended by its holder")))
+            elif message.get("type") == "extend":
+                await self._extend(ws, session, _minutes(message.get("minutes")))
+            else:
+                error = f"unknown type {message.get('type')}"
+                await ws.send_json({"type": "error", "error": error})
 
-    async def _extend(self, session: Session, minutes: float) -> None:
-        """Push the end back unless a queued request wants one of the session's resources."""
-        assert session.ws is not None
-        queue = (await self._broker.status())["queue"]
-        wanted = {name for lease in queue for name in lease["names"]} & set(session.names)
-        if minutes <= 0 or wanted:
+    async def _extend(
+        self, ws: web.WebSocketResponse, session: Session, minutes: float | None
+    ) -> None:
+        """Push the end back unless another request waits for one of the session's resources."""
+        try:
+            queue = (await self._broker.status())["queue"]
+        except (BrokerError, OSError, asyncio.IncompleteReadError) as err:
+            await _send(ws, {"type": "error", "error": f"cannot extend: {err}"})
+            return
+        # the session's own runs wait for a slot, not for its resources
+        others = [lease for lease in queue if lease.get("parent") != session.id]
+        wanted = {name for lease in others for name in lease["names"]} & set(session.names)
+        if minutes is None or wanted:
             reason = f"{', '.join(sorted(wanted))} wanted" if wanted else "minutes must be above 0"
-            await session.ws.send_json({"type": "error", "error": f"cannot extend: {reason}"})
+            await _send(ws, {"type": "error", "error": f"cannot extend: {reason}"})
+            return
+        if session.id not in self._sessions:
             return
         session.ends += minutes * 60
         session.warned = False
-        await session.ws.send_json({"type": "extended", "ends": session.ends})
+        cert = await self._certificate(session)
+        await _send(ws, {"type": "extended", "ends": session.ends, "cert": cert})
 
     async def _keep(self) -> None:
         """Heartbeat every session's lease, warn before its end and end it when it is over."""
         while True:
             await asyncio.sleep(TICK_S)
             for session in self.sessions:
-                await self._tick(session)
+                try:
+                    await self._tick(session)
+                except Exception:
+                    LOGGER.exception("keeping session %s", session.id)
 
     async def _tick(self, session: Session) -> None:
         """Do what one session needs now."""
@@ -263,14 +321,20 @@ class Scheduler:
                     session.beat = now
                 except BrokerError:
                     await self._end(session, "labd dropped its lease")
-                except OSError:
+                except (OSError, asyncio.IncompleteReadError):
                     # labd unreachable: try again next tick, within the lease's ttl
                     pass
 
     async def _end(self, session: Session, reason: str) -> None:
-        """Release the session's lease and tell its connection; ending twice is harmless."""
+        """Destroy the session's container, release its lease and tell its connection.
+
+        Ending twice is harmless.
+        """
         if self._sessions.pop(session.id, None) is None:
             return
+        LOGGER.info("session %s of %s ended: %s", session.id, session.owner, reason)
+        if self._host is not None and session.number is not None:
+            await self._destroy(session.number)
         with contextlib.suppress(BrokerError, OSError):
             await self._broker.release(session.id)
         ws, session.ws = session.ws, None
@@ -278,8 +342,73 @@ class Scheduler:
         if ws is not None:
             await ws.close()
 
+    async def _certificate(self, session: Session) -> str | None:
+        """Return a certificate that opens the session's container until its end, if it can."""
+        if self._ca is None or session.ssh_key is None:
+            return None
+        principals = ["jump", f"session-{session.id}"]
+        identity = f"{session.owner} {session.id}"
+        return await sign_key(self._ca, session.ssh_key, identity, principals, session.ends)
+
+    async def _create_container(self, session: Session) -> None:
+        """Give the session its container; one made for a session that ended meanwhile goes."""
+        assert self._host is not None
+        number = self._take_number()
+        async with self._creating:
+            try:
+                address, host_key = await self._host.create(number, session.id)
+            except BaseException:
+                await self._destroy(number)
+                raise
+        if session.id not in self._sessions:
+            await self._destroy(number)
+            msg = "the session ended while its container was made"
+            raise SessionHostError(msg)
+        session.number, session.address, session.host_key = number, address, host_key
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """Run `coro` as a task the scheduler holds on to, whoever waits for it."""
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._forget)
+        return task
+
+    def _forget(self, task: asyncio.Task[Any]) -> None:
+        """Drop a finished task; whoever waited for it saw its error, else it is logged here."""
+        self._tasks.discard(task)
+        if not task.cancelled() and (err := task.exception()) is not None:
+            LOGGER.debug("background task failed: %s", err)
+
+    def _take_number(self) -> int:
+        """Reserve the lowest free container number."""
+        free = sorted(set(range(1, MAX_SESSIONS + 1)) - self._numbers)
+        if not free:
+            msg = "every session container is in use"
+            raise SessionHostError(msg)
+        self._numbers.add(free[0])
+        return free[0]
+
+    async def _destroy(self, number: int) -> None:
+        """Destroy a session container and free its number; a failure is only logged."""
+        assert self._host is not None
+        try:
+            await self._host.destroy(number)
+            self._numbers.discard(number)
+        except (SessionHostError, OSError) as err:
+            LOGGER.warning("%s", err)
+
     async def _start_keeper(self, _app: web.Application) -> None:
-        """Start the keeper with the app."""
+        """Destroy containers a previous run left, then start the keeper."""
+        if self._host is not None:
+            try:
+                leftovers = await self._host.numbers()
+            except (SessionHostError, OSError) as err:
+                LOGGER.warning("cannot list leftover session containers: %s", err)
+                leftovers = []
+            # their sessions ended with that run; their leases expire on their own
+            for number in leftovers:
+                self._numbers.add(number)
+                await self._destroy(number)
         self._keeper = asyncio.create_task(self._keep())
 
     async def _stop(self, _app: web.Application) -> None:
@@ -293,11 +422,41 @@ class Scheduler:
 @click.command()
 @click.option("--host", default="127.0.0.1", show_default=True, help="Address to listen on.")
 @click.option("--port", default=8470, show_default=True, help="Port to listen on.")
-def main(host: str, port: int) -> None:
+@click.option(
+    "--helper",
+    default="root@10.50.0.1",
+    show_default=True,
+    help="Where the host's lab-session helper runs.",
+)
+@click.option(
+    "--helper-key",
+    type=click.Path(path_type=Path),
+    default=Path("/etc/lab/host_key"),
+    show_default=True,
+    help="ssh key for the helper; without it, sessions get no container.",
+)
+@click.option(
+    "--ca",
+    type=click.Path(path_type=Path),
+    default=Path("/etc/lab/ssh_ca"),
+    show_default=True,
+    help="ssh CA for session certificates; without it, sessions get none.",
+)
+def main(host: str, port: int, helper: str, helper_key: Path, ca: Path) -> None:
     """Run the session scheduler of this bench."""
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     config = load_config()
     broker = BrokerClient(config.broker.socket, config.broker.heartbeat_s)
-    scheduler = Scheduler(broker, lease_names, config.broker.heartbeat_s)
+    session_host = SessionHost(helper, helper_key) if helper_key.exists() else None
+    if session_host is None:
+        LOGGER.warning("no %s: sessions get no container", helper_key)
+    scheduler = Scheduler(
+        broker,
+        lease_names,
+        config.broker.heartbeat_s,
+        host=session_host,
+        ca=ca if ca.exists() else None,
+    )
     web.run_app(scheduler.app(), host=host, port=port, print=None)
 
 
@@ -322,3 +481,26 @@ async def _send(ws: web.WebSocketResponse | None, message: dict[str, Any]) -> No
 def _hardware(names: Iterable[str]) -> bool:
     """Return whether any of the names is bench hardware."""
     return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
+
+
+def _ready(session: Session, cert: str | None) -> dict[str, Any]:
+    """Return the `ready` message: the session, and how to reach its container."""
+    message: dict[str, Any] = {"type": "ready", "session": session.id, "ends": session.ends}
+    if session.address is not None:
+        message |= {
+            "host": session.address,
+            "host_key": session.host_key,
+            "user": "lab",
+            "jump_user": "jump",
+            "cert": cert,
+        }
+    return message
+
+
+def _minutes(value: Any) -> float | None:
+    """Return a session length in minutes, or None unless it is above 0 and at most a week."""
+    try:
+        minutes = float(value)
+    except (TypeError, ValueError):
+        return None
+    return minutes if math.isfinite(minutes) and 0 < minutes <= MAX_MINUTES else None

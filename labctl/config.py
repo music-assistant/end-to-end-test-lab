@@ -140,7 +140,8 @@ def load_config(path: Path | None = None) -> LabConfig:
         images=dict(raw["images"]),
         accounts={name: Path(p) for name, p in raw.get("accounts", {}).items()},
         app_vars_file=Path(secrets["app_vars_file"]) if "app_vars_file" in secrets else None,
-        host=raw["vm"]["host"],
+        # a session container's own address, which the host sets when it clones the session
+        host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
         devices=_devices(raw.get("devices", {})),
         hardware=HardwareConfig(**hardware) if hardware is not None else None,
         bench=BenchConfig(**raw.get("bench", {})),
