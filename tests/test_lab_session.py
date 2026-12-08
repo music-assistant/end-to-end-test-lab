@@ -13,6 +13,10 @@ LAB_BRIDGE=vmbr0
 LAB_VLAN=
 LAB_SUBNET=10.50.0.0/24
 LAB_GATEWAY=10.50.0.1
+LAB_HOST_IP=10.50.0.10
+LAB_CONTROL_IP=10.50.0.2
+LAB_CHORES_IP=10.50.0.3
+LAB_BUILD_IP=10.50.0.30
 LAB_SESSION_START=10.50.0.101
 """
 
@@ -41,10 +45,15 @@ def test_session_address(tmp_path: Path, session: int, address: str) -> None:
     [
         ("LAB_BRIDGE", "vmbr0,firewall=1"),
         ("LAB_VLAN", "4095"),
-        ("LAB_SUBNET", "10.50.0.0"),
+        ("LAB_SUBNET", "10.50.0.0/16"),
+        ("LAB_SUBNET", "10.50.0.1/24"),
         ("LAB_GATEWAY", "10.50.0.1 x"),
+        ("LAB_BUILD_IP", "10.51.0.30"),
+        ("LAB_SESSION_START", "10.50.0.0"),
         # session 16 would be past .254
         ("LAB_SESSION_START", "10.50.0.240"),
+        # inside the session addresses
+        ("LAB_HOST_IP", "10.50.0.110"),
     ],
 )
 def test_bad_bench_value(tmp_path: Path, key: str, value: str) -> None:

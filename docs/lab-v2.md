@@ -134,13 +134,15 @@ the session, and the container gone at its end.
 
 A bench is a Proxmox VE host and one lab network of its own, a VLAN, that carries the lab's
 containers and VMs and the bench devices, so runs discover the devices on it. The lab can run on an
-existing Proxmox host, but a separate mini PC dedicated to the lab is recommended. Production
-devices, if a bench uses any, stay where they are and runs reach them by IP. Routing, DHCP, NAT and
-the firewall around the lab network are up to the bench owner.
+existing Proxmox host, but a separate mini PC dedicated to the lab is recommended. The lab network
+is kept apart from the owner's other networks, and runs reach production devices, if a bench uses
+any, by IP only through what the owner opens. Routing, DHCP, NAT and the firewall around the lab
+network are up to the bench owner.
 
 The bench config, `/etc/lab/bench.env` on the host and owned by root, names the Proxmox bridge on
-the lab network and the addresses the lab uses there. The scripts in `deploy/v2/` and the
-`lab-session` helper read it. For example:
+the lab network and the addresses the lab uses there; the scripts in `deploy/v2/` and the
+`lab-session` helper read it. Those addresses, and the session addresses that follow from them, must
+be outside the lab network's DHCP pool. For example:
 
 ```sh
 # the Proxmox bridge on the lab network, and the VLAN tag of the lab's containers and VMs on a
@@ -333,8 +335,9 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 
 Speakers in the house that the lab may use, for state checks only.
 
-- **Address.** They stay where they are, and runs reach them by IP: the bench owner's network lets
-  the lab network reach those addresses.
+- **Address.** They stay where they are, and runs reach them by IP through what the bench owner
+  opens from the lab network. The bench opens nothing per session: the device's lease is the only
+  gate.
 - **Who may use them.** Only a maintainer's session, with the owner's confirmation, gets a production
   device. Automated runs, such as the ones Bot-Marley starts, are limited to bench devices.
 
