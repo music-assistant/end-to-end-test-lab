@@ -2,13 +2,16 @@
 # Create the lab-control container: labd, the session scheduler with its ssh CA and jump host, and
 # the bench's Cloudflare Tunnel connector. On the host: the lab-session helper the scheduler may
 # run, and the nightly session template rebuild (run rebuild-template.sh once for the first one).
-# Usage: setup-lab-control.sh <ctid> <ip/cidr> <gateway> < tunnel-token
+# The bench config, /etc/lab/bench.env, gives the lab network and lab-control's address on it.
+# Usage: setup-lab-control.sh <ctid> < tunnel-token
 # Without a token on stdin, a rerun updates lab-control and leaves the tunnel as it is. A rerun
 # restarts the scheduler, which ends the sessions that run.
 # LAB_REF picks the lab repo ref labd and the scheduler run from (default main).
 set -euo pipefail
 
-CTID="$1"; IP="$2"; GW="$3"
+CTID="$1"
+# shellcheck source=/dev/null
+. /etc/lab/bench.env
 TOKEN=""
 [ -t 0 ] || TOKEN="$(cat)"
 LAB_REPO="${LAB_REPO:-https://github.com/music-assistant/end-to-end-test-lab.git}"
@@ -20,9 +23,10 @@ trap 'rm -f "$keys"' EXIT
 grep -v '^command=' /root/.ssh/authorized_keys > "$keys"
 
 if ! pct status "$CTID" >/dev/null 2>&1; then
+  net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$LAB_CONTROL_IP/${LAB_SUBNET#*/}"
   pct create "$CTID" "$tmpl" --hostname lab-control --unprivileged 1 --features nesting=1 \
     --cores 1 --memory 512 --swap 256 --rootfs local-lvm:8 \
-    --net0 "name=eth0,bridge=vmbr1,ip=${IP},gw=${GW}" --nameserver 1.1.1.1 \
+    --net0 "$net,gw=$LAB_GATEWAY" --nameserver 1.1.1.1 \
     --mp0 /srv/lab,mp=/srv/lab --onboot 1 --startup order=1 --tags lab-v2 \
     --ssh-public-keys "$keys"
   pct start "$CTID"
@@ -93,11 +97,13 @@ install -d -m 755 /etc/lab
 EOF
 host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
 grep -qF "$host_key" /root/.ssh/authorized_keys \
-  || echo "command=\"/usr/local/sbin/lab-session\",from=\"${IP%/*}\",restrict $host_key" >> /root/.ssh/authorized_keys
+  || echo "command=\"/usr/local/sbin/lab-session\",from=\"$LAB_CONTROL_IP\",restrict $host_key" >> /root/.ssh/authorized_keys
 
 # lab-control is the jump host into the sessions: user `jump` with a session certificate may only
-# forward to a session's ssh port
-permit=$(for n in $(seq 1 20); do printf '10.50.0.%d:22 ' $((100 + n)); done)
+# forward to the ssh port of one of the 16 sessions
+permit=$(for n in $(seq 0 15); do
+  printf '%s.%d:22 ' "${LAB_SESSION_START%.*}" $((10#${LAB_SESSION_START##*.} + n))
+done)
 pct exec "$CTID" -- bash -c 'id jump >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin jump
   echo jump > /etc/ssh/jump_principals'
 pct exec "$CTID" -- bash -c 'cat > /etc/ssh/sshd_config.d/lab-jump.conf' <<EOF
@@ -114,7 +120,7 @@ Match User jump
     AllowAgentForwarding no
     ForceCommand /usr/sbin/nologin
 EOF
-pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/lab-scheduler.service' <<'EOF'
+pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/lab-scheduler.service' <<EOF
 [Unit]
 Description=Music Assistant lab session scheduler
 After=network-online.target labd.service
@@ -125,7 +131,7 @@ ConditionPathExists=/srv/lab/lab.toml
 User=lab
 Group=lab
 Environment=LAB_CONFIG=/srv/lab/lab.toml
-ExecStart=/opt/lab/.venv/bin/lab-scheduler
+ExecStart=/opt/lab/.venv/bin/lab-scheduler --helper root@$LAB_HOST_IP
 Restart=on-failure
 RestartSec=5
 

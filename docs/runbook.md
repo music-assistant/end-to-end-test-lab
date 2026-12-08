@@ -247,6 +247,12 @@ bin/lab-book device:sonos-1 --minutes 90 --purpose "pr 2817 grouping"
 The tunnel's public hostnames point at `lab-control`: `lab-<bench>` at `http://localhost:8470`
 (the scheduler) and `lab-<bench>-ssh` at `ssh://localhost:22` (the jump host).
 
+The bench is a Proxmox host with one lab network, a VLAN, that carries `lab-control`, the session
+containers, the HAOS VMs and the bench devices; runs reach production devices, if any, by IP.
+`/etc/lab/bench.env` on the host names the bridge on that network and the lab's addresses
+([example](lab-v2.md#network)), and the `deploy/v2` scripts and the `lab-session` helper read it.
+Session n's container gets the n-th address from `LAB_SESSION_START`, for at most 16 sessions.
+
 ## Account sets
 
 An account set is a Music Assistant data dir with streaming providers logged in (for example

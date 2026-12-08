@@ -62,7 +62,7 @@ ACCESS_USER_HEADER = "Cf-Access-Authenticated-User-Email"
 CLOUDFLARE_HEADER = "Cf-Connecting-Ip"
 TICK_S = 1.0
 # session containers the host's lab-session helper numbers 1 to this
-MAX_SESSIONS = 20
+MAX_SESSIONS = 16
 LOGGER = logging.getLogger(__name__)
 
 
@@ -475,10 +475,7 @@ class Scheduler:
 @click.option("--host", default="127.0.0.1", show_default=True, help="Address to listen on.")
 @click.option("--port", default=8470, show_default=True, help="Port to listen on.")
 @click.option(
-    "--helper",
-    default="root@10.50.0.1",
-    show_default=True,
-    help="Where the host's lab-session helper runs.",
+    "--helper", required=True, help="Where the host's lab-session helper runs, as root@<host>."
 )
 @click.option(
     "--helper-key",

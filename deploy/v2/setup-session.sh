@@ -2,13 +2,16 @@
 # Create the container that becomes session-template: Debian 13 with Docker and the lab, user `lab`
 # with the given keys, the lab repo checked out in /opt/lab and the shared volume at /srv/lab.
 # It leases from the labd in lab-control and runs no lab services of its own.
-# Usage: setup-session.sh <ctid> <ip/cidr> <gateway> <authorized_keys file>
+# Usage: setup-session.sh <ctid> <ip> <authorized_keys file>
+# The bench config, /etc/lab/bench.env, gives the lab network the container is on.
 # LAB_REF picks the lab repo ref of the checkout (default main), LAB_HOSTNAME the hostname (default
 # session), LAB_CONTROL the lab-control container that holds the session CA (default 100).
 # make-template.sh turns the result into the session template.
 set -euo pipefail
 
-CTID="$1"; IP="$2"; GW="$3"; KEYS="$4"
+CTID="$1"; IP="$2"; KEYS="$3"
+# shellcheck source=/dev/null
+. /etc/lab/bench.env
 LAB_REPO="${LAB_REPO:-https://github.com/music-assistant/end-to-end-test-lab.git}"
 LAB_REF="${LAB_REF:-main}"
 LAB_CONTROL="${LAB_CONTROL:-100}"
@@ -16,10 +19,11 @@ DEPLOY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmpl=$(pveam list local | awk '/debian-13-standard_.*_amd64/ {print $1}' | sort -V | tail -1)
 
 if ! pct status "$CTID" >/dev/null 2>&1; then
+  net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$IP/${LAB_SUBNET#*/}"
   pct create "$CTID" "$tmpl" --hostname "${LAB_HOSTNAME:-session}" --unprivileged 1 \
     --features nesting=1,keyctl=1 \
     --cores 4 --memory 6144 --swap 1024 --rootfs local-lvm:40 \
-    --net0 "name=eth0,bridge=vmbr1,ip=${IP},gw=${GW}" --nameserver 1.1.1.1 \
+    --net0 "$net,gw=$LAB_GATEWAY" --nameserver 1.1.1.1 \
     --mp0 /srv/lab,mp=/srv/lab --onboot 0 --tags lab-v2 --ssh-public-keys "$KEYS"
   pct start "$CTID"
   sleep 5
@@ -73,4 +77,4 @@ TrustedUserCAKeys /etc/ssh/lab_ca.pub
 AuthorizedPrincipalsFile /etc/ssh/lab_principals
 EOF
 pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemctl try-restart ssh'
-echo "session container $CTID ready at ${IP%/*}"
+echo "session container $CTID ready at $IP"

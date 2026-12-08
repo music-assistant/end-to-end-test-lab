@@ -29,7 +29,7 @@ Each lab announces its **capabilities**:
 - its bench devices;
 - its capture (a room microphone, the number of line inputs);
 - its HAOS and MAOS templates;
-- its video acceleration, such as Intel QuickSync;
+- its video acceleration;
 - how many sessions it runs side by side;
 - when it is available.
 
@@ -65,12 +65,8 @@ only.
 
 ## Host
 
-Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NUC 14 Essential:
-
-- Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
-- a 2.5 GbE Realtek RTL8125 NIC;
-- about 5.4 W at idle, as Notebookcheck measured it;
-- Intel QuickSync for video tests.
+A bench runs Proxmox VE 9. 16 GB of memory holds a few sessions next to one HAOS clone, and video
+tests need the host's hardware video acceleration.
 
 | Guest | Kind | Holds |
 |---|---|---|
@@ -121,7 +117,8 @@ the session, and the container gone at its end.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
-- `setup-pve.sh`: repos, the lab segment with NAT, the shared volume and the Debian template;
+- `setup-pve.sh`: a check of the host against its bench config, then repos, the shared volume and
+  the Debian template;
 - `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host and the
   tunnel connector; on the host, the `lab-session` helper and the nightly template timer;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
@@ -131,32 +128,51 @@ the session, and the container gone at its end.
 
 ## Network
 
-- **Bench router.** An OpenWrt-based travel router with its WAN port on the home LAN.
-  - The lab segment sits behind it (`10.50.0.0/24`, as in SETUP.md), with a Wi-Fi SSID for wireless
-    bench devices.
-  - Wired and Wi-Fi share one bridge, with no guest or IoT network and IGMP snooping off, so mDNS
-    reaches every device.
-- **Home to lab.** A static route on the home router sends the lab segment to the bench router. The
-  owner reaches the lab from the house without the tunnel.
-- **Lab to home.** Blocked, except for a pinhole to a production device while a session holds it (see
-  [Production devices](#production-devices)).
-- **Remote maintainers.** `cloudflared` in `lab-control` keeps an outbound Cloudflare Tunnel open, so
-  no port is opened on the home router or the bench router.
-  - The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
-    hostname.
-  - SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each connection,
-    so `ssh lab-marcel` just works.
-  - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
-  - Each bench gets first-level hostnames under `music-assistant.io`, for example
-    `lab-marcel.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
-  - HAOS uses a fixed set of names per bench, such as `lab-marcel-haos-1.music-assistant.io`, so the
-    zone does not change per clone.
-  - The infra team sets this up once per bench: the tunnel, the hostnames and one Access
-    application. The Access policy follows a GitHub team, so nothing changes when a maintainer joins
-    or leaves.
+A bench is a Proxmox VE host and one lab network of its own, a VLAN, that carries the lab's
+containers and VMs and the bench devices, so runs discover the devices on it. Proxmox VE runs on a
+physical box, or as a VM in an existing hypervisor with nested virtualization, as the test bench
+does. A separate mini PC dedicated to the lab is recommended. The lab network is kept apart from
+the owner's other networks, and runs reach production devices, if a bench uses any, by IP only
+through what the owner opens. Routing, DHCP, NAT and the firewall around the lab network are up to
+the bench owner.
 
-A home router without VLAN support is enough. A VLAN-capable network as in SETUP.md section 1 works
-the same way.
+The bench config, `/etc/lab/bench.env` on the host and owned by root, names the Proxmox bridge on
+the lab network and the addresses the lab uses there; the scripts in `deploy/v2/` and the
+`lab-session` helper read it. Those addresses, and the session addresses that follow from them, must
+be outside the lab network's DHCP pool. For example:
+
+```sh
+# the Proxmox bridge on the lab network, and the VLAN tag of the lab's containers and VMs on a
+# VLAN-aware bridge (empty otherwise)
+LAB_BRIDGE=vmbr0
+LAB_VLAN=
+LAB_SUBNET=10.50.0.0/24
+LAB_GATEWAY=10.50.0.1
+# this host on the lab network, where lab-control reaches the lab-session helper
+LAB_HOST_IP=10.50.0.10
+LAB_CONTROL_IP=10.50.0.2
+LAB_CHORES_IP=10.50.0.3
+# the session template while it is built
+LAB_BUILD_IP=10.50.0.30
+# session n at the n-th address from here, for at most 16 sessions
+LAB_SESSION_START=10.50.0.101
+```
+
+Remote maintainers come in through `cloudflared` in `lab-control`, which keeps an outbound
+Cloudflare Tunnel open, so no inbound port is opened.
+
+- The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
+  hostname.
+- SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each connection,
+  so `ssh lab-marcel` just works.
+- Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
+- Each bench gets first-level hostnames under `music-assistant.io`, for example
+  `lab-marcel.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
+- HAOS uses a fixed set of names per bench, such as `lab-marcel-haos-1.music-assistant.io`, so the
+  zone does not change per clone.
+- The infra team sets this up once per bench: the tunnel, the hostnames and one Access
+  application. The Access policy follows a GitHub team, so nothing changes when a maintainer joins
+  or leaves.
 
 ## Sessions
 
@@ -314,11 +330,11 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 
 ## Production devices
 
-Speakers in the house that the lab may use, for state checks only. They stay on the home LAN.
+Speakers in the house that the lab may use, for state checks only.
 
-- **Address.** Each one gets a static address on the home router.
-- **Pinhole.** The pinhole from the lab segment to that address is open only while a session holds
-  the device. The scheduler switches the rule on the bench router when the session starts and ends.
+- **Address.** They stay where they are, and runs reach them by IP through what the bench owner
+  opens from the lab network. The bench opens nothing per session: the device's lease is the only
+  gate.
 - **Who may use them.** Only a maintainer's session, with the owner's confirmation, gets a production
   device. Automated runs, such as the ones Bot-Marley starts, are limited to bench devices.
 
@@ -352,9 +368,9 @@ other not to.
 
 ## Migration of Marcel's bench
 
-1. Set up the bench router: lab segment, Wi-Fi, and the static route on the home router. Ask the
-   infra team for the bench's tunnel, hostnames and Access application.
-2. Install Proxmox on the mini PC.
+1. Set up the lab network. Ask the infra team for the bench's tunnel, hostnames and Access
+   application.
+2. Install Proxmox on the bench host, on the lab network, and write its bench config.
    - Create `lab-control` with `labd`, the scheduler, the SSH CA and `cloudflared`.
    - Create `session-template` with an adapted `deploy/bootstrap-vm.sh` and the shared volume.
 3. Move `hass-test` from the home server with a backup and restore.
@@ -374,7 +390,6 @@ other not to.
   started. How does a session flash such a board?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
-- **Marvin's bench.** How is its network set up?
 - **Per-session addresses.** `[vm] host`, which account set logins use, and `[hardware]`, the macvlan
   shim and address range, differ per session, but the config is shared. The scheduler could hand
   them to each session, the way it hands over `LAB_SESSION`.

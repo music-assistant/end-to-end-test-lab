@@ -1,0 +1,68 @@
+"""The host's lab-session helper: its bench config and the addresses it gives a session."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from labctl.config import REPO_ROOT
+
+HELPER = REPO_ROOT / "deploy" / "v2" / "lab-session"
+BENCH = """\
+LAB_BRIDGE=vmbr0
+LAB_VLAN=
+LAB_SUBNET=10.50.0.0/24
+LAB_GATEWAY=10.50.0.1
+LAB_HOST_IP=10.50.0.10
+LAB_CONTROL_IP=10.50.0.2
+LAB_CHORES_IP=10.50.0.3
+LAB_BUILD_IP=10.50.0.30
+LAB_SESSION_START=10.50.0.101
+"""
+
+
+def helper(tmp_path: Path, bench: str, script: str) -> subprocess.CompletedProcess[str]:
+    """Run `script` after the helper read `bench` as its bench config."""
+    bench_file = tmp_path / "bench.env"
+    bench_file.write_text(bench)
+    command = f'source "$1"; BENCH="$2"; read_bench; {script}'
+    return subprocess.run(
+        ["bash", "-c", command, "bash", HELPER, bench_file],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(("session", "address"), [(1, "10.50.0.101"), (16, "10.50.0.116")])
+def test_session_address(tmp_path: Path, session: int, address: str) -> None:
+    """Session n gets the n-th address from LAB_SESSION_START."""
+    assert helper(tmp_path, BENCH, f"session_address {session}").stdout.strip() == address
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("LAB_BRIDGE", "vmbr0,firewall=1"),
+        ("LAB_VLAN", "4095"),
+        ("LAB_SUBNET", "10.50.0.0/16"),
+        ("LAB_SUBNET", "10.50.0.1/24"),
+        ("LAB_GATEWAY", "10.50.0.1 x"),
+        ("LAB_BUILD_IP", "10.51.0.30"),
+        ("LAB_SESSION_START", "10.50.0.0"),
+        # session 16 would be past .254
+        ("LAB_SESSION_START", "10.50.0.240"),
+        # inside the session addresses
+        ("LAB_HOST_IP", "10.50.0.110"),
+    ],
+)
+def test_bad_bench_value(tmp_path: Path, key: str, value: str) -> None:
+    """The helper refuses a bench config value it cannot use as it is."""
+    result = helper(tmp_path, f"{BENCH}{key}='{value}'\n", "echo read")
+    assert (result.returncode, result.stdout) == (1, "")
+    assert f"bad {key}" in result.stderr
+
+
+def test_vlan_tag(tmp_path: Path) -> None:
+    """A VLAN tag for a VLAN-aware bridge passes."""
+    assert helper(tmp_path, f"{BENCH}LAB_VLAN=50\n", "echo $LAB_VLAN").stdout == "50\n"
