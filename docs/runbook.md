@@ -214,6 +214,13 @@ all sessions:
 LAB_SSH_HOST=lab-<session> LAB_SRC=/opt/lab bin/lab run ...
 ```
 
+The container gets the bench hardware the session holds as device nodes. The bench owner maps it
+in `/etc/lab/devices` on the Proxmox host, out of reach of the sessions, one `<name> <path>` per
+line: `audio` to the audio interface's `/dev/snd/by-id/` or `/dev/snd/by-path/` link, and
+`device:<id>` to a USB serial device's `/dev/serial/by-id/` link. A name without a line, such as a
+network speaker, brings nothing. Inside, the nodes keep their host names, such as `/dev/ttyACM0`,
+not the links. `lab` reaches them through the `audio` and `dialout` groups.
+
 From outside the bench, both go through the bench's Cloudflare Tunnel and Access, with your own
 login. Once:
 

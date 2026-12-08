@@ -75,7 +75,7 @@ Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NU
 | Guest | Kind | Holds |
 |---|---|---|
 | `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the key for the host's `lab-session` helper; the SSH jump host into the sessions; only the bench owner logs in here |
-| `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
+| `session-template` | LXC template, unprivileged, with nesting | Docker and the lab tooling |
 | `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
@@ -200,6 +200,7 @@ There is no whole-lab claim: a session leases only what it needs, so the queue s
 run side by side when their leases do not overlap; otherwise a request waits.
 
 - **Hardware.** USB and audio devices go only into the container of the session that leased them.
+  The bench owner maps resource names to them in `/etc/lab/devices` on the host.
 - **Network speakers.** These cannot be fenced off that way. Another session's speakers are off limits
   by the house rules in `AGENTS.md`.
 
@@ -355,8 +356,7 @@ other not to.
    infra team for the bench's tunnel, hostnames and Access application.
 2. Install Proxmox on the mini PC.
    - Create `lab-control` with `labd`, the scheduler, the SSH CA and `cloudflared`.
-   - Create `session-template` with an adapted `deploy/bootstrap-vm.sh`, the device nodes and the
-     shared volume.
+   - Create `session-template` with an adapted `deploy/bootstrap-vm.sh` and the shared volume.
 3. Move `hass-test` from the home server with a backup and restore.
 4. Build the HAOS template.
 5. Register the bench devices, and attach the audio interface with the microphone and the line inputs.
@@ -369,9 +369,9 @@ other not to.
   a requester list all labs?
 - **Digital capture.** Does the UMC1820 lock to a device's optical S/PDIF output on Linux, and is the
   capture bit-exact?
-- **USB re-enumeration.** A board that resets into its bootloader comes back with a new device node.
-  The template passes the USB serial device classes (`ttyACM`, `ttyUSB`) rather than single nodes;
-  does flashing work that way on every bench device?
+- **USB re-enumeration.** A board that resets into its bootloader re-enumerates with a new device
+  node, which the session's container does not have: it got the node the board had when the session
+  started. How does a session flash such a board?
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** How is its network set up?

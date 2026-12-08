@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 # a clone and start take about 15 s on a nested bench; this leaves room for a busy host
@@ -29,9 +30,13 @@ class SessionHost:
         self._target = target
         self._key = key
 
-    async def create(self, number: int, lease: str) -> tuple[str, str]:
-        """Clone and start session container `number` for the lease; return address and host key."""
-        out = await self._run("create", str(number), lease, timeout=CREATE_TIMEOUT_S)
+    async def create(self, number: int, lease: str, names: Iterable[str] = ()) -> tuple[str, str]:
+        """Clone and start session container `number` for the lease; return address and host key.
+
+        The container gets the hardware the host maps to these resource names (`audio`,
+        `device:<id>`).
+        """
+        out = await self._run("create", str(number), lease, *names, timeout=CREATE_TIMEOUT_S)
         # its last two lines; pct may print before them
         address, host_key = out.strip().splitlines()[-2:]
         return address, host_key

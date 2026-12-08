@@ -103,7 +103,8 @@ class Scheduler:
 
         `heartbeat_s` paces lease heartbeats and queue polls. A session warns `warn_s` before its
         end and survives a dropped connection for `grace_s`. With `host`, each session gets its own
-        container; with `ca`, a certificate for the ssh key it books with.
+        container, with the bench hardware it holds; with `ca`, a certificate for the ssh key it
+        books with.
         """
         self._broker = broker
         self._names = names
@@ -372,10 +373,11 @@ class Scheduler:
     async def _create_container(self, session: Session) -> None:
         """Give the session its container; one made for a session that ended meanwhile goes."""
         assert self._host is not None
+        hardware = _hardware_names(session.names)
         number = self._take_number()
         async with self._creating:
             try:
-                address, host_key = await self._host.create(number, session.id)
+                address, host_key = await self._host.create(number, session.id, hardware)
             except BaseException:
                 await self._destroy(number)
                 raise
@@ -531,6 +533,11 @@ async def _send(ws: web.WebSocketResponse | None, message: dict[str, Any]) -> No
 def _hardware(names: Iterable[str]) -> bool:
     """Return whether any of the names is bench hardware."""
     return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
+
+
+def _hardware_names(names: Iterable[str]) -> list[str]:
+    """Return the names the host may map to hardware for a session's container."""
+    return [name for name in names if name == AUDIO or name.startswith("device:")]
 
 
 def _with_audio(names: Iterable[str]) -> tuple[str, ...]:
