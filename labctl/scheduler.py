@@ -53,7 +53,7 @@ DEFAULT_MINUTES = 60.0
 MAX_HARDWARE_MINUTES = 240.0
 MAX_MINUTES = 7 * 24 * 60.0
 # resource kinds that are bench hardware, which caps a session's length
-HARDWARE_KINDS = ("device", "mic", "line", "haos")
+HARDWARE_KINDS = ("device", "mic", "line", "haos", AUDIO)
 # resource kinds on the bench's audio interface
 AUDIO_KINDS = ("mic", "line")
 # header Cloudflare Access sets to the logged in user's email

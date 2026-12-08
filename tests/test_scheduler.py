@@ -110,6 +110,10 @@ async def test_time_limits(client: TestClient[Any, Any], broker: BrokerClient) -
     await ws.receive_json()
     await ws.send_json({"type": "book", "names": ["device:sonos-1"], "minutes": 241})
     assert "at most 240" in (await ws.receive_json())["error"]
+    ws = await client.ws_connect("/session")
+    await ws.receive_json()
+    await ws.send_json({"type": "book", "names": ["audio"], "minutes": 241})
+    assert "at most 240" in (await ws.receive_json())["error"]
 
     ws = await _book(client, "marcel", ["account:spotify-a"], minutes=0.01)
     assert (await _next(ws, "ending"))["in_s"] <= 1

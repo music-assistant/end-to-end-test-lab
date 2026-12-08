@@ -187,10 +187,10 @@ bin/lab-book --resume <session>                                # reattach within
 
 It prints every scheduler message as a JSON line (`hello`, `queued`, `ready`, `ending`, `ended`)
 and holds the session until it exits: Ctrl-C or SIGTERM ends the session. A session lasts 60
-minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`); one
-on account sets or virtual players only may run longer. It can be extended while nobody waits for
-its resources. A dropped connection keeps the session for 60 s, for a resume. `LAB_SCHEDULER`
-sets the URL; the protocol is in `labctl/scheduler.py`.
+minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`,
+`audio`); one on account sets or virtual players only may run longer. It can be extended while
+nobody waits for its resources. A dropped connection keeps the session for 60 s, for a resume.
+`LAB_SCHEDULER` sets the URL; the protocol is in `labctl/scheduler.py`.
 
 When the session starts, the scheduler clones its container and signs your public ssh key
 (`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through
