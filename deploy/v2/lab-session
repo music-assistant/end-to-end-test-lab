@@ -76,7 +76,9 @@ case "$cmd" in
     pct start "$ctid" >/dev/null
     # the session's lease for labd, its address for account set logins, its ssh principal, and
     # host keys of its own: the template's are shared by every clone
-    pct exec "$ctid" -- bash -c "printf 'LAB_SESSION=%s\nLAB_HOST=%s\n' '$lease' '$ip' >> /etc/environment
+    # wait for the boot to finish: sshd starting meanwhile fails on host keys being swapped
+    pct exec "$ctid" -- bash -c "systemctl is-system-running --wait >/dev/null || true
+      printf 'LAB_SESSION=%s\nLAB_HOST=%s\n' '$lease' '$ip' >> /etc/environment
       echo 'session-$lease' > /etc/ssh/lab_principals
       rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && ssh-keygen -A >/dev/null
       systemctl try-restart ssh" >/dev/null
