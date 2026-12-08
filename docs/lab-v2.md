@@ -124,7 +124,7 @@ the session, and the container gone at its end.
   host, the `lab-session` helper and the nightly template timer;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
   every night and once at setup;
-- `lab-session`: the host helper that clones and destroys session containers;
+- `lab-session`: the host helper that clones and destroys session containers and HAOS VMs;
 - `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary;
 - `make-haos-template.sh`: a new `haos-template` from the official HAOS image, set up by
   `setup-haos.py`, whenever the bench owner runs it.
@@ -161,9 +161,10 @@ LAB_BUILD_IP=10.50.0.30
 LAB_SESSION_START=10.50.0.101
 # session n's device runs in the n-th /29 from here
 LAB_RUN_START=10.50.0.128
-# optional: the memory of a HAOS VM in MB (default 4096), and the ESPHome devices, by address or
-# hostname, that the HAOS template's Home Assistant adds
+# optional: the memory of a HAOS VM in MB (default 4096), HAOS VM n at VM id 300+n, and the
+# ESPHome devices, by address or hostname, that the HAOS template's Home Assistant adds
 LAB_HAOS_MEMORY=4096
+LAB_HAOS_FIRST_ID=300
 LAB_HAOS_ESPHOME=
 ```
 
@@ -210,6 +211,7 @@ The lab hands out sessions, and the requester's agent does the work.
      (`LAB_SESSION`). It is ready in about 10 seconds.
    - The helper runs as root on the host, as the only command the scheduler's SSH key may run.
      Proxmox lets only root give a container the shared volume, and it does not clone that mount.
+   - Before the container, the helper clones a HAOS VM for each `haos:<n>` the session holds.
 3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
    or the session ends after a short grace period.
 4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
@@ -308,10 +310,15 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
   is not started, so each clone starts it on a fresh data dir. The owner's password and a
   long-lived access token are on the shared volume, readable by `lab` only.
   `make-haos-template.sh` builds a new one, and the newest one wins.
-- **Clone.** A linked clone takes seconds. The session clones one into its pool, with `lab` or
-  directly through its session token. The dev app is set to the requested MA ref, and the clone starts.
-- **URL.** The URL is the clone's own hostname on the tunnel, behind the same access check.
-- **End.** The clone goes when the session ends.
+- **Clone.** For each `haos:<n>` a session holds, the scheduler has the host's helper clone the
+  newest template as VM 300+n and start it, before the session's container. A linked clone takes
+  seconds; HAOS takes its address from the lab network's DHCP, and `ready` and the container
+  (`LAB_HAOS_<n>`) get it. The session sets the dev app to the requested MA ref with the token,
+  through `lab haos ref`, and the app starts.
+- **URL.** For now `http://<address>` on the lab network, which the session's holder reaches
+  through an SSH forward over the session. Home Assistant under Supervisor serves on port 80. Later
+  the clone's own hostname on the tunnel, behind the same access check.
+- **End.** The clone goes when the session ends. Until it is gone, the session keeps its lease.
 - **Size.** 4 GB per clone. HAOS is leased less often than runs, and 16 GB holds one clone next to
   other sessions.
 - **MAOS.** MAOS becomes a second template with the same flow.
@@ -407,3 +414,6 @@ other not to.
 - **USB re-enumeration.** A board that resets into its bootloader re-enumerates with a new device
   node, which the session's container does not have: it got the node the board had when the session
   started. How does a session flash such a board?
+- **Session token.** A session gets the HAOS VMs it leases from the scheduler, through the host's
+  helper. Does it still need a Proxmox API token of its own, limited to its pool, for other VMs
+  such as MAOS?

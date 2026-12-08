@@ -18,7 +18,7 @@ from labctl.config import BrokerConfig
 from labctl.scheduler import ACCESS_USER_HEADER, CLOUDFLARE_HEADER, Scheduler
 from labctl.sessions import SessionHost, SessionHostError
 
-NAMES = ["device:sonos-1", "account:spotify-a", "mic:1", "line:2", "audio"]
+NAMES = ["device:sonos-1", "account:spotify-a", "mic:1", "line:2", "audio", "haos:1"]
 
 
 @pytest.fixture
@@ -169,13 +169,14 @@ async def test_access_user_is_the_owner(client: TestClient[Any, Any], broker: Br
 
 
 class FakeHost(SessionHost):
-    """Session containers that exist only in memory."""
+    """Session containers and HAOS VMs that exist only in memory."""
 
     def __init__(
         self,
         leftovers: list[int] | None = None,
         fail: bool = False,
         gate: asyncio.Event | None = None,
+        leftover_haos: list[int] | None = None,
     ) -> None:
         """Start with containers `leftovers`; creating fails with `fail`, or waits for `gate`."""
         super().__init__("root@host", Path("key"))
@@ -185,17 +186,47 @@ class FakeHost(SessionHost):
         self.destroy_fails = False
         # the resource names each container got its hardware for
         self.names: dict[int, list[str]] = {}
+        # HAOS VMs by slot, with their address
+        self.haos = {slot: f"10.50.0.{60 + slot}" for slot in leftover_haos or []}
+        self.haos_fails = False
+        self.haos_destroy_fails = False
 
     async def create(self, number: int, lease: str, names: Iterable[str] = ()) -> tuple[str, str]:
-        """Record the container and return its address and host key."""
+        """Record the container and return its address and host key.
+
+        As the helper does, it refuses a HAOS VM name whose VM is not there yet.
+        """
         if self.gate is not None:
             await self.gate.wait()
         if self.fail:
             msg = "lab-session create failed: no session template"
             raise SessionHostError(msg)
+        names = list(names)
+        for name in names:
+            if name.startswith("haos:") and int(name[5:]) not in self.haos:
+                msg = f"lab-session create failed: HAOS VM {300 + int(name[5:])} has no address"
+                raise SessionHostError(msg)
         self.containers.add(number)
-        self.names[number] = list(names)
+        self.names[number] = names
         return f"10.50.0.{100 + number}", "ssh-ed25519 AAAAhostkey"
+
+    async def create_haos(self, slot: int, lease: str) -> str:
+        """Record the HAOS VM and return its address; as qm does, refuse a VM that exists."""
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.haos_fails or slot in self.haos:
+            msg = "lab-session haos create failed: no HAOS template, or the VM exists"
+            raise SessionHostError(msg)
+        self.haos[slot] = f"10.50.0.{60 + slot}"
+        return self.haos[slot]
+
+    async def destroy_haos(self, slot: int) -> None:
+        """Forget the HAOS VM, after a moment as over ssh, unless destroying fails."""
+        await asyncio.sleep(0.05)
+        if self.haos_destroy_fails:
+            msg = f"lab-session haos destroy {slot} failed: VM is locked"
+            raise SessionHostError(msg)
+        self.haos.pop(slot, None)
 
     async def destroy(self, number: int) -> None:
         """Forget the container, unless destroying fails."""
@@ -204,9 +235,9 @@ class FakeHost(SessionHost):
             raise SessionHostError(msg)
         self.containers.discard(number)
 
-    async def numbers(self) -> list[int]:
-        """Return the containers that exist."""
-        return sorted(self.containers)
+    async def existing(self) -> tuple[list[int], list[int]]:
+        """Return the containers and HAOS VMs that exist."""
+        return sorted(self.containers), sorted(self.haos)
 
 
 @pytest.fixture
@@ -262,6 +293,66 @@ async def test_session_container_gets_its_hardware(
         await _book(client, "marvin", ["device:sonos-1", "account:spotify-a"])
         await _book(client, "paulus", [])
         assert host.names == {1: ["audio"], 2: ["device:sonos-1"], 3: []}
+
+
+async def test_session_haos(broker: BrokerClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session gets a HAOS VM per slot it holds, before its container; leftovers and ended go."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    host = FakeHost(leftover_haos=[2])
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        assert host.haos == {}
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "names": ["haos:1"], "owner": "marcel"})
+        ready = await _next(ws, "ready")
+        haos = {"slot": 1, "address": "10.50.0.61", "url": "http://10.50.0.61"}
+        assert ready["haos"] == [haos]
+        # the container gets the address of the VM, which was there first
+        assert host.names == {1: ["haos:1"]}
+
+        await ws.send_json({"type": "end"})
+        await _next(ws, "ended")
+        assert (host.haos, host.containers) == ({}, set())
+        assert (await broker.status())["leases"] == []
+
+
+async def test_haos_failure_ends_the_session(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session whose HAOS VM cannot start ends right away, without a container."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    host = FakeHost()
+    host.haos_fails = True
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "names": ["haos:1"], "owner": "marcel"})
+        ended = await _next(ws, "ended")
+        assert "no HAOS template" in ended["reason"]
+        assert (host.haos, host.containers) == ({}, set())
+        assert (await broker.status())["leases"] == []
+
+
+async def test_session_that_ends_while_its_haos_is_made(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A HAOS VM finished after its session ended goes right away, and no container is made."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    gate = asyncio.Event()
+    host = FakeHost(gate=gate)
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        book = {"type": "book", "names": ["haos:1"], "owner": "marcel", "minutes": 0.005}
+        await ws.send_json(book)
+        assert (await _next(ws, "ended"))["reason"] == "its time is up"
+        gate.set()
+        await _until(lambda: _async(not host.haos and not scheduler.sessions))
+        assert host.containers == set()
+        assert (await broker.status())["leases"] == []
 
 
 async def test_container_failure_ends_the_session(
@@ -341,6 +432,70 @@ async def test_container_that_stays_keeps_the_lease(
         await _next(waiting, "ready")
         [lease] = (await broker.status())["leases"]
         assert lease["owner"] == "marvin"
+
+
+async def test_haos_left_while_made_goes_before_the_next(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A HAOS VM made for a session that ended meanwhile goes before the next one clones its slot.
+
+    The ended session's lease goes right away, so the next session's booking is granted first.
+    """
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    gate = asyncio.Event()
+    host = FakeHost(gate=gate)
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, grace_s=0.1, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await client.ws_connect("/session")
+        await ws.receive_json()
+        await ws.send_json({"type": "book", "names": ["haos:1"], "owner": "marcel"})
+        await _until(lambda: _async(bool(scheduler.sessions)))
+        await ws.close()
+        await _until(lambda: _no_leases(broker))
+
+        waiting = await client.ws_connect("/session")
+        await waiting.receive_json()
+        await waiting.send_json({"type": "book", "names": ["haos:1"], "owner": "marvin"})
+        await _until(lambda: _async(len(scheduler.sessions) == 1))
+        gate.set()
+        ready = await _next(waiting, "ready")
+        assert ready["haos"][0]["slot"] == 1
+        assert host.haos == {1: "10.50.0.61"}
+
+
+async def test_haos_that_stays_keeps_the_lease(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ended session whose HAOS VM cannot be destroyed keeps its lease until a retry works.
+
+    Its container goes meanwhile, and is not destroyed again.
+    """
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    host = FakeHost()
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await _book(client, "marcel", ["haos:1"])
+        host.haos_destroy_fails = True
+        await ws.send_json({"type": "end"})
+        await _next(ws, "ended")
+        [lease] = (await broker.status())["leases"]
+        assert (host.haos, host.containers) == ({1: "10.50.0.61"}, set())
+
+        other = await _book(client, "paulus", [])
+        waiting = await client.ws_connect("/session")
+        await waiting.receive_json()
+        await waiting.send_json({"type": "book", "names": ["haos:1"], "owner": "marvin"})
+        assert (await waiting.receive_json()) == {"type": "queued", "position": 1}
+        await _until(lambda: _heartbeated(broker, lease))
+        # the retries leave the container number that paulus got alone
+        assert host.containers == {1}
+
+        host.haos_destroy_fails = False
+        ready = await _next(waiting, "ready")
+        assert ready["haos"][0]["slot"] == 1
+        owners = {held["owner"] for held in (await broker.status())["leases"]}
+        assert owners == {"paulus", "marvin"}
+        await other.close()
 
 
 async def test_bad_minutes(client: TestClient[Any, Any]) -> None:

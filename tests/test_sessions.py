@@ -25,3 +25,13 @@ async def test_hanging_helper_times_out(tmp_path: Path, monkeypatch: pytest.Monk
     assert time.monotonic() - started < 5
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+async def test_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The helper's list gives the session containers and the HAOS VMs apart."""
+    ssh = tmp_path / "ssh"
+    ssh.write_text("#!/bin/sh\nprintf '1\\n3\\nhaos:1\\n'\n")
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert await SessionHost("root@host", tmp_path / "key").existing() == ([1, 3], [1])

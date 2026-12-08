@@ -1,7 +1,7 @@
-"""Session containers on the bench host, and the ssh certificates that open them.
+"""Session containers and HAOS VMs on the bench host, and the ssh certificates that open them.
 
-The host's `lab-session` helper (deploy/v2/lab-session) clones and destroys session containers.
-The scheduler reaches it over ssh with a key that may run nothing else.
+The host's `lab-session` helper (deploy/v2/lab-session) clones and destroys session containers and
+HAOS VMs. The scheduler reaches it over ssh with a key that may run nothing else.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from pathlib import Path
 
 # a clone and start take about 15 s on a nested bench; this leaves room for a busy host
 CREATE_TIMEOUT_S = 180.0
+# the helper waits up to 180 s for a HAOS VM's address
+HAOS_TIMEOUT_S = 240.0
 # the keeper waits for a destroy, so this plus heartbeat_s must stay below lease_ttl_s
 TIMEOUT_S = 60.0
 
@@ -45,9 +47,21 @@ class SessionHost:
         """Stop and destroy session container `number`; a missing one is fine."""
         await self._run("destroy", str(number), timeout=TIMEOUT_S)
 
-    async def numbers(self) -> list[int]:
-        """Return the numbers of the session containers that exist."""
-        return [int(line) for line in (await self._run("list", timeout=TIMEOUT_S)).split()]
+    async def create_haos(self, slot: int, lease: str) -> str:
+        """Clone and start HAOS VM `slot` for the lease; return its address once it has one."""
+        out = await self._run("haos", "create", str(slot), lease, timeout=HAOS_TIMEOUT_S)
+        # its last line; qm may print before it
+        return out.strip().splitlines()[-1]
+
+    async def destroy_haos(self, slot: int) -> None:
+        """Stop and destroy HAOS VM `slot`; a missing one is fine."""
+        await self._run("haos", "destroy", str(slot), timeout=TIMEOUT_S)
+
+    async def existing(self) -> tuple[list[int], list[int]]:
+        """Return the numbers of the session containers and the slots of the HAOS VMs that exist."""
+        words = (await self._run("list", timeout=TIMEOUT_S)).split()
+        numbers = [int(word) for word in words if word.isdigit()]
+        return numbers, [int(word[5:]) for word in words if word.startswith("haos:")]
 
     async def _run(self, *args: str, timeout: float) -> str:
         """Run the helper with these arguments and return its output; ssh goes after `timeout`."""

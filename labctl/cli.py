@@ -17,7 +17,7 @@ from typing import Any
 
 import click
 
-from labctl import accounts, areas, bootstrap, canary, flakes, hardware, refs, runs, seed
+from labctl import accounts, areas, bootstrap, canary, flakes, haos, hardware, refs, runs, seed
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, config_path, load_config, session_lease
@@ -336,6 +336,22 @@ def hw_status(config: LabConfig) -> None:
         click.echo(f"  {device_id}  {device.provider}  {device.name}")
     if failed:
         sys.exit(1)
+
+
+@cli.group("haos")
+def haos_group() -> None:
+    """Run the MA dev app on the session's HAOS VMs."""
+
+
+@haos_group.command("ref")
+@click.argument("slot", type=int)
+@click.argument("ref")
+@click.pass_obj
+def haos_ref(config: LabConfig, slot: int, ref: str) -> None:
+    """Run the MA dev app on HAOS SLOT with the server at REF: dev, a branch, a sha or pr/<n>."""
+    with _cli_errors():
+        info = asyncio.run(haos.run_ref(config, slot, ref))
+    click.echo(f"haos:{slot} {info['name']} {info['version']} {info['state']}, {ref or 'nightly'}")
 
 
 def main() -> None:

@@ -16,16 +16,16 @@ From the scheduler:
 
 - `hello {names}` on connect: every resource name the bench leases.
 - `queued {position}` while the request waits, then `ready {session, ends, host, host_key, user,
-  jump_user, cert}`: ssh to `user@host`, which has `host_key`, through `jump_user` on lab-control,
-  with `cert`.
+  jump_user, cert, haos}`: ssh to `user@host`, which has `host_key`, through `jump_user` on
+  lab-control, with `cert`. `haos` lists the session's HAOS VMs as `{slot, address, url}`.
 - `extended {ends, cert}`, `ending {in_s}` before the end, `ended {reason}` and `error {error}`.
 
 A request that came through Cloudflare without an Access user is refused.
 
 The session is a session lease in labd, which the scheduler heartbeats while the session lasts,
-and a container on the host that only the session's certificate opens. It ends on `end`, at its
-end time, or when its connection stays gone for `grace_s`; its container goes with it, and its
-lease once the container is gone.
+a container on the host that only the session's certificate opens, and a HAOS VM for each
+`haos:<n>` it holds. It ends on `end`, at its end time, or when its connection stays gone for
+`grace_s`; its container and HAOS VMs go with it, and its lease once they are gone.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Coroutine, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +83,8 @@ class Session:
     number: int | None = None
     address: str | None = None
     host_key: str | None = None
+    # its HAOS VMs: the address of each slot
+    haos: dict[int, str] = field(default_factory=dict)
 
 
 class Scheduler:
@@ -103,8 +105,8 @@ class Scheduler:
 
         `heartbeat_s` paces lease heartbeats and queue polls. A session warns `warn_s` before its
         end and survives a dropped connection for `grace_s`. With `host`, each session gets its own
-        container, with the bench hardware it holds; with `ca`, a certificate for the ssh key it
-        books with.
+        container, with the bench hardware it holds, and its HAOS VMs; with `ca`, a certificate for
+        the ssh key it books with.
         """
         self._broker = broker
         self._names = names
@@ -117,10 +119,12 @@ class Scheduler:
         self._sessions: dict[str, Session] = {}
         # container numbers in use, until their container is destroyed
         self._numbers: set[int] = set()
-        # ended sessions whose container is not destroyed yet; they keep their lease until it is
+        # ended sessions whose container or HAOS VMs are not destroyed yet; they keep their lease
+        # until those are
         self._undestroyed: dict[str, Session] = {}
-        # the host makes one container at a time
+        # the host makes one container and one HAOS VM at a time
         self._creating = asyncio.Lock()
+        self._cloning = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._keeper: asyncio.Task[None] | None = None
 
@@ -236,7 +240,7 @@ class Scheduler:
             cert = await self._certificate(session)
             if self._host is not None:
                 # its own task, so a dropped connection does not stop the host halfway
-                await asyncio.shield(self._spawn(self._create_container(session)))
+                await asyncio.shield(self._spawn(self._start(session)))
         except (SessionHostError, ValueError) as err:
             await self._end(session, f"it could not start: {err}")
             return None
@@ -305,7 +309,7 @@ class Scheduler:
     async def _keep(self) -> None:
         """Heartbeat every session's lease, warn before its end and end it when it is over.
 
-        Ended sessions whose container is still there get their destroy retried.
+        Ended sessions whose container or HAOS VMs are still there get their destroy retried.
         """
         while True:
             await asyncio.sleep(TICK_S)
@@ -318,7 +322,7 @@ class Scheduler:
                 try:
                     await self._retry_destroy(session)
                 except Exception:
-                    LOGGER.exception("destroying the container of session %s", session.id)
+                    LOGGER.exception("destroying what session %s had on the host", session.id)
 
     async def _tick(self, session: Session) -> None:
         """Do what one session needs now."""
@@ -342,20 +346,20 @@ class Scheduler:
                     pass
 
     async def _end(self, session: Session, reason: str) -> None:
-        """Destroy the session's container, release its lease and tell its connection.
+        """Destroy the session's container and HAOS VMs, release its lease and tell its connection.
 
-        When its container cannot be destroyed, the session keeps its lease until a retry destroys
-        it. Ending twice is harmless.
+        When they cannot all be destroyed, the session keeps its lease until a retry destroys them.
+        Ending twice is harmless.
         """
         if self._sessions.pop(session.id, None) is None:
             return
         LOGGER.info("session %s of %s ended: %s", session.id, session.owner, reason)
-        if self._host is None or session.number is None or await self._destroy(session.number):
+        if self._host is None or await self._destroy_all(session):
             with contextlib.suppress(BrokerError, OSError):
                 await self._broker.release(session.id)
         else:
-            # the container may still hold the session's hardware
-            LOGGER.warning("session %s keeps its lease until its container goes", session.id)
+            # the container may still hold the session's hardware, a HAOS VM its slot
+            LOGGER.warning("session %s keeps its lease until its container and HAOS go", session.id)
             self._undestroyed[session.id] = session
         ws, session.ws = session.ws, None
         await _send(ws, {"type": "ended", "reason": reason})
@@ -370,14 +374,36 @@ class Scheduler:
         identity = f"{session.owner} {session.id}"
         return await sign_key(self._ca, session.ssh_key, identity, principals, session.ends)
 
+    async def _start(self, session: Session) -> None:
+        """Give the session its HAOS VMs, then its container, which gets their addresses."""
+        await self._create_haos(session)
+        await self._create_container(session)
+
+    async def _create_haos(self, session: Session) -> None:
+        """Clone the session's HAOS VMs; one made for a session that ended meanwhile goes."""
+        assert self._host is not None
+        for slot in _haos_slots(session.names):
+            # under the lock: the next session with this slot clones it only once a leftover is gone
+            async with self._cloning:
+                try:
+                    address = await self._host.create_haos(slot, session.id)
+                except BaseException:
+                    await self._destroy_haos(slot)
+                    raise
+                if session.id not in self._sessions:
+                    await self._destroy_haos(slot)
+                    msg = "the session ended while its HAOS was made"
+                    raise SessionHostError(msg)
+            session.haos[slot] = address
+
     async def _create_container(self, session: Session) -> None:
         """Give the session its container; one made for a session that ended meanwhile goes."""
         assert self._host is not None
-        hardware = _hardware_names(session.names)
+        names = _host_names(session.names)
         number = self._take_number()
         async with self._creating:
             try:
-                address, host_key = await self._host.create(number, session.id, hardware)
+                address, host_key = await self._host.create(number, session.id, names)
             except BaseException:
                 await self._destroy(number)
                 raise
@@ -423,18 +449,48 @@ class Scheduler:
         self._numbers.discard(number)
         return True
 
-    async def _retry_destroy(self, session: Session) -> None:
-        """Retry destroying an ended session's container at the heartbeat pace.
+    async def _destroy_haos(self, slot: int) -> bool:
+        """Destroy a HAOS VM; return whether it is gone. A failure is only logged."""
+        assert self._host is not None
+        try:
+            await self._host.destroy_haos(slot)
+        except (SessionHostError, OSError) as err:
+            LOGGER.warning("%s", err)
+            return False
+        return True
 
-        Its lease is heartbeated until the container goes, and released then.
+    async def _destroy_all(self, session: Session) -> bool:
+        """Destroy the session's container and HAOS VMs side by side; return whether all are gone.
+
+        What is gone is forgotten, so a retry destroys only what is left: a freed container number
+        may be another session's by then.
+        """
+
+        async def container(number: int) -> None:
+            if await self._destroy(number):
+                session.number = None
+
+        async def haos(slot: int) -> None:
+            if await self._destroy_haos(slot):
+                del session.haos[slot]
+
+        await asyncio.gather(
+            *([container(session.number)] if session.number is not None else []),
+            *(haos(slot) for slot in list(session.haos)),
+        )
+        return session.number is None and not session.haos
+
+    async def _retry_destroy(self, session: Session) -> None:
+        """Retry destroying an ended session's container and HAOS VMs at the heartbeat pace.
+
+        Its lease is heartbeated until they are gone, and released then.
         """
         now = self._clock()
         if now - session.beat < self._heartbeat_s:
             return
         session.beat = now
-        assert session.number is not None
-        if await self._destroy(session.number):
-            LOGGER.info("session %s: its container is gone, its lease released", session.id)
+        if await self._destroy_all(session):
+            LOGGER.info("session %s: its container and HAOS are gone, lease released", session.id)
             del self._undestroyed[session.id]
             with contextlib.suppress(BrokerError, OSError):
                 await self._broker.release(session.id)
@@ -443,24 +499,26 @@ class Scheduler:
                 await self._broker.call("heartbeat", id=session.id)
             except BrokerError as err:
                 LOGGER.warning(
-                    "session %s: labd dropped its lease, its container stays: %s", session.id, err
+                    "session %s: labd dropped its lease, what it had stays: %s", session.id, err
                 )
             except (OSError, asyncio.IncompleteReadError):
                 # labd unreachable: try again at the next retry, within the lease's ttl
                 pass
 
     async def _start_keeper(self, _app: web.Application) -> None:
-        """Destroy containers a previous run left, then start the keeper."""
+        """Destroy containers and HAOS VMs a previous run left, then start the keeper."""
         if self._host is not None:
             try:
-                leftovers = await self._host.numbers()
+                leftovers, haos = await self._host.existing()
             except (SessionHostError, OSError) as err:
-                LOGGER.warning("cannot list leftover session containers: %s", err)
-                leftovers = []
+                LOGGER.warning("cannot list leftover session containers and HAOS: %s", err)
+                leftovers, haos = [], []
             # their sessions ended with that run; their leases expire on their own
             for number in leftovers:
                 self._numbers.add(number)
                 await self._destroy(number)
+            for slot in haos:
+                await self._destroy_haos(slot)
         self._keeper = asyncio.create_task(self._keep())
 
     async def _stop(self, _app: web.Application) -> None:
@@ -532,9 +590,17 @@ def _hardware(names: Iterable[str]) -> bool:
     return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
 
 
-def _hardware_names(names: Iterable[str]) -> list[str]:
-    """Return the names the host may map to hardware for a session's container."""
-    return [name for name in names if name == AUDIO or name.startswith("device:")]
+def _host_names(names: Iterable[str]) -> list[str]:
+    """Return the names the host gives a session's container something for.
+
+    That is hardware for the audio interface and devices, and the address of each HAOS VM.
+    """
+    return [name for name in names if name == AUDIO or name.startswith(("device:", "haos:"))]
+
+
+def _haos_slots(names: Iterable[str]) -> list[int]:
+    """Return the HAOS slots among the names."""
+    return sorted(int(name.split(":", 1)[1]) for name in names if name.startswith("haos:"))
 
 
 def _with_audio(names: Iterable[str]) -> tuple[str, ...]:
@@ -555,6 +621,11 @@ def _ready(session: Session, cert: str | None) -> dict[str, Any]:
             "jump_user": "jump",
             "cert": cert,
         }
+    if session.haos:
+        message["haos"] = [
+            {"slot": slot, "address": address, "url": f"http://{address}"}
+            for slot, address in sorted(session.haos.items())
+        ]
     return message
 
 
