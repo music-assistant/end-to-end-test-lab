@@ -597,7 +597,9 @@ def _check_hardware(config: LabConfig) -> None:
     with _cli_errors():
         failed = hardware.check(config)
     if failed:
-        raise click.ClickException(f"{'; '.join(failed)}; run `lab hw init`")
+        # a session's host sets up its shim and network, and its lab-shim unit the shim at boot
+        fix = "sudo systemctl restart lab-shim" if session_lease() else "lab hw init"
+        raise click.ClickException(f"{'; '.join(failed)}; run `{fix}`")
 
 
 def _print_login(name: str, ref: str, login: accounts.LoginInstance) -> None:

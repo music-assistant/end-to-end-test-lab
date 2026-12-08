@@ -138,8 +138,8 @@ the bench owner.
 
 The bench config, `/etc/lab/bench.env` on the host and owned by root, names the Proxmox bridge on
 the lab network and the addresses the lab uses there; the scripts in `deploy/v2/` and the
-`lab-session` helper read it. Those addresses, and the session addresses that follow from them, must
-be outside the lab network's DHCP pool. For example:
+`lab-session` helper read it. Those addresses, and the session addresses and run blocks that follow
+from them, must be outside the lab network's DHCP pool. For example:
 
 ```sh
 # the Proxmox bridge on the lab network, and the VLAN tag of the lab's containers and VMs on a
@@ -162,7 +162,8 @@ LAB_RUN_START=10.50.0.128
 
 Device runs in a session join a macvlan network on the session container's own interface, in that
 session's /29. The `lab-session` helper sets it up when it creates the container, with a shim at
-the block's first address through which the container reaches the runs.
+the block's first address through which the container reaches the runs; a unit in the container
+sets the shim up again at every boot.
 
 Remote maintainers come in through `cloudflared` in `lab-control`, which keeps an outbound
 Cloudflare Tunnel open, so no inbound port is opened.

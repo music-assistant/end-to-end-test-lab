@@ -9,9 +9,10 @@
 # `device:<id>`) to in DEVICES, one `<name> <path>` per line: a sound card's /dev/snd/by-id or
 # /dev/snd/by-path link brings all of that card's device nodes, a /dev/serial/by-id link its serial
 # device. It also sets up the macvlan network `lab-hw` the session's device runs join, on eth0 in
-# the n-th /29 from LAB_RUN_START, with the shim `lab-shim` at its first address, and hands it to
-# the session's labctl as LAB_HW_* in /etc/environment. It prints the container's address and then
-# its ssh host key, each on a line of its own.
+# the n-th /29 from LAB_RUN_START, with the shim `lab-shim` at its first address (a unit in the
+# container, lab-shim.service, sets it up at every boot), and hands it to the session's labctl as
+# LAB_HW_* in /etc/environment. It prints the container's address and then its ssh host key, each
+# on a line of its own.
 set -euo pipefail
 
 FIRST_CTID=200
@@ -138,14 +139,30 @@ case "$cmd" in
       echo 'session-$lease' > /etc/ssh/lab_principals
       rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && ssh-keygen -A >/dev/null
       systemctl try-restart ssh" >/dev/null
-    # the macvlan network of the session's device runs, and the shim the container reaches them
-    # through: a macvlan container cannot reach its parent's address
+    # the shim the container reaches its device runs through, at every boot: a macvlan container
+    # cannot reach its parent's address
+    pct exec "$ctid" -- bash -c 'cat > /etc/systemd/system/lab-shim.service' <<'EOF'
+[Unit]
+Description=Shim to the macvlan network of this session's device runs
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/environment
+ExecStart=/usr/sbin/ip link add lab-shim link ${LAB_HW_PARENT} type macvlan mode bridge
+ExecStart=/usr/sbin/ip addr add ${LAB_HW_SHIM}/32 dev lab-shim
+ExecStart=/usr/sbin/ip link set lab-shim up
+ExecStart=/usr/sbin/ip route add ${LAB_HW_IP_RANGE} dev lab-shim
+ExecStop=/usr/sbin/ip link del lab-shim
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    # and the macvlan network itself, which docker keeps
     pct exec "$ctid" -- bash -c "set -e
+      systemctl enable -q --now lab-shim
       systemctl start docker
-      ip link add lab-shim link eth0 type macvlan mode bridge
-      ip addr add $shim/32 dev lab-shim
-      ip link set lab-shim up
-      ip route add $range dev lab-shim
       docker network create -d macvlan --subnet $LAB_SUBNET --gateway $LAB_GATEWAY \
         --ip-range $range --aux-address shim=$shim -o parent=eth0 lab-hw" >/dev/null
     trap - ERR
