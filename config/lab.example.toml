@@ -55,9 +55,16 @@ microphones = 1                     # room microphones: mic:1, ...
 line_inputs = 5                     # line inputs of the audio interface: line:1 ... line:5
 haos_slots = 1                      # HAOS clones that fit next to the sessions: haos:1, ...
 
+# [power]
+# Optional switchable power for bench devices: labd switches a device's sockets on while a lease
+# needs it and off once idle, by running `/etc/lab/power on|off <socket>` on its own host.
+# idle_off_min = 30                 # a socket goes off this long after its devices' last lease
+# boot_s = 90                       # a device counts as ready this long after its socket went on
+
 [devices]
 # Real players on the bench: id = { provider = MA provider domain, name = player name in MA }.
 # Ids follow <kind>-<n>; the kind must not be a virtual player kind (sendspin, airplay, ...).
+# With [power], `power = ["<socket>", ...]` lists the sockets a device needs; one without stays on.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod" }
 nestmini-1 = { provider = "chromecast", name = "Office Nest Mini" }

@@ -1,0 +1,182 @@
+"""Power sockets of bench devices: on while a lease needs them, off once they are idle.
+
+labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <socket>` and
+remembers what it switched. After a restart it counts the sockets of the leases it had granted as
+on, and every socket as just used, so one that stays unused goes off after `idle_off_min`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+
+from labctl.config import PowerConfig
+from labctl.devices import Device
+from labctl.leases import device_resource
+
+# on labd's own host: the lab config is on the volume every session can write
+COMMAND = Path("/etc/lab/power")
+COMMAND_TIMEOUT_S = 30.0
+# how long a power cycle keeps a device off
+CYCLE_PAUSE_S = 5.0
+LOGGER = logging.getLogger(__name__)
+
+
+class Power:
+    """Switch the sockets of leased devices on, and off once no lease needed them for a while."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        """Start without sockets; `configure` sets them."""
+        self._clock = clock
+        self._config = PowerConfig()
+        # socket ids by device lease name
+        self._sockets: dict[str, tuple[str, ...]] = {}
+        # sockets labd switched on, with the time they went on
+        self._on: dict[str, float] = {}
+        self._off: set[str] = set()
+        # sockets with an on still to finish; their devices boot from when it does
+        self._switching: set[str] = set()
+        # when a granted lease last needed each socket
+        self._used: dict[str, float] = {}
+        # one command per socket at a time, in the order they were asked for
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._tasks: set[asyncio.Task[str | None]] = set()
+
+    def configure(self, config: PowerConfig, devices: Mapping[str, Device]) -> None:
+        """Set the power settings and the devices' sockets; a new socket counts as just used."""
+        self._config = config
+        self._sockets = {
+            device_resource(device_id): device.power
+            for device_id, device in devices.items()
+            if device.power
+        }
+        now = self._clock()
+        sockets = {socket for held in self._sockets.values() for socket in held}
+        self._used = {socket: self._used.get(socket, now) for socket in sockets}
+        self._on = {socket: on for socket, on in self._on.items() if socket in sockets}
+        self._off &= sockets
+
+    def assume_on(self, names: Iterable[str]) -> None:
+        """Count the sockets of these lease names as on and booted, as after a restart."""
+        booted = self._clock() - self._config.boot_s
+        for socket in self._sockets_of(names):
+            self._on.setdefault(socket, booted)
+
+    def update(self, names: Iterable[str]) -> None:
+        """Switch the sockets for the names the granted leases hold now.
+
+        A socket they need that is not known to be on goes on, and one that no lease needed for
+        `idle_off_min` goes off. The commands run in the background.
+        """
+        now = self._clock()
+        needed = self._sockets_of(names)
+        for socket in needed:
+            self._used[socket] = now
+            if socket not in self._on:
+                self._on[socket] = now
+                self._off.discard(socket)
+                self._switching.add(socket)
+                self._spawn("on", socket)
+        idle_s = self._config.idle_off_min * 60
+        for socket, used in self._used.items():
+            if socket not in needed and socket not in self._off and now - used >= idle_s:
+                self._on.pop(socket, None)
+                self._off.add(socket)
+                self._spawn("off", socket)
+
+    def booting(self, names: Iterable[str]) -> float:
+        """Return how many seconds the devices of these lease names still need to boot."""
+        now = self._clock()
+        starts = [
+            now if socket in self._switching else self._on.get(socket, now)
+            for socket in self._sockets_of(names)
+        ]
+        return max([0.0, *(start + self._config.boot_s - now for start in starts)])
+
+    def sharing(self, name: str) -> set[str]:
+        """Return the other device lease names on a power socket of this one."""
+        sockets = set(self._sockets.get(name, ()))
+        return {
+            other
+            for other, held in self._sockets.items()
+            if other != name and sockets.intersection(held)
+        }
+
+    async def cycle(self, name: str) -> list[str]:
+        """Switch a device's sockets off and, after a pause, on again; return the failures.
+
+        Raises ValueError for a device without power sockets.
+        """
+        sockets = self._sockets.get(name)
+        if not sockets:
+            msg = f"{name} is not on a power socket"
+            raise ValueError(msg)
+        for socket in sockets:
+            # known on, so nothing else switches it during the cycle
+            self._on.setdefault(socket, self._clock())
+            self._off.discard(socket)
+            self._switching.add(socket)
+        failed = await asyncio.gather(*(self._switch("off", socket) for socket in sockets))
+        await asyncio.sleep(CYCLE_PAUSE_S)
+        failed += await asyncio.gather(*(self._switch("on", socket) for socket in sockets))
+        return [failure for failure in failed if failure is not None]
+
+    async def drain(self) -> None:
+        """Wait for the commands running in the background."""
+        await asyncio.gather(*self._tasks)
+
+    def _sockets_of(self, names: Iterable[str]) -> set[str]:
+        """Return the sockets the devices among these lease names need."""
+        return {socket for name in names for socket in self._sockets.get(name, ())}
+
+    def _spawn(self, action: str, socket: str) -> None:
+        """Switch a socket in the background."""
+        task = asyncio.create_task(self._switch(action, socket))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _switch(self, action: str, socket: str) -> str | None:
+        """Run the command for one socket; return the failure, also logged, or None."""
+        async with self._locks[socket]:
+            failure = await _run([str(COMMAND), action, socket])
+            if action == "on":
+                self._switching.discard(socket)
+                if socket in self._on:
+                    self._on[socket] = self._clock()
+        if failure is None:
+            LOGGER.info("switched socket %s %s", socket, action)
+            return None
+        failure = f"switching socket {socket} {action} failed: {failure}"
+        LOGGER.warning("%s", failure)
+        return failure
+
+
+async def _run(argv: list[str]) -> str | None:
+    """Run a command; return why it failed, or None. It is killed after the timeout."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as err:
+        return str(err)
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), COMMAND_TIMEOUT_S)
+    except TimeoutError:
+        # its whole group: a child that holds stderr open would keep the wait going
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        return f"timed out after {COMMAND_TIMEOUT_S:g} s"
+    if proc.returncode != 0:
+        return stderr.decode(errors="replace").strip() or f"exit code {proc.returncode}"
+    return None

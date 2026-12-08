@@ -375,7 +375,7 @@ def test_hardware_profile(config: LabConfig) -> None:
     assert project["networks"] == {"default": {"name": "lab-hw", "external": True}}
     assert "ports" not in project["services"]["ma"]
     env = project["services"]["tests"]["environment"]
-    assert env["LAB_DEVICES"] == '{"sonos-1": {"name": "Office", "provider": "sonos"}}'
+    assert env["LAB_DEVICES"] == '{"sonos-1": {"name": "Office", "power": [], "provider": "sonos"}}'
     # service names are shared with other runs on that network: containers use scoped aliases
     assert project["services"]["ma"]["networks"] == {"default": {"aliases": ["lab-r1-ma"]}}
     assert env["LAB_MA_URL"] == "http://lab-r1-ma:8095"

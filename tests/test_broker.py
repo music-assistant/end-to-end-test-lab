@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from labctl import power as power_module
 from labctl.broker import Broker
 from labctl.broker_client import BrokerClient, BrokerError
-from labctl.config import BrokerConfig
+from labctl.config import BrokerConfig, PowerConfig
+from labctl.devices import Device
 
 
 @pytest.fixture
@@ -157,3 +159,149 @@ async def test_client_in_a_session_leases_from_it(config: BrokerConfig) -> None:
             await stale.acquire("marcel", "dev")
     finally:
         await broker.stop()
+
+
+async def test_device_lease_waits_for_its_boot(config: BrokerConfig, power_command: Path) -> None:
+    """A lease on a cold device is granted at once but ready after boot_s; a warm one is ready."""
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "wiim-1": Device("wiim", "WiiM Pro", ("4",)),
+        "sonos-1": Device("sonos", "Office Sonos"),
+    }
+    broker = Broker(
+        config, lambda: ["device:wiim-1", "device:sonos-1"], power=lambda: (power, devices)
+    )
+    await broker.start()
+    client = BrokerClient(config.socket, heartbeat_s=5)
+    try:
+        reply = await client.call("acquire", owner="agent", ref="dev", names=["device:wiim-1"])
+        assert reply["position"] == 0
+        assert 0 < reply["booting_s"] <= 0.3
+        await client.release(reply["id"])
+
+        booting: list[float] = []
+        started = time.monotonic()
+        lease = await client.acquire("agent", "dev", ["device:wiim-1"], on_booting=booting.append)
+        assert len(booting) == 1
+        assert time.monotonic() - started >= booting[0]
+        await client.release(lease)
+        started = time.monotonic()
+        await client.acquire("agent", "dev", ["device:wiim-1", "device:sonos-1"])
+        assert time.monotonic() - started < 0.2
+    finally:
+        await broker.stop()
+    assert _calls(power_command) == ["on 4"]
+
+
+async def test_restart_keeps_granted_devices_warm(
+    config: BrokerConfig, power_command: Path
+) -> None:
+    """After a restart, the devices of leases granted before it are on and booted."""
+    power = PowerConfig(boot_s=60)
+    devices = {"wiim-1": Device("wiim", "WiiM Pro", ("4",))}
+    broker = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    session = await client.call(
+        "hold", owner="marcel", ref="session", names=["device:wiim-1"], ttl=600, slot=False
+    )
+    assert session["booting_s"] > 0
+    await broker.stop()
+
+    restarted = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
+    await restarted.start()
+    try:
+        run = await client.call(
+            "acquire", owner="marcel", ref="dev", names=["device:wiim-1"], parent=session["id"]
+        )
+        assert run["position"] == 0
+        assert "booting_s" not in run
+    finally:
+        await restarted.stop()
+    assert _calls(power_command) == ["on 4"]
+
+
+async def test_power_cycle_only_for_what_the_lease_holds(
+    config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease power-cycles only a device it holds with a socket, also one its runs share."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "wiim-1": Device("wiim", "WiiM Pro", ("4",)),
+        "voicepe-1": Device("esphome", "Voice A", ("5",)),
+        "voicepe-2": Device("esphome", "Voice B", ("5",)),
+        "sonos-1": Device("sonos", "Office Sonos"),
+    }
+    names = [f"device:{device_id}" for device_id in devices]
+    broker = Broker(config, lambda: names, power=lambda: (power, devices))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        session = await client.call(
+            "hold", owner="marcel", ref="session", names=names, ttl=60, slot=False
+        )
+        other = await client.call("acquire", owner="marvin", ref="dev", names=[])
+        with pytest.raises(BrokerError, match=f"lease {other['id']} does not hold device:wiim-1"):
+            await client.power_cycle(other["id"], "wiim-1")
+        await client.release(other["id"])
+        with pytest.raises(BrokerError, match="device:sonos-1 is not on a power socket"):
+            await client.power_cycle(session["id"], "sonos-1")
+        assert 0 < await client.power_cycle(session["id"], "wiim-1") <= 0.3
+        assert _calls(power_command)[-2:] == ["off 4", "on 4"]
+        await client.call(
+            "acquire", owner="marcel", ref="dev", names=["device:voicepe-2"], parent=session["id"]
+        )
+        assert await client.power_cycle(session["id"], "voicepe-1") > 0
+        assert _calls(power_command)[-2:] == ["off 5", "on 5"]
+    finally:
+        await broker.stop()
+
+
+async def test_shared_socket_of_another_lease_refuses_a_power_cycle(
+    config: BrokerConfig, power_command: Path
+) -> None:
+    """A device whose socket also feeds a device another lease holds is not power-cycled."""
+    power = PowerConfig()
+    devices = {
+        "voicepe-1": Device("esphome", "Voice A", ("5",)),
+        "voicepe-2": Device("esphome", "Voice B", ("5",)),
+    }
+    broker = Broker(
+        config, lambda: ["device:voicepe-1", "device:voicepe-2"], power=lambda: (power, devices)
+    )
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        mine = await client.call(
+            "acquire", owner="marcel", ref="session", names=["device:voicepe-1"], slot=False
+        )
+        await client.call(
+            "acquire", owner="marvin", ref="session", names=["device:voicepe-2"], slot=False
+        )
+        with pytest.raises(BrokerError, match="shares a power socket with device:voicepe-2"):
+            await client.power_cycle(mine["id"], "voicepe-1")
+    finally:
+        await broker.stop()
+
+
+async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -> None:
+    """Sockets added to the config are switched for leases granted after a reload."""
+    power = PowerConfig(boot_s=0)
+    devices = {"wiim-1": Device("wiim", "WiiM Pro")}
+    broker = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        await client.release(await client.acquire("agent", "dev", ["device:wiim-1"]))
+        devices["wiim-1"] = Device("wiim", "WiiM Pro", ("4",))
+        await client.reload()
+        await client.acquire("agent", "dev", ["device:wiim-1"])
+    finally:
+        await broker.stop()
+    assert _calls(power_command) == ["on 4"]
+
+
+def _calls(command: Path) -> list[str]:
+    """Return the calls the power command got, oldest first."""
+    return command.with_name("calls").read_text().splitlines()

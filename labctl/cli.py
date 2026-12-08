@@ -129,7 +129,7 @@ def status(config: LabConfig) -> None:
 @cli.command()
 @click.pass_obj
 def reload(config: LabConfig) -> None:
-    """Make labd reread the account sets, devices and bench resources in lab.toml."""
+    """Make labd reread the account sets, devices, bench resources and power sockets in lab.toml."""
     _run(_client(config).reload())
     click.echo("labd reread its lease names")
 
@@ -311,7 +311,7 @@ def accounts_remove(config: LabConfig, name: str) -> None:
 
 @cli.group("hw")
 def hw_group() -> None:
-    """Real devices: the macvlan network and host shim device runs join, and the registry."""
+    """Real devices: the macvlan network and host shim device runs join, the registry, power."""
 
 
 @hw_group.command("init")
@@ -333,9 +333,23 @@ def hw_status(config: LabConfig) -> None:
     for line in failed or ["shim and network ready"]:
         click.echo(line)
     for device_id, device in sorted(config.devices.items()):
-        click.echo(f"  {device_id}  {device.provider}  {device.name}")
+        power = f"  power {','.join(device.power)}" if device.power else ""
+        click.echo(f"  {device_id}  {device.provider}  {device.name}{power}")
     if failed:
         sys.exit(1)
+
+
+@hw_group.command("power-cycle")
+@click.argument("device")
+@click.pass_obj
+def hw_power_cycle(config: LabConfig, device: str) -> None:
+    """Switch a device of this session off and on again; return once it has booted."""
+    session = session_lease()
+    if session is None:
+        raise click.ClickException(f"only a session that holds device:{device} can power-cycle it")
+    booting = _run(_client(config).power_cycle(session, device))
+    click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
+    time.sleep(booting)
 
 
 @cli.group("haos")
@@ -382,7 +396,9 @@ def _one_run(config: LabConfig, ref: str, spec: RunSpec, test_expr: str | None, 
     names = [account_resource(spec.account_set)] if spec.account_set else []
     names += [device_resource(device) for device in spec.devices]
     # synchronous, so Ctrl-C lands in _test and tears the run down before the release
-    with _client(config).lease_sync(spec.purpose, ref, names, on_queued=_print_position) as lease:
+    with _client(config).lease_sync(
+        spec.purpose, ref, names, on_queued=_print_position, on_booting=_print_booting
+    ) as lease:
         selection = runs.Selection(spec.marker, test_expr)
         run, checkout, exit_code = _execute(config, lease, ref, spec, selection, keep)
         # a kept run stays up as it failed, for debugging
@@ -661,6 +677,11 @@ def _run[T](coro: Coroutine[Any, Any, T]) -> T:
 def _print_position(position: int) -> None:
     """Report the queue position while blocked."""
     click.echo(f"queued at position {position}", err=True)
+
+
+def _print_booting(seconds: float) -> None:
+    """Report the wait for devices whose power just came on."""
+    click.echo(f"devices powered on, waiting {seconds:.0f} s for them to boot", err=True)
 
 
 def _describe(lease: dict[str, Any]) -> str:

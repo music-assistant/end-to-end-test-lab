@@ -17,6 +17,8 @@ class Device:
 
     provider: str
     name: str
+    # the power sockets it needs, as ids for the `[power]` command; none for one that stays on
+    power: tuple[str, ...] = ()
 
 
 def matches(device: Device, name: str, provider: str, protocol_domains: Iterable[str]) -> bool:
@@ -38,4 +40,7 @@ def to_env(devices: dict[str, Device]) -> str:
 
 def from_env(text: str) -> dict[str, Device]:
     """Parse a LAB_DEVICES value back into devices by id."""
-    return {device_id: Device(**entry) for device_id, entry in json.loads(text).items()}
+    return {
+        device_id: Device(entry["provider"], entry["name"], tuple(entry["power"]))
+        for device_id, entry in json.loads(text).items()
+    }

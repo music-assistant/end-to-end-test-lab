@@ -8,6 +8,7 @@ from labctl.config import (
     REPO_ROOT,
     BenchConfig,
     HardwareConfig,
+    PowerConfig,
     load_config,
     register_account,
     unregister_account,
@@ -99,3 +100,23 @@ def test_session_hardware(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
         monkeypatch.setenv(f"LAB_HW_{key.upper()}", value)
     assert load_config(example).hardware == session
     assert load_config(without).hardware == session
+
+
+def test_power(tmp_path: Path) -> None:
+    """A device lists its power sockets; that needs a [power] table and a list of ids."""
+    path = tmp_path / "lab.toml"
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    assert load_config(REPO_ROOT / "config" / "lab.example.toml").power == PowerConfig()
+    wiim = 'wiim-1 = { provider = "wiim", name = "Office WiiM" }'
+    powered = 'wiim-1 = { provider = "wiim", name = "Office WiiM", power = ["4", "pair 2"] }'
+    path.write_text(example.replace(wiim, powered))
+    with pytest.raises(ValueError, match="'wiim-1' has power sockets but there is no \\[power\\]"):
+        load_config(path)
+    path.write_text(example.replace(wiim, powered) + "[power]\nboot_s = 60\n")
+    cfg = load_config(path)
+    assert cfg.power == PowerConfig(idle_off_min=30, boot_s=60)
+    assert cfg.devices["wiim-1"].power == ("4", "pair 2")
+    assert cfg.devices["sonos-1"].power == ()
+    path.write_text(example.replace(wiim, powered.replace('["4", "pair 2"]', '"4"')) + "[power]\n")
+    with pytest.raises(ValueError, match="power of device 'wiim-1' must be a list"):
+        load_config(path)
