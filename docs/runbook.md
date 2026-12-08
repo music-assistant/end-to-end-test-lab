@@ -154,7 +154,9 @@ A run takes one capacity slot, plus `account:<set>` for a music run and `device:
 
 Sessions ([lab-v2.md](lab-v2.md)) lease the same way. A session lease holds a session's devices and
 account sets, plus room microphones (`mic:<n>`), line inputs (`line:<n>`) and HAOS slots
-(`haos:<n>`), counted in `[bench]` in `lab.toml`. It takes no capacity slot. Inside a session,
+(`haos:<n>`), counted in `[bench]` in `lab.toml`. A microphone or line input brings `audio`, the
+whole audio interface: only one container can capture from it, so another session with any of its
+inputs waits. A session lease takes no capacity slot. Inside a session,
 `LAB_SESSION` holds the session's lease id and every run leases from it: a run may name only what
 the session holds, and only the session's other runs wait for those names. Runs still take a slot
 each, so `capacity` caps the runs on the bench across all sessions. Releasing a session releases

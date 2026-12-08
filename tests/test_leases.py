@@ -152,7 +152,7 @@ def test_releasing_a_session_releases_its_runs() -> None:
 
 
 def test_bench_resource_names() -> None:
-    """Microphones, line inputs and HAOS slots are numbered from 1."""
+    """Microphones, line inputs and HAOS slots are numbered from 1; inputs bring the interface."""
     names = resource_names(["spotify-a"], ["sonos-1"], BenchConfig(1, 2, 1))
     assert names == {
         "account:spotify-a",
@@ -161,7 +161,9 @@ def test_bench_resource_names() -> None:
         "line:1",
         "line:2",
         "haos:1",
+        "audio",
     }
+    assert resource_names([], [], BenchConfig(haos_slots=1)) == {"haos:1"}
 
 
 def test_state_keeps_sessions() -> None:
