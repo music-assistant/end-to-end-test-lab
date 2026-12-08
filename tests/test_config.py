@@ -7,6 +7,7 @@ import pytest
 from labctl.config import (
     REPO_ROOT,
     BenchConfig,
+    HardwareConfig,
     load_config,
     register_account,
     unregister_account,
@@ -82,3 +83,19 @@ def test_session_address_overrides_host(monkeypatch: pytest.MonkeyPatch) -> None
     """In a session container, `LAB_HOST` is the address account set logins use."""
     monkeypatch.setenv("LAB_HOST", "10.50.0.103")
     assert load_config(REPO_ROOT / "config" / "lab.example.toml").host == "10.50.0.103"
+
+
+def test_session_hardware(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """In a session container, the host's `LAB_HW_*` are the run network, over any [hardware]."""
+    example = REPO_ROOT / "config" / "lab.example.toml"
+    text = example.read_text()
+    without = tmp_path / "lab.toml"
+    without.write_text(text[: text.index("[hardware]")] + text[text.index("[bench]") :])
+    assert load_config(without).hardware is None
+    session = HardwareConfig(
+        "lab-hw", "eth0", "10.50.0.0/24", "10.50.0.1", "10.50.0.136/29", "10.50.0.136"
+    )
+    for key, value in vars(session).items():
+        monkeypatch.setenv(f"LAB_HW_{key.upper()}", value)
+    assert load_config(example).hardware == session
+    assert load_config(without).hardware == session

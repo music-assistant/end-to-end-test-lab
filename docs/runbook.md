@@ -460,9 +460,9 @@ Real speakers on the bench join a run with `--providers <device id>`, or `--prov
 
 Prerequisites:
 
-- The devices are on VLAN 50: the `MA Lab` SSID or a trunk port.
+- The devices are on the lab network.
 - Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }`, see `config/lab.example.toml`. A player is the device when its name equals `name` and its provider is that domain, an instance of it (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
-- `[hardware]` in `config/lab.toml` describes the macvlan network. IP plan on VLAN 50: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), UniFi DHCP pool `.100-.254`.
+- `[hardware]` in `config/lab.toml` describes the macvlan network. The example's IP plan: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), outside the DHCP pool.
 
 ```
 lab hw init      # once per VM: shim files under /etc/systemd/network, networkctl reload, docker network lab-hw
@@ -470,6 +470,8 @@ lab hw status    # checks the shim link is up and the network has the configured
 ```
 
 `lab hw init` writes only files whose content changed and skips the network when it exists, so it is safe to repeat. To change the IP plan, remove the network first (`docker network rm lab-hw`, no run may be up) and run `lab hw init` again; `lab hw status` does not compare the network's addresses with `[hardware]`. A macvlan container cannot reach its host's parent address, so the VM gets the `lab-shim` interface with its own /32 and a route to the container range. A device run does the same checks before leasing and asks for `lab hw init` when one fails.
+
+In a lab v2 session, the host's `lab-session` helper sets up the shim and `lab-hw` when it creates the container, on the container's `eth0` in the session's own /29: session n gets the n-th block from `LAB_RUN_START` in the bench config, its first address is the shim and the rest go to run containers. It writes them to `/etc/environment` as `LAB_HW_<KEY>` for each `[hardware]` key, which override the table, so a session needs neither `[hardware]` nor `lab hw init`; the container's `lab-shim.service` sets the shim up again after a reboot (`sudo systemctl restart lab-shim` restores it). A session's /29 gives 7 run addresses (6 for a block that ends at .255, the broadcast address, such as session 16's in the example), and a device run takes 3 plus 1 per Sendspin role.
 
 What a device run changes:
 

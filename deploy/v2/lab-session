@@ -8,7 +8,11 @@
 # `create` gives the container the hardware the bench owner maps each resource name (`audio`,
 # `device:<id>`) to in DEVICES, one `<name> <path>` per line: a sound card's /dev/snd/by-id or
 # /dev/snd/by-path link brings all of that card's device nodes, a /dev/serial/by-id link its serial
-# device. It prints the container's address and then its ssh host key, each on a line of its own.
+# device. It also sets up the macvlan network `lab-hw` the session's device runs join, on eth0 in
+# the n-th /29 from LAB_RUN_START, with the shim `lab-shim` at its first address (a unit in the
+# container, lab-shim.service, sets it up at every boot), and hands it to the session's labctl as
+# LAB_HW_* in /etc/environment. It prints the container's address and then its ssh host key, each
+# on a line of its own.
 set -euo pipefail
 
 FIRST_CTID=200
@@ -18,7 +22,7 @@ DEVICES=/etc/lab/devices
 # the audio and dialout groups of Debian, in the session template
 AUDIO_GID=29
 DIALOUT_GID=20
-# the bench config's own addresses, which no session may take
+# the bench config's own addresses, which no session or run block may take
 FIXED=(LAB_GATEWAY LAB_HOST_IP LAB_CONTROL_IP LAB_CHORES_IP LAB_BUILD_IP)
 
 session_ctid() {
@@ -40,14 +44,19 @@ read_bench() {
   # a /24, so the helper counts addresses in their last octet
   [[ "${LAB_SUBNET:-}" =~ ^(([0-9]{1,3}\.){3})0/24$ ]] || bad_bench LAB_SUBNET
   local net="${BASH_REMATCH[1]}" key last
-  for key in "${FIXED[@]}" LAB_SESSION_START; do
+  for key in "${FIXED[@]}" LAB_SESSION_START LAB_RUN_START; do
     [[ "${!key:-}" =~ ^"$net"([0-9]{1,3})$ ]] && ((10#${BASH_REMATCH[1]} <= 255)) || bad_bench "$key"
   done
-  local sessions=$((10#${LAB_SESSION_START##*.}))
+  local sessions=$((10#${LAB_SESSION_START##*.})) runs=$((10#${LAB_RUN_START##*.}))
   ((sessions >= 1 && sessions + MAX_SESSIONS <= 255)) || bad_bench LAB_SESSION_START
+  # a /29 per session, apart from the session addresses
+  ((runs >= 8 && runs % 8 == 0 && runs + 8 * MAX_SESSIONS <= 256)) \
+    && ((runs >= sessions + MAX_SESSIONS || runs + 8 * MAX_SESSIONS <= sessions)) \
+    || bad_bench LAB_RUN_START
   for key in "${FIXED[@]}"; do
     last=$((10#${!key##*.}))
-    ((last < sessions || last >= sessions + MAX_SESSIONS)) || bad_bench "$key"
+    ((last < sessions || last >= sessions + MAX_SESSIONS)) \
+      && ((last < runs || last >= runs + 8 * MAX_SESSIONS)) || bad_bench "$key"
   done
 }
 
@@ -59,6 +68,13 @@ bad_bench() {
 # Print session n's address.
 session_address() {
   echo "${LAB_SESSION_START%.*}.$((10#${LAB_SESSION_START##*.} + 10#$1 - 1))"
+}
+
+# Print the shim address and the ip range of session n's device runs: the n-th /29 from
+# LAB_RUN_START, whose first address is the shim.
+run_network() {
+  local block="${LAB_RUN_START%.*}.$((10#${LAB_RUN_START##*.} + 8 * (10#$1 - 1)))"
+  echo "$block $block/29"
 }
 
 # the tests source this file for its functions
@@ -101,6 +117,7 @@ case "$cmd" in
     [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
     read_bench
     ip=$(session_address "${args[1]}")
+    read -r shim range <<<"$(run_network "${args[1]}")"
     net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$ip/${LAB_SUBNET#*/},gw=$LAB_GATEWAY"
     pct clone "$template" "$ctid" --hostname "session-${args[1]}" >/dev/null
     # a clone that fails halfway goes again, before anything could use it
@@ -111,14 +128,43 @@ case "$cmd" in
     pct set "$ctid" --net0 "$net" "${passthrough[@]}" \
       --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
     pct start "$ctid" >/dev/null
-    # the session's lease for labd, its address for account set logins, its ssh principal, and
-    # host keys of its own: the template's are shared by every clone
-    # wait for the boot to finish: sshd starting meanwhile fails on host keys being swapped
+    # once the boot is done (sshd starting meanwhile fails on host keys being swapped): the
+    # session's lease for labd, its address for account set logins, the network of its device runs
+    # (as [hardware] in lab.toml), its ssh principal, and host keys of its own: the template's are
+    # shared by every clone
     pct exec "$ctid" -- bash -c "systemctl is-system-running --wait >/dev/null || true
-      printf 'LAB_SESSION=%s\nLAB_HOST=%s\n' '$lease' '$ip' >> /etc/environment
+      printf '%s\n' LAB_SESSION=$lease LAB_HOST=$ip LAB_HW_NETWORK=lab-hw LAB_HW_PARENT=eth0 \
+        LAB_HW_SUBNET=$LAB_SUBNET LAB_HW_GATEWAY=$LAB_GATEWAY LAB_HW_IP_RANGE=$range \
+        LAB_HW_SHIM=$shim >> /etc/environment
       echo 'session-$lease' > /etc/ssh/lab_principals
       rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && ssh-keygen -A >/dev/null
       systemctl try-restart ssh" >/dev/null
+    # the shim the container reaches its device runs through, at every boot: a macvlan container
+    # cannot reach its parent's address
+    pct exec "$ctid" -- bash -c 'cat > /etc/systemd/system/lab-shim.service' <<'EOF'
+[Unit]
+Description=Shim to the macvlan network of this session's device runs
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/environment
+ExecStart=/usr/sbin/ip link add lab-shim link ${LAB_HW_PARENT} type macvlan mode bridge
+ExecStart=/usr/sbin/ip addr add ${LAB_HW_SHIM}/32 dev lab-shim
+ExecStart=/usr/sbin/ip link set lab-shim up
+ExecStart=/usr/sbin/ip route add ${LAB_HW_IP_RANGE} dev lab-shim
+ExecStop=-/usr/sbin/ip link del lab-shim
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    # and the macvlan network itself, which docker keeps
+    pct exec "$ctid" -- bash -c "set -e
+      systemctl enable -q --now lab-shim
+      systemctl start docker
+      docker network create -d macvlan --subnet $LAB_SUBNET --gateway $LAB_GATEWAY \
+        --ip-range $range --aux-address shim=$shim -o parent=eth0 lab-hw" >/dev/null
     trap - ERR
     echo "$ip"
     pct exec "$ctid" -- cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub

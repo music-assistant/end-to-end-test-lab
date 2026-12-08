@@ -1,7 +1,7 @@
 # Copy to config/lab.toml (untracked) and fill in the house-specific values.
 
 [vm]
-host = "10.50.0.10"             # lab VM address on VLAN 50
+host = "10.50.0.10"             # lab VM address on the lab network
 user = "lab"
 root = "/srv/lab"               # everything the lab owns on the VM lives under here
 
@@ -40,7 +40,8 @@ app_vars_file = "/srv/lab/secrets/app_vars.json"
 webhook_url = ""
 
 [hardware]
-# Shared macvlan network device runs join, on VLAN 50; `lab hw init` creates it and the host shim.
+# Shared macvlan network device runs join; `lab hw init` creates it and the host shim. A lab v2
+# session gets its own from the host instead, as LAB_HW_<KEY>.
 network = "lab-hw"
 parent = "eth0"                     # VM interface on the lab VLAN
 subnet = "10.50.0.0/24"
