@@ -155,6 +155,7 @@ class FakeHost(SessionHost):
         self.containers = set(leftovers or [])
         self.fail = fail
         self.gate = gate
+        self.destroy_fails = False
 
     async def create(self, number: int, lease: str) -> tuple[str, str]:
         """Record the container and return its address and host key."""
@@ -167,7 +168,10 @@ class FakeHost(SessionHost):
         return f"10.50.0.{100 + number}", "ssh-ed25519 AAAAhostkey"
 
     async def destroy(self, number: int) -> None:
-        """Forget the container."""
+        """Forget the container, unless destroying fails."""
+        if self.destroy_fails:
+            msg = f"lab-session destroy {number} failed: CT is locked"
+            raise SessionHostError(msg)
         self.containers.discard(number)
 
     async def numbers(self) -> list[int]:
@@ -269,6 +273,32 @@ async def test_connection_lost_while_its_container_is_made(
         assert (await broker.status())["leases"] == []
 
 
+async def test_container_that_stays_keeps_the_lease(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ended session whose container cannot be destroyed keeps its lease until a retry works."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    host = FakeHost()
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        ws = await _book(client, "marcel", ["device:sonos-1"])
+        host.destroy_fails = True
+        await ws.send_json({"type": "end"})
+        await _next(ws, "ended")
+        [lease] = (await broker.status())["leases"]
+
+        waiting = await client.ws_connect("/session")
+        await waiting.receive_json()
+        await waiting.send_json({"type": "book", "names": ["device:sonos-1"], "owner": "marvin"})
+        assert (await waiting.receive_json()) == {"type": "queued", "position": 1}
+        await _until(lambda: _heartbeated(broker, lease))
+
+        host.destroy_fails = False
+        await _next(waiting, "ready")
+        [lease] = (await broker.status())["leases"]
+        assert lease["owner"] == "marvin"
+
+
 async def test_bad_minutes(client: TestClient[Any, Any]) -> None:
     """A length that is not a finite number above 0 is refused."""
     for minutes in (float("nan"), float("inf"), -1, "soon"):
@@ -334,6 +364,12 @@ async def _queue_empty(broker: BrokerClient) -> bool:
 async def _no_leases(broker: BrokerClient) -> bool:
     """Return whether labd has no granted leases."""
     return not (await broker.status())["leases"]
+
+
+async def _heartbeated(broker: BrokerClient, lease: dict[str, Any]) -> bool:
+    """Return whether labd's lease expires later than in this earlier status of it."""
+    now = {held["id"]: held for held in (await broker.status())["leases"]}
+    return lease["id"] in now and now[lease["id"]]["expires"] > lease["expires"]
 
 
 async def _async(value: bool) -> bool:

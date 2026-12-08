@@ -193,7 +193,8 @@ sets the URL; the protocol is in `labctl/scheduler.py`.
 When the session starts, the scheduler clones its container and signs your public ssh key
 (`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through
 `lab-control` as the jump host, until the session ends. `ready` carries the ssh command; `--jump`
-(or `LAB_JUMP`) is how your ssh reaches `lab-control`. The container goes when the session ends.
+(or `LAB_JUMP`) is how your ssh reaches `lab-control`. The container goes when the session ends;
+until it is destroyed, the session's lease stays and the scheduler retries.
 
 `ready` also carries `ssh_host`, `lab-<session>`: `bin/lab-book` writes that alias to
 `~/.ssh/lab-<session>-config` while the session runs. Once, put this as the first line of
