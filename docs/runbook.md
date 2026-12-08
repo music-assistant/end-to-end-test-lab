@@ -253,6 +253,38 @@ containers, the HAOS VMs and the bench devices; runs reach production devices, i
 ([example](lab-v2.md#network)), and the `deploy/v2` scripts and the `lab-session` helper read it.
 Session n's container gets the n-th address from `LAB_SESSION_START`, for at most 16 sessions.
 
+## HAOS
+
+The bench owner builds the HAOS template as root on the Proxmox host, once and again for a newer
+HAOS or MA dev app:
+
+```
+deploy/v2/make-haos-template.sh                     # the current stable HAOS
+HAOS_VERSION=18.4 deploy/v2/make-haos-template.sh   # a given release
+```
+
+It boots the official HAOS image for KVM (`haos_ova-<version>.qcow2.xz`) as a VM on the lab
+network, which gives it an address by DHCP, and `setup-haos.py` sets it up through Home
+Assistant's API: onboarding with the owner `lab`, a long-lived access token, and the MA dev app
+(`d5369777_music_assistant_dev`) from the Music Assistant app repository
+(`https://github.com/music-assistant/home-assistant-addon`, which Supervisor has built in),
+installed and set to start only when asked. The VM then shuts down and becomes the newest
+template, at a VM id from 900 up. A build takes about 15 minutes on a nested bench: the first
+boot downloads Home Assistant Core, and the install builds the app's image.
+
+- The owner's password is in `/srv/lab/secrets/haos-password`, kept across builds, and the token
+  in `/srv/lab/secrets/haos-token`, both readable by `lab` only. Each build makes a new token.
+- An older template goes once no clone uses it, else at the next build. A build that fails
+  removes its VM.
+- The VM's memory is `LAB_HAOS_MEMORY` in the bench config, in MB (default 4096).
+- `LAB_HAOS_ESPHOME` in the bench config lists ESPHome devices, such as a Voice PE, by address or
+  hostname. The build gives each an encryption key of its own, saved in
+  `/srv/lab/secrets/esphome-<device>.key` and reused by later builds, and the template's Home
+  Assistant adds it with that key, so every clone has it. `lab-esphome` in `lab-control` holds an
+  API connection to each device with a key there: without one, an ESPHome device reboots every
+  15 minutes. Restart it (`systemctl restart lab-esphome`) after removing a key file.
+- The build installs `python3-websocket` on the host if it is missing.
+
 ## Account sets
 
 An account set is a Music Assistant data dir with streaming providers logged in (for example

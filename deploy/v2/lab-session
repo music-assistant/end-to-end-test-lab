@@ -58,6 +58,12 @@ read_bench() {
     ((last < sessions || last >= sessions + MAX_SESSIONS)) \
       && ((last < runs || last >= runs + 8 * MAX_SESSIONS)) || bad_bench "$key"
   done
+  # the memory of a HAOS VM, in MB
+  LAB_HAOS_MEMORY="${LAB_HAOS_MEMORY:-4096}"
+  [[ "$LAB_HAOS_MEMORY" =~ ^[1-9][0-9]{3,5}$ ]] || bad_bench LAB_HAOS_MEMORY
+  # the ESPHome devices the HAOS template adds, by address or hostname
+  LAB_HAOS_ESPHOME="${LAB_HAOS_ESPHOME:-}"
+  [[ "$LAB_HAOS_ESPHOME" =~ ^[[:alnum:][:blank:].-]*$ ]] || bad_bench LAB_HAOS_ESPHOME
 }
 
 bad_bench() {
@@ -75,6 +81,20 @@ session_address() {
 run_network() {
   local block="${LAB_RUN_START%.*}.$((10#${LAB_RUN_START##*.} + 8 * (10#$1 - 1)))"
   echo "$block $block/29"
+}
+
+# Print the ids of the HAOS templates, oldest first.
+haos_templates() {
+  grep -ls '^tags:.*haos-template' /etc/pve/qemu-server/*.conf | xargs -r grep -l '^template: 1' \
+    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n || true
+}
+
+# Print VM $1's address on the lab network, from its guest agent; nothing while it has none.
+vm_address() {
+  local net="${LAB_SUBNET%0/24}"
+  qm guest cmd "$1" network-get-interfaces 2>/dev/null \
+    | grep -oE "\"ip-address\" *: *\"${net//./\\.}[0-9]{1,3}\"" | grep -oE '[0-9.]{7,}' | head -1 \
+    || true
 }
 
 # the tests source this file for its functions

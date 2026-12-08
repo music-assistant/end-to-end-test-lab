@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Create the lab-control container: labd, the session scheduler with its ssh CA and jump host, and
-# the bench's Cloudflare Tunnel connector. On the host: the lab-session helper the scheduler may
-# run, and the nightly session template rebuild (run rebuild-template.sh once for the first one).
+# Create the lab-control container: labd, the session scheduler with its ssh CA and jump host, the
+# keepalive of the bench's ESPHome devices, and the bench's Cloudflare Tunnel connector. On the
+# host: the lab-session helper the scheduler may run, and the nightly session template rebuild (run
+# rebuild-template.sh once for the first one).
 # The bench config, /etc/lab/bench.env, gives the lab network and lab-control's address on it.
 # Usage: setup-lab-control.sh <ctid> < tunnel-token
 # Without a token on stdin, a rerun updates lab-control and leaves the tunnel as it is. A rerun
@@ -57,7 +58,7 @@ set -e
 git -C /opt/lab fetch -q origin "$2"
 git -C /opt/lab checkout -q --detach FETCH_HEAD
 [ -x /opt/lab/.venv/bin/python ] || python3 -m venv /opt/lab/.venv
-/opt/lab/.venv/bin/pip install -q -e "/opt/lab[scenarios]"
+/opt/lab/.venv/bin/pip install -q -e "/opt/lab[scenarios,esphome]"
 EOF
 pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/labd.service' <<'EOF'
 [Unit]
@@ -79,6 +80,28 @@ WantedBy=multi-user.target
 EOF
 pct exec "$CTID" -- bash -c 'systemctl daemon-reload && systemctl enable -q labd && systemctl restart labd
   echo "labd at $(runuser -u lab -- git -C /opt/lab rev-parse --short HEAD): $(systemctl is-active labd)"'
+
+# an API connection to each ESPHome device with a key on the shared volume, which otherwise reboots
+# after 15 minutes without one
+pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/lab-esphome.service' <<'EOF'
+[Unit]
+Description=Music Assistant lab: keep the bench's ESPHome devices connected
+After=network-online.target
+ConditionPathExists=/srv/lab/lab.toml
+
+[Service]
+User=lab
+Group=lab
+Environment=LAB_CONFIG=/srv/lab/lab.toml
+ExecStart=/opt/lab/.venv/bin/lab-esphome keep
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+pct exec "$CTID" -- bash -c 'systemctl daemon-reload && systemctl enable -q lab-esphome
+  systemctl restart lab-esphome && echo "lab-esphome: $(systemctl is-active lab-esphome)"'
 
 # the scheduler: its ssh CA for session certificates, and its key for the host's lab-session
 # helper, which may run nothing else
