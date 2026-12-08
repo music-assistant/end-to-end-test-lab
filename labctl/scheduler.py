@@ -23,7 +23,8 @@ A request that came through Cloudflare without an Access user is refused.
 
 The session is a session lease in labd, which the scheduler heartbeats while the session lasts,
 and a container on the host that only the session's certificate opens. It ends on `end`, at its
-end time, or when its connection stays gone for `grace_s`; its container goes with it.
+end time, or when its connection stays gone for `grace_s`; its container goes with it, and its
+lease once the container is gone.
 """
 
 from __future__ import annotations
@@ -111,6 +112,8 @@ class Scheduler:
         self._sessions: dict[str, Session] = {}
         # container numbers in use, until their container is destroyed
         self._numbers: set[int] = set()
+        # ended sessions whose container is not destroyed yet; they keep their lease until it is
+        self._undestroyed: dict[str, Session] = {}
         # the host makes one container at a time
         self._creating = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -295,7 +298,10 @@ class Scheduler:
         await _send(ws, {"type": "extended", "ends": session.ends, "cert": cert})
 
     async def _keep(self) -> None:
-        """Heartbeat every session's lease, warn before its end and end it when it is over."""
+        """Heartbeat every session's lease, warn before its end and end it when it is over.
+
+        Ended sessions whose container is still there get their destroy retried.
+        """
         while True:
             await asyncio.sleep(TICK_S)
             for session in self.sessions:
@@ -303,6 +309,11 @@ class Scheduler:
                     await self._tick(session)
                 except Exception:
                     LOGGER.exception("keeping session %s", session.id)
+            for session in list(self._undestroyed.values()):
+                try:
+                    await self._retry_destroy(session)
+                except Exception:
+                    LOGGER.exception("destroying the container of session %s", session.id)
 
     async def _tick(self, session: Session) -> None:
         """Do what one session needs now."""
@@ -328,15 +339,19 @@ class Scheduler:
     async def _end(self, session: Session, reason: str) -> None:
         """Destroy the session's container, release its lease and tell its connection.
 
-        Ending twice is harmless.
+        When its container cannot be destroyed, the session keeps its lease until a retry destroys
+        it. Ending twice is harmless.
         """
         if self._sessions.pop(session.id, None) is None:
             return
         LOGGER.info("session %s of %s ended: %s", session.id, session.owner, reason)
-        if self._host is not None and session.number is not None:
-            await self._destroy(session.number)
-        with contextlib.suppress(BrokerError, OSError):
-            await self._broker.release(session.id)
+        if self._host is None or session.number is None or await self._destroy(session.number):
+            with contextlib.suppress(BrokerError, OSError):
+                await self._broker.release(session.id)
+        else:
+            # the container may still hold the session's hardware
+            LOGGER.warning("session %s keeps its lease until its container goes", session.id)
+            self._undestroyed[session.id] = session
         ws, session.ws = session.ws, None
         await _send(ws, {"type": "ended", "reason": reason})
         if ws is not None:
@@ -388,14 +403,45 @@ class Scheduler:
         self._numbers.add(free[0])
         return free[0]
 
-    async def _destroy(self, number: int) -> None:
-        """Destroy a session container and free its number; a failure is only logged."""
+    async def _destroy(self, number: int) -> bool:
+        """Destroy a session container and free its number; return whether it is gone.
+
+        A failure is only logged.
+        """
         assert self._host is not None
         try:
             await self._host.destroy(number)
-            self._numbers.discard(number)
         except (SessionHostError, OSError) as err:
             LOGGER.warning("%s", err)
+            return False
+        self._numbers.discard(number)
+        return True
+
+    async def _retry_destroy(self, session: Session) -> None:
+        """Retry destroying an ended session's container at the heartbeat pace.
+
+        Its lease is heartbeated until the container goes, and released then.
+        """
+        now = self._clock()
+        if now - session.beat < self._heartbeat_s:
+            return
+        session.beat = now
+        assert session.number is not None
+        if await self._destroy(session.number):
+            LOGGER.info("session %s: its container is gone, its lease released", session.id)
+            del self._undestroyed[session.id]
+            with contextlib.suppress(BrokerError, OSError):
+                await self._broker.release(session.id)
+        else:
+            try:
+                await self._broker.call("heartbeat", id=session.id)
+            except BrokerError as err:
+                LOGGER.warning(
+                    "session %s: labd dropped its lease, its container stays: %s", session.id, err
+                )
+            except (OSError, asyncio.IncompleteReadError):
+                # labd unreachable: try again at the next retry, within the lease's ttl
+                pass
 
     async def _start_keeper(self, _app: web.Application) -> None:
         """Destroy containers a previous run left, then start the keeper."""
