@@ -29,7 +29,7 @@ Each lab announces its **capabilities**:
 - its bench devices;
 - its capture (a room microphone, the number of line inputs);
 - its HAOS and MAOS templates;
-- its video acceleration, such as Intel QuickSync;
+- its video acceleration;
 - how many sessions it runs side by side;
 - when it is available.
 
@@ -65,12 +65,8 @@ only.
 
 ## Host
 
-Marcel's and Marvin's benches each run Proxmox VE 9 on the same mini PC:
-
-- Intel Core 3 N355 (8 cores), 16 GB DDR5 and a 500 GB NVMe SSD;
-- a 2.5 GbE Realtek RTL8125 NIC;
-- about 5.4 W at idle, as Notebookcheck measured it;
-- Intel QuickSync for video tests.
+A bench runs Proxmox VE 9. 16 GB of memory holds a few sessions next to one HAOS clone, and video
+tests need the host's hardware video acceleration.
 
 | Guest | Kind | Holds |
 |---|---|---|
@@ -374,7 +370,7 @@ other not to.
 
 1. Set up the lab network. Ask the infra team for the bench's tunnel, hostnames and Access
    application.
-2. Install Proxmox on the mini PC, on the lab network, and write its bench config.
+2. Install Proxmox on the bench host, on the lab network, and write its bench config.
    - Create `lab-control` with `labd`, the scheduler, the SSH CA and `cloudflared`.
    - Create `session-template` with an adapted `deploy/bootstrap-vm.sh` and the shared volume.
 3. Move `hass-test` from the home server with a backup and restore.
