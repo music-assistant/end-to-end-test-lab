@@ -3,7 +3,7 @@
 import asyncio
 import subprocess
 import tempfile
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -183,8 +183,10 @@ class FakeHost(SessionHost):
         self.fail = fail
         self.gate = gate
         self.destroy_fails = False
+        # the resource names each container got its hardware for
+        self.names: dict[int, list[str]] = {}
 
-    async def create(self, number: int, lease: str) -> tuple[str, str]:
+    async def create(self, number: int, lease: str, names: Iterable[str] = ()) -> tuple[str, str]:
         """Record the container and return its address and host key."""
         if self.gate is not None:
             await self.gate.wait()
@@ -192,6 +194,7 @@ class FakeHost(SessionHost):
             msg = "lab-session create failed: no session template"
             raise SessionHostError(msg)
         self.containers.add(number)
+        self.names[number] = list(names)
         return f"10.50.0.{100 + number}", "ssh-ed25519 AAAAhostkey"
 
     async def destroy(self, number: int) -> None:
@@ -245,6 +248,20 @@ async def test_session_container_and_certificate(
         await ws.send_json({"type": "end"})
         await _next(ws, "ended")
         assert host.containers == set()
+
+
+async def test_session_container_gets_its_hardware(
+    broker: BrokerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host gets the names that may carry hardware: the audio interface and devices."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    host = FakeHost()
+    scheduler = Scheduler(broker, lambda: NAMES, heartbeat_s=0.2, host=host)
+    async with TestClient(TestServer(scheduler.app())) as client:
+        await _book(client, "marcel", ["mic:1"])
+        await _book(client, "marvin", ["device:sonos-1", "account:spotify-a"])
+        await _book(client, "paulus", [])
+        assert host.names == {1: ["audio"], 2: ["device:sonos-1"], 3: []}
 
 
 async def test_container_failure_ends_the_session(

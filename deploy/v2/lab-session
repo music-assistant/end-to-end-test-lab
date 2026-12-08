@@ -2,15 +2,22 @@
 # Create and destroy session containers for the scheduler in lab-control. Runs as root on the
 # host, as the forced command of the scheduler's ssh key, so it reads its arguments from
 # SSH_ORIGINAL_COMMAND (or from the command line when run by hand).
-# Usage: lab-session create <n> <lease> | destroy <n> | list
+# Usage: lab-session create <n> <lease> [name ...] | destroy <n> | list
 # Session n is container 200+n at 10.50.0.(100+n), a linked clone of the newest session template.
-# `create` prints the container's address and then its ssh host key, each on a line of its own.
+# `create` gives the container the hardware the bench owner maps each resource name (`audio`,
+# `device:<id>`) to in DEVICES, one `<name> <path>` per line: a sound card's /dev/snd/by-id or
+# /dev/snd/by-path link brings all of that card's device nodes, a /dev/serial/by-id link its serial
+# device. It prints the container's address and then its ssh host key, each on a line of its own.
 set -euo pipefail
 
 FIRST_CTID=200
 MAX_SESSIONS=20
 NET=10.50.0
 GATEWAY=10.50.0.1
+DEVICES=/etc/lab/devices
+# the audio and dialout groups of Debian, in the session template
+AUDIO_GID=29
+DIALOUT_GID=20
 
 read -r -a args <<<"${SSH_ORIGINAL_COMMAND:-$*}"
 cmd="${args[0]:-}"
@@ -30,6 +37,30 @@ case "$cmd" in
     ctid=$(session_ctid "${args[1]:-}")
     lease="${args[2]:-}"
     [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
+    devices=()
+    for name in "${args[@]:3}"; do
+      [[ "$name" =~ ^(audio|device:[a-z0-9][a-z0-9-]*)$ ]] || { echo "bad name $name" >&2; exit 2; }
+      # a name without a line, such as a network speaker, brings nothing; so does a missing file
+      path=""
+      [ -f "$DEVICES" ] && path=$(awk -v name="$name" '$1 == name { print $2; exit }' "$DEVICES")
+      [ -n "$path" ] || continue
+      [[ "$path" =~ ^/dev/(snd/by-(id|path)|serial/by-id)/[[:alnum:]][[:alnum:]#+.:=@_-]*$ ]] \
+        && node=$(readlink -e "$path") && [ -c "$node" ] \
+        || { echo "bad device path $path for $name" >&2; exit 2; }
+      if [[ "$path" == /dev/snd/* ]]; then
+        [[ "$node" =~ ^/dev/snd/controlC([0-9]+)$ ]] \
+          || { echo "$path is not a sound card" >&2; exit 2; }
+        card="${BASH_REMATCH[1]}"
+        # the card's own nodes, and the timer every ALSA stream uses
+        shopt -s nullglob
+        for dev in "$node" /dev/snd/pcmC"$card"D* /dev/snd/hwC"$card"D* /dev/snd/timer; do
+          devices+=("$dev,gid=$AUDIO_GID,mode=0660")
+        done
+        shopt -u nullglob
+      else
+        devices+=("$node,gid=$DIALOUT_GID,mode=0660")
+      fi
+    done
     template=$(grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
       | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1 || true)
     [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
@@ -37,8 +68,10 @@ case "$cmd" in
     pct clone "$template" "$ctid" --hostname "session-${args[1]}" >/dev/null
     # a clone that fails halfway goes again, before anything could use it
     trap 'pct stop "$ctid" >/dev/null 2>&1; pct destroy "$ctid" --purge >/dev/null 2>&1' ERR
+    passthrough=()
+    for i in "${!devices[@]}"; do passthrough+=("--dev$i" "${devices[$i]}"); done
     # a template cannot carry the shared volume: Proxmox does not clone bind mounts
-    pct set "$ctid" --net0 "name=eth0,bridge=vmbr1,ip=${ip}/24,gw=${GATEWAY}" \
+    pct set "$ctid" --net0 "name=eth0,bridge=vmbr1,ip=${ip}/24,gw=${GATEWAY}" "${passthrough[@]}" \
       --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
     pct start "$ctid" >/dev/null
     # the session's lease for labd, its address for account set logins, its ssh principal, and
@@ -64,7 +97,7 @@ case "$cmd" in
     done
     ;;
   *)
-    echo "usage: lab-session create <n> <lease> | destroy <n> | list" >&2
+    echo "usage: lab-session create <n> <lease> [name ...] | destroy <n> | list" >&2
     exit 2
     ;;
 esac

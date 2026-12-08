@@ -82,6 +82,15 @@ pct exec "$CTID" -- bash -c 'install -d -m 700 -o lab -g lab /etc/lab
   [ -f /etc/lab/ssh_ca ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab session CA" -f /etc/lab/ssh_ca
   [ -f /etc/lab/host_key ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab-scheduler" -f /etc/lab/host_key'
 install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-session" /usr/local/sbin/lab-session
+# the bench owner's map of the hardware lab-session passes into session containers, on the host
+# where sessions cannot change it
+install -d -m 755 /etc/lab
+[ -f /etc/lab/devices ] || cat > /etc/lab/devices <<'EOF'
+# Bench hardware a session's container gets for a resource name it holds: <name> <path>, with the
+# stable path on this host. A name without a line, such as a network speaker, gets nothing.
+# audio /dev/snd/by-id/usb-BEHRINGER_UMC1820-00
+# device:voicepe-1 /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-if00
+EOF
 host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
 grep -qF "$host_key" /root/.ssh/authorized_keys \
   || echo "command=\"/usr/local/sbin/lab-session\",from=\"${IP%/*}\",restrict $host_key" >> /root/.ssh/authorized_keys

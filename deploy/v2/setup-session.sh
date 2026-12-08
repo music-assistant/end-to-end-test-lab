@@ -30,9 +30,11 @@ pct exec "$CTID" -- bash -c '
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q >/dev/null
   apt-get dist-upgrade -y -q >/dev/null
-  apt-get install -y -q sudo rsync locales git >/dev/null
+  apt-get install -y -q sudo rsync locales git alsa-utils >/dev/null
   sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen && locale-gen >/dev/null
   id lab >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash lab
+  # the sound cards and serial devices a session leases come with these groups
+  usermod -aG audio,dialout lab
   install -d -m 700 -o lab -g lab /home/lab/.ssh
   install -m 600 -o lab -g lab /root/.ssh/authorized_keys /home/lab/.ssh/authorized_keys
   echo "lab ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/lab && chmod 440 /etc/sudoers.d/lab
