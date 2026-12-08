@@ -154,7 +154,7 @@ ExecStart=/usr/sbin/ip link add lab-shim link ${LAB_HW_PARENT} type macvlan mode
 ExecStart=/usr/sbin/ip addr add ${LAB_HW_SHIM}/32 dev lab-shim
 ExecStart=/usr/sbin/ip link set lab-shim up
 ExecStart=/usr/sbin/ip route add ${LAB_HW_IP_RANGE} dev lab-shim
-ExecStop=/usr/sbin/ip link del lab-shim
+ExecStop=-/usr/sbin/ip link del lab-shim
 
 [Install]
 WantedBy=multi-user.target
