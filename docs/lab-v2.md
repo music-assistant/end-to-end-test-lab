@@ -74,19 +74,24 @@ Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NU
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the credential that creates session tokens; only the bench owner logs in here |
+| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the key for the host's `lab-session` helper; the SSH jump host into the sessions; only the bench owner logs in here |
 | `session-template` | LXC template, unprivileged, with nesting | Docker, the lab tooling, the capture devices (`/dev/snd`) and the USB serial devices for flashing |
 | `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
+| `lab-chores` | unprivileged LXC, set up like a session | `lab gc` and the Soloist canary on timers, which need Docker |
 | `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
-Data that has to outlive a session sits on a volume that every session container mounts: the Docker
-image cache, the frozen account sets and the run results. Everything else goes with the container.
+Data that has to outlive a session sits on the shared volume, `/srv/lab` on the host, which
+`lab-control` and every session container mount at that same path: `labd`'s socket, the lab config,
+the frozen account sets, the git mirror and worktrees, the caches and the run results. Docker images
+stay out of it: each session runs its own Docker daemon, and daemons cannot share an image store, so
+the template brings the images pre-pulled. Everything else goes with the container. A session works
+in its own checkout of the lab repo, in `/opt/lab`.
 
 A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
-start from the newest version. Proxmox keeps a template as long as linked clones of it exist, so an
-older version goes once its last session has ended.
+start from the newest version. On LVM-thin a linked clone does not depend on its template, so the
+older version goes right away and running sessions keep their containers.
 
 The session runs in a container rather than a VM:
 
@@ -106,6 +111,23 @@ unprivileged container with nesting is a common setup that works well in practic
 Memory: on 7 Dec 2026, gate runs with 15 containers ran in the 3.9 GB v1 VM, without swap and
 without an OOM kill. On 16 GB, after the host (about 1.5 GB) and one HAOS (4 GB), about 10 GB is left
 for sessions.
+
+Tested on 7 Dec 2026 in a nested Proxmox VE 9.3: the v1 lab runs unchanged in an unprivileged
+container with nesting and keyctl, with Docker on overlayfs and cgroup v2. With `labd` in
+`lab-control` and the session leasing through the socket on the shared volume, its smoke run passed
+on all six player kinds, also as a run inside a session lease. On 8 Dec 2026 the whole session
+worked there: booked, a cloned container, the SSH certificate through the jump host, a run inside
+the session, and the container gone at its end.
+
+`deploy/v2/` holds the scripts that set up a bench:
+
+- `setup-pve.sh`: repos, the lab segment with NAT, the shared volume and the Debian template;
+- `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host and the
+  tunnel connector; on the host, the `lab-session` helper and the nightly template timer;
+- `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
+  every night and once at setup;
+- `lab-session`: the host helper that clones and destroys session containers;
+- `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary.
 
 ## Network
 
@@ -145,11 +167,17 @@ The lab hands out sessions, and the requester's agent does the work.
    - The request names capabilities, and specific devices where they matter: a room microphone, a
      HomePod mini and a Sonos, two line inputs, a HAOS, or nothing but virtual players.
    - The scheduler turns that into leases.
-   - A small client, `lab book`, does this from the command line, and an agent runs it in the
+   - A small client, `bin/lab-book`, does this from the command line, and an agent runs it in the
      background.
 2. **Turn.** While the request waits, the scheduler pushes its place in the queue. When the session
    starts, it signs the public key as an OpenSSH certificate that is valid for this session only, and
-   pushes that to the client.
+   pushes that to the client. The certificate opens only this session's container, through
+   `lab-control` as the jump host.
+   - The container comes from the host's `lab-session` helper: a linked clone of the newest
+     `session-template`, with its own address, the shared volume, and the session's lease id
+     (`LAB_SESSION`). It is ready in about 10 seconds.
+   - The helper runs as root on the host, as the only command the scheduler's SSH key may run.
+     Proxmox lets only root give a container the shared volume, and it does not clone that mount.
 3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
    or the session ends after a short grace period.
 4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
@@ -302,7 +330,9 @@ Core maintainers get in through Cloudflare Access, in two ways:
 
 Behind Access, a session's SSH certificate opens the session container for that session only. The
 bench owner keeps permanent SSH access. The lab is a test environment: the security boundary is its
-isolation from the house, not access inside the lab.
+isolation from the house, not access inside the lab. Sessions share `labd` and the shared volume, so
+a session's root could meddle with another session's leases or results; maintainers trust each
+other not to.
 
 ## Changes from v1
 
@@ -343,3 +373,6 @@ isolation from the house, not access inside the lab.
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** How is its network set up?
+- **Per-session addresses.** `[vm] host`, which account set logins use, and `[hardware]`, the macvlan
+  shim and address range, differ per session, but the config is shared. The scheduler could hand
+  them to each session, the way it hands over `LAB_SESSION`.
