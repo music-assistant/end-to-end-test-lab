@@ -195,6 +195,22 @@ When the session starts, the scheduler clones its container and signs your publi
 `lab-control` as the jump host, until the session ends. `ready` carries the ssh command; `--jump`
 (or `LAB_JUMP`) is how your ssh reaches `lab-control`. The container goes when the session ends.
 
+`ready` also carries `ssh_host`, `lab-<session>`: `bin/lab-book` writes that alias to
+`~/.ssh/lab-<session>-config` while the session runs. Once, put this as the first line of
+`~/.ssh/config` (ssh applies an `Include` globally only before any `Host` block):
+
+```
+Include ~/.ssh/lab-*-config
+```
+
+Then `ssh lab-<session>` opens the container, and `bin/lab` runs in the session, from your machine
+or from inside another session container. Session containers keep the checkout and venv in
+`/opt/lab`; never sync to `/srv/lab`, the volume shared by all sessions:
+
+```
+LAB_SSH_HOST=lab-<session> LAB_SRC=/opt/lab bin/lab run ...
+```
+
 From outside the bench, both go through the bench's Cloudflare Tunnel and Access, with your own
 login. Once:
 

@@ -7,8 +7,10 @@
 
 Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
 then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
-session's container with the session's certificate and host key, which this keeps in ~/.ssh while
-it runs.
+session's container with the session's certificate and host key, and `ssh_host`, the same session
+as an ssh alias (`lab-<session>`) for `LAB_SSH_HOST` of bin/lab. This keeps the certificate, host
+key and a config file with the alias in ~/.ssh while it runs; the alias needs
+`Include ~/.ssh/lab-*-config` as the first line of ~/.ssh/config.
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
 `cloudflared access login`.
@@ -129,28 +131,61 @@ async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -
                 cert.write_text(message.pop("cert") + "\n")
                 message["cert_file"] = str(cert)
                 if message["type"] == "ready":
-                    message["ssh"] = _ssh_command(message, args, session)
+                    settings = _ssh_settings(message, args, session)
+                    _write_config(session, settings)
+                    message["ssh"] = _ssh_command(settings)
+                    message["ssh_host"] = f"lab-{session}"
             _print(message)
             if message["type"] == "ended":
                 break
     finally:
         if session is not None:
-            for kind in ("cert.pub", "known_hosts"):
+            for kind in ("cert.pub", "known_hosts", "config"):
                 _session_file(session, kind).unlink(missing_ok=True)
     return 0 if started else 1
 
 
-def _ssh_command(ready: dict[str, Any], args: argparse.Namespace, session: str) -> str:
-    """Return the ssh command that opens the session's container through lab-control."""
+def _ssh_settings(ready: dict[str, Any], args: argparse.Namespace, session: str) -> dict[str, str]:
+    """Return the ssh settings that open the session's container through lab-control."""
     key = str(args.key.with_suffix(""))
     cert = _session_file(session, "cert.pub")
     login = ["-i", key, "-o", f"CertificateFile={cert}", "-o", "IdentitiesOnly=yes"]
     jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
-    # the container's own host key, from the scheduler; the jump host is checked as usual
-    known = ["-o", f"UserKnownHostsFile={_session_file(session, 'known_hosts')}"]
-    known += ["-o", "StrictHostKeyChecking=yes"]
-    target = f"{ready['user']}@{ready['host']}"
-    return shlex.join(["ssh", *login, *known, "-o", f"ProxyCommand={jump}", target])
+    return {
+        "HostName": ready["host"],
+        "User": ready["user"],
+        "IdentityFile": key,
+        "CertificateFile": str(cert),
+        "IdentitiesOnly": "yes",
+        # the container's own host key, from the scheduler; the jump host is checked as usual
+        "UserKnownHostsFile": str(_session_file(session, "known_hosts")),
+        "StrictHostKeyChecking": "yes",
+        "ProxyCommand": jump,
+    }
+
+
+def _ssh_command(settings: dict[str, str]) -> str:
+    """Return the ssh command for `settings`."""
+    command = ["ssh"]
+    for name, value in settings.items():
+        if name not in ("HostName", "User"):
+            command += ["-o", f"{name}={value}"]
+    return shlex.join([*command, f"{settings['User']}@{settings['HostName']}"])
+
+
+def _write_config(session: str, settings: dict[str, str]) -> None:
+    """Write the session's `Host lab-<session>` block and hint if ssh will not read it."""
+    block = "".join(f"  {name} {value}\n" for name, value in settings.items())
+    config = _session_file(session, "config")
+    config.touch(mode=0o600)
+    config.write_text(f"Host lab-{session}\n{block}")
+    user_config = Path.home() / ".ssh" / "config"
+    if not user_config.exists() or "lab-*-config" not in user_config.read_text():
+        print(
+            "to use ssh lab-<session> and bin/lab, put this first in ~/.ssh/config: "
+            "Include ~/.ssh/lab-*-config",
+            file=sys.stderr,
+        )
 
 
 def _session_file(session: str, kind: str) -> Path:
