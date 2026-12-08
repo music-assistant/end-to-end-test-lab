@@ -433,8 +433,15 @@ class Scheduler:
             with contextlib.suppress(BrokerError, OSError):
                 await self._broker.release(session.id)
         else:
-            with contextlib.suppress(BrokerError, OSError, asyncio.IncompleteReadError):
+            try:
                 await self._broker.call("heartbeat", id=session.id)
+            except BrokerError as err:
+                LOGGER.warning(
+                    "session %s: labd dropped its lease, its container stays: %s", session.id, err
+                )
+            except (OSError, asyncio.IncompleteReadError):
+                # labd unreachable: try again at the next retry, within the lease's ttl
+                pass
 
     async def _start_keeper(self, _app: web.Application) -> None:
         """Destroy containers a previous run left, then start the keeper."""

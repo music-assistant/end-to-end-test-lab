@@ -11,6 +11,11 @@ import tempfile
 import time
 from pathlib import Path
 
+# a clone and start take about 15 s on a nested bench; this leaves room for a busy host
+CREATE_TIMEOUT_S = 180.0
+# the keeper waits for a destroy, so this plus heartbeat_s must stay below lease_ttl_s
+TIMEOUT_S = 60.0
+
 
 class SessionHostError(Exception):
     """The host's lab-session helper failed."""
@@ -26,21 +31,21 @@ class SessionHost:
 
     async def create(self, number: int, lease: str) -> tuple[str, str]:
         """Clone and start session container `number` for the lease; return address and host key."""
-        out = await self._run("create", str(number), lease)
+        out = await self._run("create", str(number), lease, timeout=CREATE_TIMEOUT_S)
         # its last two lines; pct may print before them
         address, host_key = out.strip().splitlines()[-2:]
         return address, host_key
 
     async def destroy(self, number: int) -> None:
         """Stop and destroy session container `number`; a missing one is fine."""
-        await self._run("destroy", str(number))
+        await self._run("destroy", str(number), timeout=TIMEOUT_S)
 
     async def numbers(self) -> list[int]:
         """Return the numbers of the session containers that exist."""
-        return [int(line) for line in (await self._run("list")).split()]
+        return [int(line) for line in (await self._run("list", timeout=TIMEOUT_S)).split()]
 
-    async def _run(self, *args: str) -> str:
-        """Run the helper with these arguments and return its output."""
+    async def _run(self, *args: str, timeout: float) -> str:
+        """Run the helper with these arguments and return its output; ssh goes after `timeout`."""
         proc = await asyncio.create_subprocess_exec(
             "ssh",
             "-i",
@@ -58,7 +63,13 @@ class SessionHost:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, err = await proc.communicate()
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            msg = f"lab-session {' '.join(args)} timed out after {timeout:g} s"
+            raise SessionHostError(msg) from None
         if proc.returncode != 0:
             msg = f"lab-session {' '.join(args)} failed: {err.decode().strip()}"
             raise SessionHostError(msg)
