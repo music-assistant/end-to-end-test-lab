@@ -171,6 +171,25 @@ A running `lab run` heartbeats every 30 s (`heartbeat_s`) from a helper thread a
 
 labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]` and `[bench]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
 
+## Sessions
+
+On a lab v2 bench ([lab-v2.md](lab-v2.md)), `lab-scheduler` in `lab-control` books sessions over
+a WebSocket at `/session` (port 8470 on localhost), and the open connection keeps the session
+alive. `bin/lab-book` holds one from your machine; it needs only `uv`:
+
+```
+bin/lab-book --list                                            # the bench's resource names
+bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
+bin/lab-book --resume <session>                                # reattach within a minute
+```
+
+It prints every scheduler message as a JSON line (`hello`, `queued`, `ready`, `ending`, `ended`)
+and holds the session until it exits: Ctrl-C or SIGTERM ends the session. A session lasts 60
+minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`); one
+on account sets or virtual players only may run longer. It can be extended while nobody waits for
+its resources. A dropped connection keeps the session for 60 s, for a resume. `LAB_SCHEDULER`
+sets the URL; the protocol is in `labctl/scheduler.py`.
+
 ## Account sets
 
 An account set is a Music Assistant data dir with streaming providers logged in (for example

@@ -153,12 +153,12 @@ class Broker:
 def main() -> None:
     """Run labd with the lab config."""
     config = load_config()
-    broker = Broker(config.broker, _lease_names)
+    broker = Broker(config.broker, lease_names)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(broker.serve_forever())
 
 
-def _lease_names() -> frozenset[str]:
+def lease_names() -> frozenset[str]:
     """Return the leasable names of the lab config as it is on disk now."""
     config = load_config()
     return resource_names(config.accounts, config.devices, config.bench)
