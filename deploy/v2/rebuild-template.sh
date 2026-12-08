@@ -2,12 +2,13 @@
 # Build a new session template from LAB_REF (default main), with OS updates and the current
 # images, then drop the older templates. The lab-template timer runs this every night; new
 # sessions clone the newest template.
-# Templates take container ids from 1000 up; the build container runs at BUILD_IP meanwhile.
+# Templates take container ids from 1000 up; meanwhile the build container runs at LAB_BUILD_IP
+# from the bench config, /etc/lab/bench.env.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_IP="${BUILD_IP:-10.50.0.30/24}"
-GATEWAY=10.50.0.1
+# shellcheck source=/dev/null
+. /etc/lab/bench.env
 
 templates() {
   grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
@@ -23,7 +24,7 @@ keys=$(mktemp)
 trap 'rm -f "$keys"' EXIT
 grep -v '^command=' /root/.ssh/authorized_keys > "$keys"
 
-"$HERE/setup-session.sh" "$ctid" "$BUILD_IP" "$GATEWAY" "$keys"
+"$HERE/setup-session.sh" "$ctid" "$LAB_BUILD_IP" "$keys"
 "$HERE/make-template.sh" "$ctid"
 
 # on LVM-thin a linked clone does not depend on its template, so running sessions keep theirs;

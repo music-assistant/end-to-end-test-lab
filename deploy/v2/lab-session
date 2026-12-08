@@ -3,7 +3,8 @@
 # host, as the forced command of the scheduler's ssh key, so it reads its arguments from
 # SSH_ORIGINAL_COMMAND (or from the command line when run by hand).
 # Usage: lab-session create <n> <lease> [name ...] | destroy <n> | list
-# Session n is container 200+n at 10.50.0.(100+n), a linked clone of the newest session template.
+# Session n is container 200+n, a linked clone of the newest session template, on the lab network
+# that the bench config BENCH describes, at the n-th address from LAB_SESSION_START.
 # `create` gives the container the hardware the bench owner maps each resource name (`audio`,
 # `device:<id>`) to in DEVICES, one `<name> <path>` per line: a sound card's /dev/snd/by-id or
 # /dev/snd/by-path link brings all of that card's device nodes, a /dev/serial/by-id link its serial
@@ -11,16 +12,13 @@
 set -euo pipefail
 
 FIRST_CTID=200
-MAX_SESSIONS=20
-NET=10.50.0
-GATEWAY=10.50.0.1
+MAX_SESSIONS=16
+BENCH=/etc/lab/bench.env
 DEVICES=/etc/lab/devices
 # the audio and dialout groups of Debian, in the session template
 AUDIO_GID=29
 DIALOUT_GID=20
-
-read -r -a args <<<"${SSH_ORIGINAL_COMMAND:-$*}"
-cmd="${args[0]:-}"
+IPV4='([0-9]{1,3}\.){3}[0-9]{1,3}'
 
 session_ctid() {
   [[ "${1:-}" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= MAX_SESSIONS)) \
@@ -31,6 +29,35 @@ session_ctid() {
 is_session() {
   grep -qs '^tags:.*session-clone' "/etc/pve/lxc/$1.conf"
 }
+
+# Read the bench config and refuse any value that is not what the helper expects.
+read_bench() {
+  # shellcheck source=/dev/null
+  . "$BENCH"
+  [[ "${LAB_BRIDGE:-}" =~ ^[[:alnum:]_.-]{1,15}$ ]] || bad_bench LAB_BRIDGE
+  [[ "${LAB_VLAN:-}" =~ ^([1-9][0-9]{0,3})?$ ]] && ((${LAB_VLAN:-1} <= 4094)) || bad_bench LAB_VLAN
+  [[ "${LAB_SUBNET:-}" =~ ^$IPV4/([12]?[0-9]|3[0-2])$ ]] || bad_bench LAB_SUBNET
+  [[ "${LAB_GATEWAY:-}" =~ ^$IPV4$ ]] || bad_bench LAB_GATEWAY
+  # the sessions' addresses differ only in their last octet
+  [[ "${LAB_SESSION_START:-}" =~ ^$IPV4$ ]] \
+    && ((10#${LAB_SESSION_START##*.} + MAX_SESSIONS - 1 <= 254)) || bad_bench LAB_SESSION_START
+}
+
+bad_bench() {
+  echo "bad $1 in $BENCH" >&2
+  exit 1
+}
+
+# Print session n's address.
+session_address() {
+  echo "${LAB_SESSION_START%.*}.$((10#${LAB_SESSION_START##*.} + 10#$1 - 1))"
+}
+
+# the tests source this file for its functions
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+read -r -a args <<<"${SSH_ORIGINAL_COMMAND:-$*}"
+cmd="${args[0]:-}"
 
 case "$cmd" in
   create)
@@ -64,14 +91,16 @@ case "$cmd" in
     template=$(grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
       | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1 || true)
     [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
-    ip="${NET}.$((100 + 10#${args[1]}))"
+    read_bench
+    ip=$(session_address "${args[1]}")
+    net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$ip/${LAB_SUBNET#*/},gw=$LAB_GATEWAY"
     pct clone "$template" "$ctid" --hostname "session-${args[1]}" >/dev/null
     # a clone that fails halfway goes again, before anything could use it
     trap 'pct stop "$ctid" >/dev/null 2>&1; pct destroy "$ctid" --purge >/dev/null 2>&1' ERR
     passthrough=()
     for i in "${!devices[@]}"; do passthrough+=("--dev$i" "${devices[$i]}"); done
     # a template cannot carry the shared volume: Proxmox does not clone bind mounts
-    pct set "$ctid" --net0 "name=eth0,bridge=vmbr1,ip=${ip}/24,gw=${GATEWAY}" "${passthrough[@]}" \
+    pct set "$ctid" --net0 "$net" "${passthrough[@]}" \
       --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
     pct start "$ctid" >/dev/null
     # the session's lease for labd, its address for account set logins, its ssh principal, and
