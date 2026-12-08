@@ -156,7 +156,13 @@ LAB_CHORES_IP=10.50.0.3
 LAB_BUILD_IP=10.50.0.30
 # session n at the n-th address from here, for at most 16 sessions
 LAB_SESSION_START=10.50.0.101
+# session n's device runs in the n-th /29 from here
+LAB_RUN_START=10.50.0.128
 ```
+
+Device runs in a session join a macvlan network on the session container's own interface, in that
+session's /29. The `lab-session` helper sets it up when it creates the container, with a shim at
+the block's first address through which the container reaches the runs.
 
 Remote maintainers come in through `cloudflared` in `lab-control`, which keeps an outbound
 Cloudflare Tunnel open, so no inbound port is opened.
@@ -388,8 +394,3 @@ other not to.
 - **USB re-enumeration.** A board that resets into its bootloader re-enumerates with a new device
   node, which the session's container does not have: it got the node the board had when the session
   started. How does a session flash such a board?
-- **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
-  container set up that shim?
-- **Per-session addresses.** `[vm] host`, which account set logins use, and `[hardware]`, the macvlan
-  shim and address range, differ per session, but the config is shared. The scheduler could hand
-  them to each session, the way it hands over `LAB_SESSION`.

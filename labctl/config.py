@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,7 @@ class BenchConfig:
 
 @dataclass(frozen=True)
 class HardwareConfig:
-    """The shared macvlan network device runs join, and the VM's shim address on it."""
+    """The macvlan network device runs join, and the shim address that reaches it."""
 
     network: str
     parent: str
@@ -124,7 +124,8 @@ def load_config(path: Path | None = None) -> LabConfig:
         raw = tomllib.load(fh)
     broker = raw["broker"]
     secrets = raw.get("secrets", {})
-    hardware = raw.get("hardware")
+    # a session container's own run network, which the host sets when it clones the session
+    hardware = {**raw.get("hardware", {}), **_session_hardware()}
     return LabConfig(
         root=Path(raw["vm"]["root"]),
         broker=BrokerConfig(
@@ -143,7 +144,7 @@ def load_config(path: Path | None = None) -> LabConfig:
         # a session container's own address, which the host sets when it clones the session
         host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
         devices=_devices(raw.get("devices", {})),
-        hardware=HardwareConfig(**hardware) if hardware is not None else None,
+        hardware=HardwareConfig(**hardware) if hardware else None,
         bench=BenchConfig(**raw.get("bench", {})),
         notify_url=raw.get("notify", {}).get("webhook_url") or None,
     )
@@ -179,6 +180,15 @@ def unregister_account(config_file: Path, name: str) -> None:
             return
     msg = f"no account {name} in {config_file}"
     raise RuntimeError(msg)
+
+
+def _session_hardware() -> dict[str, str]:
+    """Return the [hardware] values set as `LAB_HW_<KEY>` in the environment."""
+    return {
+        key.name: value
+        for key in fields(HardwareConfig)
+        if (value := os.environ.get(f"LAB_HW_{key.name.upper()}"))
+    }
 
 
 def _devices(raw: dict[str, dict[str, Any]]) -> dict[str, Device]:

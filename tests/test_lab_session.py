@@ -18,6 +18,7 @@ LAB_CONTROL_IP=10.50.0.2
 LAB_CHORES_IP=10.50.0.3
 LAB_BUILD_IP=10.50.0.30
 LAB_SESSION_START=10.50.0.101
+LAB_RUN_START=10.50.0.128
 """
 
 
@@ -54,6 +55,9 @@ def test_session_address(tmp_path: Path, session: int, address: str) -> None:
         ("LAB_SESSION_START", "10.50.0.240"),
         # inside the session addresses
         ("LAB_HOST_IP", "10.50.0.110"),
+        ("LAB_RUN_START", "10.50.0.130"),
+        # session 16's block would be past .255
+        ("LAB_RUN_START", "10.50.0.136"),
     ],
 )
 def test_bad_bench_value(tmp_path: Path, key: str, value: str) -> None:
@@ -61,6 +65,15 @@ def test_bad_bench_value(tmp_path: Path, key: str, value: str) -> None:
     result = helper(tmp_path, f"{BENCH}{key}='{value}'\n", "echo read")
     assert (result.returncode, result.stdout) == (1, "")
     assert f"bad {key}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("session", "shim", "ip_range"),
+    [(1, "10.50.0.128", "10.50.0.128/29"), (16, "10.50.0.248", "10.50.0.248/29")],
+)
+def test_run_network(tmp_path: Path, session: int, shim: str, ip_range: str) -> None:
+    """Session n's device runs get the n-th /29 from LAB_RUN_START, its first address the shim."""
+    assert helper(tmp_path, BENCH, f"run_network {session}").stdout.split() == [shim, ip_range]
 
 
 def test_vlan_tag(tmp_path: Path) -> None:
