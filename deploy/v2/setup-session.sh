@@ -3,9 +3,9 @@
 # with the given keys, the lab repo checked out in /opt/lab and the shared volume at /srv/lab.
 # It leases from the labd in lab-control and runs no lab services of its own.
 # Usage: setup-session.sh <ctid> <ip/cidr> <gateway> <authorized_keys file>
-# LAB_REF picks the lab repo ref of the checkout (default main); LAB_CONTROL is the lab-control
-# container that holds the session CA (default 100). make-template.sh turns the result into the
-# session template.
+# LAB_REF picks the lab repo ref of the checkout (default main), LAB_HOSTNAME the hostname (default
+# session), LAB_CONTROL the lab-control container that holds the session CA (default 100).
+# make-template.sh turns the result into the session template.
 set -euo pipefail
 
 CTID="$1"; IP="$2"; GW="$3"; KEYS="$4"
@@ -16,7 +16,8 @@ DEPLOY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmpl=$(pveam list local | awk '/debian-13-standard_.*_amd64/ {print $1}' | sort -V | tail -1)
 
 if ! pct status "$CTID" >/dev/null 2>&1; then
-  pct create "$CTID" "$tmpl" --hostname session --unprivileged 1 --features nesting=1,keyctl=1 \
+  pct create "$CTID" "$tmpl" --hostname "${LAB_HOSTNAME:-session}" --unprivileged 1 \
+    --features nesting=1,keyctl=1 \
     --cores 4 --memory 6144 --swap 1024 --rootfs local-lvm:40 \
     --net0 "name=eth0,bridge=vmbr1,ip=${IP},gw=${GW}" --nameserver 1.1.1.1 \
     --mp0 /srv/lab,mp=/srv/lab --onboot 0 --tags lab-v2 --ssh-public-keys "$KEYS"

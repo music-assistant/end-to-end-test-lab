@@ -79,6 +79,7 @@ Marcel's and Marvin's benches each run Proxmox VE 9 on the same host, an Asus NU
 | `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
+| `lab-chores` | unprivileged LXC, set up like a session | `lab gc` and the Soloist canary on timers, which need Docker |
 | `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
 Data that has to outlive a session sits on the shared volume, `/srv/lab` on the host, which
@@ -125,7 +126,8 @@ the session, and the container gone at its end.
   tunnel connector; on the host, the `lab-session` helper and the nightly template timer;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
   every night and once at setup;
-- `lab-session`: the host helper that clones and destroys session containers.
+- `lab-session`: the host helper that clones and destroys session containers;
+- `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary.
 
 ## Network
 
@@ -371,8 +373,6 @@ other not to.
 - **macvlan shim.** `lab hw init` writes a netplan drop-in for the macvlan shim. How does the
   container set up that shim?
 - **Marvin's bench.** How is its network set up?
-- **Bench chores.** `lab gc` and the Soloist canary need Docker, so they cannot run in `lab-control`.
-  Do they get a permanent session, or run from the nightly template build?
 - **Per-session addresses.** `[vm] host`, which account set logins use, and `[hardware]`, the macvlan
   shim and address range, differ per session, but the config is shared. The scheduler could hand
   them to each session, the way it hands over `LAB_SESSION`.
