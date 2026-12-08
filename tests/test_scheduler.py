@@ -18,7 +18,7 @@ from labctl.config import BrokerConfig
 from labctl.scheduler import ACCESS_USER_HEADER, CLOUDFLARE_HEADER, Scheduler
 from labctl.sessions import SessionHost, SessionHostError
 
-NAMES = ["device:sonos-1", "account:spotify-a"]
+NAMES = ["device:sonos-1", "account:spotify-a", "mic:1", "line:2", "audio"]
 
 
 @pytest.fixture
@@ -110,6 +110,10 @@ async def test_time_limits(client: TestClient[Any, Any], broker: BrokerClient) -
     await ws.receive_json()
     await ws.send_json({"type": "book", "names": ["device:sonos-1"], "minutes": 241})
     assert "at most 240" in (await ws.receive_json())["error"]
+    ws = await client.ws_connect("/session")
+    await ws.receive_json()
+    await ws.send_json({"type": "book", "names": ["audio"], "minutes": 241})
+    assert "at most 240" in (await ws.receive_json())["error"]
 
     ws = await _book(client, "marcel", ["account:spotify-a"], minutes=0.01)
     assert (await _next(ws, "ending"))["in_s"] <= 1
@@ -129,6 +133,29 @@ async def test_extend_only_while_nobody_waits(client: TestClient[Any, Any]) -> N
     await waiting.receive_json()
     await ws.send_json({"type": "extend", "minutes": 30})
     assert (await ws.receive_json())["error"] == "cannot extend: device:sonos-1 wanted"
+
+
+async def test_audio_interface_goes_to_one_session(
+    client: TestClient[Any, Any], broker: BrokerClient
+) -> None:
+    """A session with a microphone holds the whole audio interface; its runs lease the inputs."""
+    ws = await _book(client, "marcel", ["mic:1"])
+    [lease] = (await broker.status())["leases"]
+    assert sorted(lease["names"]) == ["audio", "mic:1"]
+    run = await broker.call(
+        "acquire", owner="marcel", ref="dev", names=["mic:1"], parent=lease["id"]
+    )
+    assert run["position"] == 0
+
+    other = await client.ws_connect("/session")
+    await other.receive_json()
+    await other.send_json({"type": "book", "names": ["line:2"], "owner": "marvin"})
+    assert (await other.receive_json()) == {"type": "queued", "position": 1}
+
+    await ws.send_json({"type": "end"})
+    await _next(other, "ready")
+    [lease] = (await broker.status())["leases"]
+    assert sorted(lease["names"]) == ["audio", "line:2"]
 
 
 async def test_access_user_is_the_owner(client: TestClient[Any, Any], broker: BrokerClient) -> None:

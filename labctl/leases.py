@@ -21,6 +21,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from labctl.config import BenchConfig
 
+# the bench's audio interface, which carries its microphones and line inputs
+AUDIO = "audio"
+
 
 @dataclass
 class Lease:
@@ -208,18 +211,21 @@ def resource_names(
     """Return every leasable exclusive resource.
 
     These are account sets, registered devices, and the bench's microphones, line inputs and
-    HAOS slots as `mic:<n>`, `line:<n>` and `haos:<n>`.
+    HAOS slots as `mic:<n>`, `line:<n>` and `haos:<n>`, plus `audio` for the audio interface
+    when the bench has microphones or line inputs.
     """
     numbered = (
         [("mic", bench.microphones), ("line", bench.line_inputs), ("haos", bench.haos_slots)]
         if bench is not None
         else []
     )
+    audio = bench is not None and bench.microphones + bench.line_inputs > 0
     return frozenset(
         [
             *(account_resource(name) for name in accounts),
             *(device_resource(d) for d in devices),
             *(f"{kind}:{n}" for kind, count in numbered for n in range(1, count + 1)),
+            *([AUDIO] if audio else []),
         ]
     )
 

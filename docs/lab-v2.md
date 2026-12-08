@@ -260,8 +260,9 @@ v1 already gives each run its devices exclusively, queues a run whose device is 
 other devices go ahead, and runs up to `capacity` runs side by side. Marvin's lab runs four.
 
 - **Exclusive leases.** Each bench device, each room microphone, each line input and each HAOS slot.
-  A session that records the room holds its microphone alone, so two microphone sessions in one room
-  take turns.
+  The audio interface goes to one session at a time, with all its inputs: only one container can
+  capture from it. A session with a microphone or a line input holds it, and its runs lease the
+  inputs one by one.
 - **Capacity.** `capacity` still caps the concurrent runs, now across all sessions of the bench. A
   session takes no slot itself: a container uses memory only while its runs run, so an idle session
   costs nothing. A HAOS clone does reserve its memory, which is why HAOS slots are leases.

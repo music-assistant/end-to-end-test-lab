@@ -154,7 +154,9 @@ A run takes one capacity slot, plus `account:<set>` for a music run and `device:
 
 Sessions ([lab-v2.md](lab-v2.md)) lease the same way. A session lease holds a session's devices and
 account sets, plus room microphones (`mic:<n>`), line inputs (`line:<n>`) and HAOS slots
-(`haos:<n>`), counted in `[bench]` in `lab.toml`. It takes no capacity slot. Inside a session,
+(`haos:<n>`), counted in `[bench]` in `lab.toml`. A microphone or line input brings `audio`, the
+whole audio interface: only one container can capture from it, so another session with any of its
+inputs waits. A session lease takes no capacity slot. Inside a session,
 `LAB_SESSION` holds the session's lease id and every run leases from it: a run may name only what
 the session holds, and only the session's other runs wait for those names. Runs still take a slot
 each, so `capacity` caps the runs on the bench across all sessions. Releasing a session releases
@@ -185,10 +187,10 @@ bin/lab-book --resume <session>                                # reattach within
 
 It prints every scheduler message as a JSON line (`hello`, `queued`, `ready`, `ending`, `ended`)
 and holds the session until it exits: Ctrl-C or SIGTERM ends the session. A session lasts 60
-minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`); one
-on account sets or virtual players only may run longer. It can be extended while nobody waits for
-its resources. A dropped connection keeps the session for 60 s, for a resume. `LAB_SCHEDULER`
-sets the URL; the protocol is in `labctl/scheduler.py`.
+minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`,
+`audio`); one on account sets or virtual players only may run longer. It can be extended while
+nobody waits for its resources. A dropped connection keeps the session for 60 s, for a resume.
+`LAB_SCHEDULER` sets the URL; the protocol is in `labctl/scheduler.py`.
 
 When the session starts, the scheduler clones its container and signs your public ssh key
 (`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through

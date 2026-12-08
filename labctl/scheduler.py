@@ -6,7 +6,8 @@ A maintainer's agent opens a WebSocket at `/session`. Every message is a JSON ob
 - `book {names, minutes, purpose, owner, ssh_key}` books a session on these resource names (see
   `hello`) for `minutes`: 60 by default, at most 240 with bench hardware and a week without.
   `owner` counts only on a connection that did not come through Cloudflare Access. `ssh_key` is
-  the public key the session's certificate is for.
+  the public key the session's certificate is for. A microphone or line input brings `audio`, the
+  whole audio interface: only one session at a time can capture from it.
 - `resume {session}` reattaches to a session whose connection dropped less than `grace_s` ago.
 - `extend {minutes}` pushes the end back, while no request waits for the session's resources.
 - `end` ends the session.
@@ -45,13 +46,16 @@ from aiohttp import WSMsgType, web
 from labctl.broker import lease_names
 from labctl.broker_client import BrokerClient, BrokerError
 from labctl.config import load_config
+from labctl.leases import AUDIO
 from labctl.sessions import SessionHost, SessionHostError, sign_key
 
 DEFAULT_MINUTES = 60.0
 MAX_HARDWARE_MINUTES = 240.0
 MAX_MINUTES = 7 * 24 * 60.0
 # resource kinds that are bench hardware, which caps a session's length
-HARDWARE_KINDS = ("device", "mic", "line", "haos")
+HARDWARE_KINDS = ("device", "mic", "line", "haos", AUDIO)
+# resource kinds on the bench's audio interface
+AUDIO_KINDS = ("mic", "line")
 # header Cloudflare Access sets to the logged in user's email
 ACCESS_USER_HEADER = "Cf-Access-Authenticated-User-Email"
 # header on every request that came through Cloudflare, Access or not
@@ -186,7 +190,7 @@ class Scheduler:
         req: dict[str, Any],
     ) -> Session | None:
         """Lease the session's names, report the queue position until granted, and start it."""
-        names = tuple(str(name) for name in req.get("names", ()))
+        names = _with_audio(str(name) for name in req.get("names", ()))
         minutes = _minutes(req.get("minutes", DEFAULT_MINUTES))
         if minutes is None or (_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
             limit = f"at most {MAX_HARDWARE_MINUTES:.0f} with bench hardware"
@@ -527,6 +531,13 @@ async def _send(ws: web.WebSocketResponse | None, message: dict[str, Any]) -> No
 def _hardware(names: Iterable[str]) -> bool:
     """Return whether any of the names is bench hardware."""
     return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
+
+
+def _with_audio(names: Iterable[str]) -> tuple[str, ...]:
+    """Return the names, plus the audio interface when they hold any of its inputs."""
+    held = tuple(names)
+    inputs = any(name.split(":", 1)[0] in AUDIO_KINDS for name in held)
+    return (*held, AUDIO) if inputs and AUDIO not in held else held
 
 
 def _ready(session: Session, cert: str | None) -> dict[str, Any]:
