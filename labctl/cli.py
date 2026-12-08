@@ -348,7 +348,7 @@ def haos_group() -> None:
 @click.argument("ref")
 @click.pass_obj
 def haos_ref(config: LabConfig, slot: int, ref: str) -> None:
-    """Run the MA dev app on HAOS SLOT with the server at REF: dev, a branch, a sha or pr/<n>."""
+    """Run the MA dev app on HAOS SLOT with the server at REF: dev, a branch, a full sha, pr/<n>."""
     with _cli_errors():
         info = asyncio.run(haos.run_ref(config, slot, ref))
     click.echo(f"haos:{slot} {info['name']} {info['version']} {info['state']}, {ref or 'nightly'}")

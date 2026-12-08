@@ -276,7 +276,7 @@ keeps its lease. A VM cloned before a template rebuild keeps the older token.
 To run the dev app on a MA ref, in the session (it starts the app, or restarts it when it runs):
 
 ```
-lab haos ref 1 pr/2817        # or dev, a branch, a sha; "" for the nightly in the app's image
+lab haos ref 1 pr/2817        # or dev, a branch, a full sha; "" for the nightly in the app's image
 ```
 
 The app then installs that ref, which takes about 4 minutes for `dev`, and MA answers on
