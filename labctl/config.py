@@ -29,6 +29,15 @@ class BrokerConfig:
 
 
 @dataclass(frozen=True)
+class BenchConfig:
+    """Numbered exclusive resources of the bench that sessions lease besides its devices."""
+
+    microphones: int = 0
+    line_inputs: int = 0
+    haos_slots: int = 0
+
+
+@dataclass(frozen=True)
 class HardwareConfig:
     """The shared macvlan network device runs join, and the VM's shim address on it."""
 
@@ -54,6 +63,7 @@ class LabConfig:
     host: str = "127.0.0.1"
     devices: dict[str, Device] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
+    bench: BenchConfig = field(default_factory=BenchConfig)
     # webhook the lab POSTs its notifications to, as JSON with `title` and `message`
     notify_url: str | None = None
 
@@ -103,6 +113,11 @@ def config_path() -> Path:
     return Path(os.environ.get("LAB_CONFIG", DEFAULT_CONFIG))
 
 
+def session_lease() -> str | None:
+    """Return the lease of the session this lab runs in, from `LAB_SESSION`; None outside one."""
+    return os.environ.get("LAB_SESSION") or None
+
+
 def load_config(path: Path | None = None) -> LabConfig:
     """Read the TOML config from `path` or `config_path()`."""
     with (path or config_path()).open("rb") as fh:
@@ -128,6 +143,7 @@ def load_config(path: Path | None = None) -> LabConfig:
         host=raw["vm"]["host"],
         devices=_devices(raw.get("devices", {})),
         hardware=HardwareConfig(**hardware) if hardware is not None else None,
+        bench=BenchConfig(**raw.get("bench", {})),
         notify_url=raw.get("notify", {}).get("webhook_url") or None,
     )
 

@@ -48,6 +48,12 @@ gateway = "10.50.0.1"
 ip_range = "10.50.0.32/27"          # container addresses, outside the DHCP pool
 shim = "10.50.0.11"                 # host side of the shim, reserved in the network
 
+[bench]
+# Numbered exclusive resources a session leases, besides devices and account sets.
+microphones = 1                     # room microphones: mic:1, ...
+line_inputs = 5                     # line inputs of the audio interface: line:1 ... line:5
+haos_slots = 1                      # HAOS clones that fit next to the sessions: haos:1, ...
+
 [devices]
 # Real players on the bench: id = { provider = MA provider domain, name = player name in MA }.
 # Ids follow <kind>-<n>; the kind must not be a virtual player kind (sendspin, airplay, ...).

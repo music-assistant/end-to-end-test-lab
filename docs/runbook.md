@@ -18,6 +18,7 @@ lab run --ref dev --providers sonos-1 -k play_stop            # real device on t
 lab runs                                                      # recent runs: purpose, exit code, rerun
 lab summary <run id>                                          # failures per area, checkpoint, rerun outcome
 lab status                                                    # leases and queue
+lab reload                                                    # labd rereads account sets, devices and [bench]
 lab logs <run id>                                             # server log of a run
 lab release <run id>                                          # tear down a run kept with --keep, end its hold
 lab accounts init spotify-a                                   # see Account sets
@@ -151,16 +152,24 @@ Timings, warm (images, worktree, golden and uv cache present), wall clock from t
 
 A run takes one capacity slot, plus `account:<set>` for a music run and `device:<id>` per leased device. Capacity is `[broker] capacity` in `lab.toml` (2 in the example), so by default two runs go at once and a third queues. Waiters are served first in, first out, but a waiter blocked on a busy account does not hold up a later waiter whose resources are free. A `lab run` that has to wait prints `queued at position N` on stderr.
 
+Sessions ([lab-v2.md](lab-v2.md)) lease the same way. A session lease holds a session's devices and
+account sets, plus room microphones (`mic:<n>`), line inputs (`line:<n>`) and HAOS slots
+(`haos:<n>`), counted in `[bench]` in `lab.toml`. It takes no capacity slot. Inside a session,
+`LAB_SESSION` holds the session's lease id and every run leases from it: a run may name only what
+the session holds, and only the session's other runs wait for those names. Runs still take a slot
+each, so `capacity` caps the runs on the bench across all sessions. Releasing a session releases
+its runs.
+
 ```
 lab status
 lab release <run id>
 ```
 
-`lab status` prints `capacity: <used>/<total> in use`, one line per granted lease (id, purpose, resources, seconds until it expires) and one line per queued request (`queued #n`). For manual debugging, run with `--keep`: `lab release <run id>` tears the kept run down and releases the hold it kept.
+`lab status` prints `capacity: <used>/<total> in use`, one line per granted lease (id, purpose, resources, the session a run leases from, seconds until it expires) and one line per queued request (`queued #n`). For manual debugging, run with `--keep`: `lab release <run id>` tears the kept run down and releases the hold it kept.
 
 A running `lab run` heartbeats every 30 s (`heartbeat_s`) from a helper thread and its lease lasts 120 s (`lease_ttl_s`). If the client dies, the lease is freed within the TTL. A failed heartbeat is retried at the next interval; if labd no longer knows the lease, the run finishes and `lab run` then fails (see Running tests). Queued requests stay alive by polling in the same way.
 
-labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]` and `[devices]` tables only at start, so adding or removing a set or a device needs `sudo systemctl restart labd`, which `lab accounts freeze` and `lab accounts remove` do themselves. systemd restarts labd after a crash.
+labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]` and `[bench]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
 
 ## Account sets
 
@@ -218,9 +227,8 @@ lab accounts freeze spotify-a
 
 mints a 365 day API token into `token`, stops and removes the login instance, deletes the
 `webrtc_*.pem` pair (the remote access identity), sets the webserver base URL back to auto, adds
-`spotify-a = "/srv/lab/accounts/spotify-a/data"` under `[accounts]` in `lab.toml` and restarts
-labd (`sudo systemctl restart labd`) so the lease `account:spotify-a` exists. Leases survive the
-restart in `state.json` and clients retry for 15 s, so running jobs are not affected.
+`spotify-a = "/srv/lab/accounts/spotify-a/data"` under `[accounts]` in `lab.toml` and makes labd
+reread its lease names, so the lease `account:spotify-a` exists. Running jobs are not affected.
 
 ### Run
 
@@ -306,7 +314,7 @@ lab accounts remove spotify-a
 ```
 
 stops the set's login instance if one runs, deletes `/srv/lab/accounts/<set>`, drops its line from
-`lab.toml` and restarts labd. It refuses while a run holds or waits for `account:<set>`.
+`lab.toml` and makes labd reread its lease names. It refuses while a run holds or waits for `account:<set>`.
 
 ## Adding a player role
 
@@ -371,7 +379,7 @@ Real speakers on the bench join a run with `--providers <device id>`, or `--prov
 Prerequisites:
 
 - The devices are on VLAN 50: the `MA Lab` SSID or a trunk port.
-- Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }`, see `config/lab.example.toml`. A player is the device when its name equals `name` and its provider is that domain, an instance of it (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Restart labd after a change (`sudo systemctl restart labd`), it reads the device lease names at start.
+- Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }`, see `config/lab.example.toml`. A player is the device when its name equals `name` and its provider is that domain, an instance of it (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
 - `[hardware]` in `config/lab.toml` describes the macvlan network. IP plan on VLAN 50: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), UniFi DHCP pool `.100-.254`.
 
 ```

@@ -1,9 +1,13 @@
 """Lease bookkeeping for the broker: capacity slots plus named exclusive resources.
 
-Every lease takes one capacity slot and may also name exclusive resources such as
-`account:<set>` or `device:<id>`. Requests that cannot be granted wait in a FIFO queue;
-waiters are granted in queue order, and a waiter blocked on a busy name does not hold up
-later waiters whose resources are free. Leases and waiters expire unless heartbeated.
+A lease takes one capacity slot unless it is a session lease, and may also name exclusive
+resources such as `account:<set>` or `device:<id>`. Runs inside a session lease with the
+session as their parent: they may lease only names the session holds, and only their sibling
+runs compete with them for those. Releasing a session releases its runs.
+
+Requests that cannot be granted wait in a FIFO queue; waiters are granted in queue order,
+and a waiter blocked on a busy name does not hold up later waiters whose resources are free.
+Leases and waiters expire unless heartbeated.
 """
 
 from __future__ import annotations
@@ -12,7 +16,10 @@ import secrets
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from labctl.config import BenchConfig
 
 
 @dataclass
@@ -26,6 +33,10 @@ class Lease:
     ttl: float
     expires: float
     started: float | None = None
+    # the session lease this run leases from
+    parent: str | None = None
+    # whether the lease takes a capacity slot; session leases do not, their runs do
+    slot: bool = True
 
     @property
     def granted(self) -> bool:
@@ -45,7 +56,7 @@ class LeaseManager:
     ) -> None:
         """Create an empty manager; `names` are the exclusive resources that may be leased."""
         self.capacity = capacity
-        self._names = frozenset(names)
+        self.names = frozenset(names)
         self._default_ttl = default_ttl
         self._clock = clock
         self._leases: dict[str, Lease] = {}
@@ -62,14 +73,36 @@ class LeaseManager:
         return list(self._queue)
 
     def request(
-        self, owner: str, ref: str, names: Iterable[str] = (), ttl: float | None = None
+        self,
+        owner: str,
+        ref: str,
+        names: Iterable[str] = (),
+        ttl: float | None = None,
+        parent: str | None = None,
+        slot: bool = True,
     ) -> Lease:
-        """Queue a lease request and grant it right away when its resources are free."""
+        """Queue a lease request and grant it right away when its resources are free.
+
+        With `parent`, the request is a run inside that granted session lease and may name only
+        resources the session holds. With `slot` false, it takes no capacity slot.
+        """
         wanted = tuple(names)
-        unknown = set(wanted) - self._names
+        unknown = set(wanted) - self.names
         if unknown:
             msg = f"unknown resources: {', '.join(sorted(unknown))}"
             raise ValueError(msg)
+        if parent is not None:
+            session = self._get(parent)
+            if session.slot:
+                msg = f"lease {parent} is not a session"
+                raise ValueError(msg)
+            if not session.granted:
+                msg = f"lease {parent} is not granted yet"
+                raise ValueError(msg)
+            outside = set(wanted) - set(session.names)
+            if outside:
+                msg = f"lease {parent} does not hold {', '.join(sorted(outside))}"
+                raise ValueError(msg)
         lease = Lease(
             id=secrets.token_hex(4),
             owner=owner,
@@ -77,6 +110,8 @@ class LeaseManager:
             names=wanted,
             ttl=ttl or self._default_ttl,
             expires=self._clock() + self._default_ttl,
+            parent=parent,
+            slot=slot,
         )
         self._queue.append(lease)
         self._grant()
@@ -102,12 +137,15 @@ class LeaseManager:
         return lease
 
     def release(self, lease_id: str) -> None:
-        """Drop a lease or waiting request and grant whoever can now run."""
+        """Drop a lease or waiting request with its runs, and grant whoever can now run."""
         lease = self._get(lease_id)
-        if lease.granted:
-            del self._leases[lease_id]
-        else:
-            self._queue.remove(lease)
+        everything = [*self._leases.values(), *self._queue]
+        runs = [other for other in everything if other.parent == lease_id]
+        for dropped in [lease, *runs]:
+            if dropped.granted:
+                del self._leases[dropped.id]
+            else:
+                self._queue.remove(dropped)
         self._grant()
 
     def sweep(self) -> bool:
@@ -116,7 +154,9 @@ class LeaseManager:
         everything = [*self._leases.values(), *self._queue]
         expired = [lease.id for lease in everything if lease.expires <= now]
         for lease_id in expired:
-            self.release(lease_id)
+            # a run is gone already when its expired session went first
+            if self._find(lease_id) is not None:
+                self.release(lease_id)
         return bool(expired)
 
     def to_dict(self) -> dict[str, Any]:
@@ -134,33 +174,53 @@ class LeaseManager:
 
     def _get(self, lease_id: str) -> Lease:
         """Look up a granted or queued lease."""
+        lease = self._find(lease_id)
+        if lease is None:
+            msg = f"unknown lease {lease_id}"
+            raise KeyError(msg)
+        return lease
+
+    def _find(self, lease_id: str) -> Lease | None:
+        """Return a granted or queued lease, or None."""
         if lease_id in self._leases:
             return self._leases[lease_id]
-        for lease in self._queue:
-            if lease.id == lease_id:
-                return lease
-        msg = f"unknown lease {lease_id}"
-        raise KeyError(msg)
+        return next((lease for lease in self._queue if lease.id == lease_id), None)
 
     def _grant(self) -> None:
         """Move queued requests whose resources are free into the granted set."""
-        busy = {name for lease in self._leases.values() for name in lease.names}
         for lease in list(self._queue):
-            if len(self._leases) >= self.capacity:
-                break
-            if busy.isdisjoint(lease.names):
+            slots = sum(held.slot for held in self._leases.values())
+            if lease.slot and slots >= self.capacity:
+                continue
+            # a run shares its session's names and competes only with its siblings for them
+            others = [held for held in self._leases.values() if held.id != lease.parent]
+            if all(set(lease.names).isdisjoint(held.names) for held in others):
                 now = self._clock()
                 self._queue.remove(lease)
                 lease.started = now
                 lease.expires = now + lease.ttl
                 self._leases[lease.id] = lease
-                busy.update(lease.names)
 
 
-def resource_names(accounts: Iterable[str], devices: Iterable[str]) -> frozenset[str]:
-    """Return every leasable exclusive resource: account sets and registered devices."""
+def resource_names(
+    accounts: Iterable[str], devices: Iterable[str], bench: BenchConfig | None = None
+) -> frozenset[str]:
+    """Return every leasable exclusive resource.
+
+    These are account sets, registered devices, and the bench's microphones, line inputs and
+    HAOS slots as `mic:<n>`, `line:<n>` and `haos:<n>`.
+    """
+    numbered = (
+        [("mic", bench.microphones), ("line", bench.line_inputs), ("haos", bench.haos_slots)]
+        if bench is not None
+        else []
+    )
     return frozenset(
-        [*(account_resource(name) for name in accounts), *(device_resource(d) for d in devices)]
+        [
+            *(account_resource(name) for name in accounts),
+            *(device_resource(d) for d in devices),
+            *(f"{kind}:{n}" for kind, count in numbered for n in range(1, count + 1)),
+        ]
     )
 
 

@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from labctl.config import REPO_ROOT, load_config, register_account, unregister_account
+from labctl.config import (
+    REPO_ROOT,
+    BenchConfig,
+    load_config,
+    register_account,
+    unregister_account,
+)
 
 
 def test_example_config_loads() -> None:
@@ -19,6 +25,7 @@ def test_example_config_loads() -> None:
     assert cfg.hardware is not None
     assert cfg.hardware.network == "lab-hw"
     assert cfg.notify_url is None
+    assert cfg.bench == BenchConfig(microphones=1, line_inputs=5, haos_slots=1)
     assert cfg.soloist_canary_dir == Path("/srv/lab/soloist-canary")
 
 
