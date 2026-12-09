@@ -183,11 +183,13 @@ of 2026-10-28 (positions counted only for the tested item); with the fix the jou
 
 The WiiM Ultra (firmware Linkplay.5.2.829661) reported an elapsed time of 59.8 s after the 10 s
 `a3t1` ended, which is the length of the `a1t4` track the seek check played just before: the
-same stale-position shape as #6839. Real devices bootstrap at volume 2: nothing listens to them,
-so the level only matters for the people in the room. The server takes a device's own level when
-it connects to it, so bootstrap sets the level again until the server has reported nothing else
-for 5 s, and fails the run when that takes over 30 s. Not 1: a HomePod at 1 reports 10 at every
-session start and resume, and the server follows it on a resume.
+same stale-position shape as #6839.
+
+Real devices bootstrap at volume 2: nothing listens to them, so the level only matters for the
+people in the room. The server takes a device's own level when it connects to it, so bootstrap
+sets the level again until the server has reported nothing else for 5 s, and fails the run when
+that takes over 30 s. Not 1: a HomePod at 1 reports 10 at every session start and resume, and the
+server follows it on a resume.
 
 Real devices have no capture, so the checks in `scenarios/checks/bench.py` assert queue state,
 `elapsed_time` and position only. Margins are wider than on the virtual players: 20 s to start

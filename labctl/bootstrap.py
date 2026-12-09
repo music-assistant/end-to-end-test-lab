@@ -205,34 +205,46 @@ async def _prepare_players(
             player_id=player["player_id"],
             values={airplay_key: AIRPLAY_STREAMING_MODE},
         )
-    # last, so every device's level has held right up to the first test
-    await asyncio.gather(
-        *(
-            _hold_device_volume(client, device, player["player_id"])
+    # last, so the devices' levels have held right up to the first test
+    await _hold_device_volumes(
+        client,
+        {
+            device: player["player_id"]
             for device, player in players.items()
             if device not in roles and "volume_set" in player["supported_features"]
-        )
+        },
     )
 
 
-async def _hold_device_volume(client: MusicAssistantClient, device: str, player_id: str) -> None:
-    """Set the device to DEVICE_VOLUME until the server reports nothing else for VOLUME_SETTLE_S."""
-    level: int | None = None
-    set_at = 0.0
+async def _hold_device_volumes(client: MusicAssistantClient, player_ids: dict[str, str]) -> None:
+    """Set the devices to DEVICE_VOLUME until the server reports nothing else for VOLUME_SETTLE_S.
+
+    `player_ids` maps each device id to its player id.
+    """
+    levels: dict[str, int | None] = dict.fromkeys(player_ids)
+    set_at = float("-inf")
     try:
         async with asyncio.timeout(VOLUME_TIMEOUT_S):
-            while level != DEVICE_VOLUME or time.monotonic() - set_at < VOLUME_SETTLE_S:
-                if level != DEVICE_VOLUME:
+            # one loop for all devices: a client that is not listening runs one command at a time
+            while True:
+                off = [device for device, level in levels.items() if level != DEVICE_VOLUME]
+                if not off and time.monotonic() - set_at >= VOLUME_SETTLE_S:
+                    return
+                for device in off:
                     await client.send_command(
-                        "players/cmd/volume_set", player_id=player_id, volume_level=DEVICE_VOLUME
+                        "players/cmd/volume_set",
+                        player_id=player_ids[device],
+                        volume_level=DEVICE_VOLUME,
                     )
                     set_at = time.monotonic()
                 await asyncio.sleep(POLL_S)
-                player = await client.send_command("players/get", player_id=player_id)
-                level = player["volume_level"]
+                for device, player_id in player_ids.items():
+                    player = await client.send_command("players/get", player_id=player_id)
+                    levels[device] = player["volume_level"]
     except TimeoutError:
+        reported = ", ".join(f"{device} at {level}" for device, level in levels.items())
         msg = (
-            f"{device} did not hold volume {DEVICE_VOLUME} for {VOLUME_SETTLE_S:.0f} s"
-            f" within {VOLUME_TIMEOUT_S:.0f} s, last reported {level}"
+            f"volume {DEVICE_VOLUME} did not hold for {VOLUME_SETTLE_S:.0f} s within"
+            f" {VOLUME_TIMEOUT_S:.0f} s: {reported}"
         )
         raise RuntimeError(msg) from None

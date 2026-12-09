@@ -105,7 +105,7 @@ When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role
 
 Reading a failed run:
 
-1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the tone library to reach 8 tracks, 60 s for all roles to register (`players missing after 60 s: [...]`) and 30 s for each device to hold its start volume for 5 s (`<device> did not hold volume 2 for 5 s within 30 s, last reported <level>`).
+1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the tone library to reach 8 tracks, 60 s for all roles to register (`players missing after 60 s: [...]`) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
 2. `lab summary <run id>` names the failing tests per area with their checkpoint. Open `junit.xml` for the failing test and its message. When one role is missing, only that role's case errors at setup (`player not available after 60 s: <role>`).
 3. `lab logs <run id>` prints `ma.log`. Search it for the player's name (`lab-<role>`), provider errors and stream start and stop lines. A role that went unavailable: `players.log` starts with each player container's exit status and holds its log.
 4. For audio problems read the capture with the analyzer. Segment kinds are a tone id (`a1t1` and so on), `silence` (below -60 dB), `mixed` and `unknown`. Times are wall-clock epoch seconds, and -12 dB is the tone at full volume.
