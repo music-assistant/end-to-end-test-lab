@@ -15,8 +15,9 @@ The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler en
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
 `cloudflared access login`.
 `--extend <session> <minutes>` extends a session that another bin/lab-book on this machine holds:
-that one sends the request over the session's connection. This prints the scheduler's answer,
-`extended` with the new `ends`, or `error`, and exits 1 unless the session was extended.
+that one sends the request over the session's connection, and both print the scheduler's answer,
+`extended` with the new `ends`, `error` or `ended`. A refused extension leaves the session running.
+This exits 1 unless the session was extended.
 
     bin/lab-book --list
     bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
@@ -133,7 +134,7 @@ async def _extend(session: str, minutes: float) -> int:
     """Have the bin/lab-book that holds `session` extend it; print the answer, 0 if extended."""
     try:
         reader, writer = await asyncio.open_unix_connection(_session_file(session, "control"))
-    except OSError:
+    except (FileNotFoundError, ConnectionRefusedError):
         _print({"type": "error", "error": f"no bin/lab-book on this machine holds {session}"})
         return 1
     with contextlib.closing(writer):
