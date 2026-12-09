@@ -82,6 +82,11 @@ def test_session_address(tmp_path: Path, session: int, address: str) -> None:
         ("LAB_HAOS_MEMORY", "4G"),
         ("LAB_HAOS_ESPHOME", "10.50.0.86;reboot"),
         ("LAB_HAOS_ESPHOME", "voice-*"),
+        ("LAB_HAOS_FIRST_ID", "99"),
+        ("LAB_HAOS_FIRST_ID", "3e2"),
+        # HAOS VMs that would share ids with the session containers, 201-216
+        ("LAB_HAOS_FIRST_ID", "190"),
+        ("LAB_HAOS_FIRST_ID", "215"),
     ],
 )
 def test_bad_bench_value(tmp_path: Path, key: str, value: str) -> None:
@@ -103,6 +108,22 @@ def test_run_network(tmp_path: Path, session: int, shim: str, ip_range: str) -> 
 def test_vlan_tag(tmp_path: Path) -> None:
     """A VLAN tag for a VLAN-aware bridge passes."""
     assert helper(tmp_path, f"{BENCH}LAB_VLAN=50\n", "echo $LAB_VLAN").stdout == "50\n"
+
+
+@pytest.mark.parametrize(
+    ("bench", "slot", "vmid"),
+    [(BENCH, 1, 301), (f"{BENCH}LAB_HAOS_FIRST_ID=184\n", 16, 200), (BENCH, 16, 316)],
+)
+def test_haos_vmid(tmp_path: Path, bench: str, slot: int, vmid: int) -> None:
+    """HAOS VM n is VM LAB_HAOS_FIRST_ID+n, 300+n by default."""
+    assert helper(tmp_path, bench, f"haos_vmid {slot}").stdout == f"{vmid}\n"
+
+
+@pytest.mark.parametrize("slot", ["0", "17", "1x"])
+def test_bad_haos_number(tmp_path: Path, slot: str) -> None:
+    """A HAOS number outside 1-16 is refused."""
+    result = helper(tmp_path, BENCH, f"haos_vmid {slot}")
+    assert (result.returncode, result.stdout) == (2, "")
 
 
 def test_haos_memory_default(tmp_path: Path) -> None:

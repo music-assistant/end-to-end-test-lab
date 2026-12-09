@@ -255,6 +255,58 @@ Session n's container gets the n-th address from `LAB_SESSION_START`, for at mos
 
 ## HAOS
 
+A session that holds `haos:<n>` (`[bench] haos_slots` in `lab.toml` counts them) gets a HAOS VM of
+its own: before it makes the session's container, the scheduler has the host's helper clone the
+newest HAOS template as VM `LAB_HAOS_FIRST_ID`+n (default 300+n) with `LAB_HAOS_MEMORY`, start it
+and wait for its address from the lab network's DHCP. `ready` lists each one, and the container
+has its address in `/etc/environment`:
+
+```
+"haos": [{"slot": 1, "address": "10.50.0.57", "url": "http://10.50.0.57"}]
+LAB_HAOS_1=10.50.0.57
+```
+
+`ready` comes about 80 s after the booking on a nested bench, and Home Assistant answers half a
+minute later, on port 80: under Supervisor it does not use 8123. Every clone has the template's
+owner `lab`, with the password in `/srv/lab/secrets/haos-password` and a long-lived access token in
+`/srv/lab/secrets/haos-token`, the template's ESPHome devices (`LAB_HAOS_ESPHOME`), and the MA dev
+app, installed but not started. The VM goes when the session ends; until it is gone, the session
+keeps its lease. A VM cloned before a template rebuild keeps the older token.
+
+To run the dev app on a MA ref, in the session (it starts the app, or restarts it when it runs):
+
+```
+lab haos ref 1 pr/2817        # or dev, a branch, a full sha; "" for the nightly in the app's image
+```
+
+The app then installs that ref, which takes about 4 minutes for `dev`, and MA answers on
+`http://<address>:8095`, on a fresh data dir. Its log, like any call of Home Assistant's REST API,
+takes the token:
+
+```
+curl -H "Authorization: Bearer $(cat /srv/lab/secrets/haos-token)" \
+  http://$LAB_HAOS_1/api/hassio/addons/d5369777_music_assistant_dev/logs
+```
+
+To open Home Assistant from your machine, forward a port over the session:
+`ssh -L 8123:<address>:80 lab-<session>`, then `http://localhost:8123`.
+
+`lab haos ref` goes through Home Assistant's WebSocket API, `ws://<address>/api/websocket`, which
+passes Supervisor calls on for an admin; the REST proxy `/api/hassio/` passes only logs, backups
+and docs. After `{"type": "auth", "access_token": "<token>"}`, each call is `{"id": <n>, "type":
+"supervisor/api", "endpoint": ..., "method": ..., "data": ...}`, with the dev app at
+`/addons/d5369777_music_assistant_dev`:
+
+| Call | `endpoint`, `method`, `data` |
+|---|---|
+| the app's state, version and options | `<app>/info`, `get` |
+| its server ref | `<app>/options`, `post`, `{"options": {<the options from info>, "server_repo": "pr-2817"}}` |
+| start or restart it | `<app>/start` or `<app>/restart`, `post` |
+| the installed apps | `/addons`, `get` |
+
+`server_repo` takes a branch, `pr-<n>`, a commit or `<owner>/<repo>@<ref>`; empty runs the
+nightly the app's image holds.
+
 The bench owner builds the HAOS template as root on the Proxmox host, once and again for a newer
 HAOS or MA dev app:
 

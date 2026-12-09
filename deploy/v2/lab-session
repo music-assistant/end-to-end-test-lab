@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Create and destroy session containers for the scheduler in lab-control. Runs as root on the
-# host, as the forced command of the scheduler's ssh key, so it reads its arguments from
+# Create and destroy session containers and HAOS VMs for the scheduler in lab-control. Runs as root
+# on the host, as the forced command of the scheduler's ssh key, so it reads its arguments from
 # SSH_ORIGINAL_COMMAND (or from the command line when run by hand).
-# Usage: lab-session create <n> <lease> [name ...] | destroy <n> | list
+# Usage: lab-session create <n> <lease> [name ...] | destroy <n> | haos create <n> <lease> |
+#   haos destroy <n> | list
 # Session n is container 200+n, a linked clone of the newest session template, on the lab network
 # that the bench config BENCH describes, at the n-th address from LAB_SESSION_START.
 # `create` gives the container the hardware the bench owner maps each resource name (`audio`,
@@ -11,12 +12,17 @@
 # device. It also sets up the macvlan network `lab-hw` the session's device runs join, on eth0 in
 # the n-th /29 from LAB_RUN_START, with the shim `lab-shim` at its first address (a unit in the
 # container, lab-shim.service, sets it up at every boot), and hands it to the session's labctl as
-# LAB_HW_* in /etc/environment. It prints the container's address and then its ssh host key, each
-# on a line of its own.
+# LAB_HW_* in /etc/environment, with the address of each HAOS VM `haos:<n>` as LAB_HAOS_<n>. It
+# prints the container's address and then its ssh host key, each on a line of its own.
+# HAOS VM n is VM LAB_HAOS_FIRST_ID+n (default 300+n), a linked clone of the newest HAOS template
+# with LAB_HAOS_MEMORY, on the lab network, which gives it an address by DHCP. `haos create` starts
+# it and prints that address once it has one. `list` prints the numbers of the session containers,
+# then `haos:<n>` for each HAOS VM.
 set -euo pipefail
 
 FIRST_CTID=200
 MAX_SESSIONS=16
+MAX_HAOS=16
 BENCH=/etc/lab/bench.env
 DEVICES=/etc/lab/devices
 # the audio and dialout groups of Debian, in the session template
@@ -33,6 +39,23 @@ session_ctid() {
 
 is_session() {
   grep -qs '^tags:.*session-clone' "/etc/pve/lxc/$1.conf"
+}
+
+# Print HAOS VM n's id; the bench config gives the first.
+haos_vmid() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= MAX_HAOS)) \
+    || { echo "HAOS number must be 1-$MAX_HAOS" >&2; exit 2; }
+  echo $((LAB_HAOS_FIRST_ID + 10#$1))
+}
+
+is_haos() {
+  grep -qs '^tags:.*haos-clone' "/etc/pve/qemu-server/$1.conf"
+}
+
+usage() {
+  echo "usage: lab-session create <n> <lease> [name ...] | destroy <n> |" \
+    "haos create <n> <lease> | haos destroy <n> | list" >&2
+  exit 2
 }
 
 # Read the bench config and refuse any value that is not what the helper expects.
@@ -64,6 +87,12 @@ read_bench() {
   # the ESPHome devices the HAOS template adds, by address or hostname
   LAB_HAOS_ESPHOME="${LAB_HAOS_ESPHOME:-}"
   [[ "$LAB_HAOS_ESPHOME" =~ ^[[:alnum:][:blank:].-]*$ ]] || bad_bench LAB_HAOS_ESPHOME
+  # HAOS VM ids, apart from the session containers'
+  LAB_HAOS_FIRST_ID="${LAB_HAOS_FIRST_ID:-300}"
+  [[ "$LAB_HAOS_FIRST_ID" =~ ^[1-9][0-9]{2,5}$ ]] || bad_bench LAB_HAOS_FIRST_ID
+  local haos="$LAB_HAOS_FIRST_ID"
+  ((haos + MAX_HAOS <= FIRST_CTID || haos >= FIRST_CTID + MAX_SESSIONS)) \
+    || bad_bench LAB_HAOS_FIRST_ID
 }
 
 bad_bench() {
@@ -109,8 +138,11 @@ case "$cmd" in
     lease="${args[2]:-}"
     [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
     devices=()
+    haos=()
     for name in "${args[@]:3}"; do
-      [[ "$name" =~ ^(audio|device:[a-z0-9][a-z0-9-]*)$ ]] || { echo "bad name $name" >&2; exit 2; }
+      [[ "$name" =~ ^(audio|device:[a-z0-9][a-z0-9-]*|haos:[0-9]+)$ ]] \
+        || { echo "bad name $name" >&2; exit 2; }
+      if [[ "$name" == haos:* ]]; then haos+=("${name#haos:}"); continue; fi
       # a name without a line, such as a network speaker, brings nothing; so does a missing file
       path=""
       [ -f "$DEVICES" ] && path=$(awk -v name="$name" '$1 == name { print $2; exit }' "$DEVICES")
@@ -136,6 +168,14 @@ case "$cmd" in
       | xargs -rn1 basename | sed 's/\.conf$//' | sort -n | tail -1 || true)
     [ -n "$template" ] || { echo "no session template" >&2; exit 1; }
     read_bench
+    # the scheduler makes a session's HAOS VMs before its container
+    environment=()
+    for n in "${haos[@]}"; do
+      vmid=$(haos_vmid "$n")
+      is_haos "$vmid" && address=$(vm_address "$vmid") && [ -n "$address" ] \
+        || { echo "HAOS VM $vmid has no address" >&2; exit 1; }
+      environment+=("LAB_HAOS_$((10#$n))=$address")
+    done
     ip=$(session_address "${args[1]}")
     read -r shim range <<<"$(run_network "${args[1]}")"
     net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$ip/${LAB_SUBNET#*/},gw=$LAB_GATEWAY"
@@ -150,12 +190,12 @@ case "$cmd" in
     pct start "$ctid" >/dev/null
     # once the boot is done (sshd starting meanwhile fails on host keys being swapped): the
     # session's lease for labd, its address for account set logins, the network of its device runs
-    # (as [hardware] in lab.toml), its ssh principal, and host keys of its own: the template's are
-    # shared by every clone
+    # (as [hardware] in lab.toml), its HAOS VMs, its ssh principal, and host keys of its own: the
+    # template's are shared by every clone
     pct exec "$ctid" -- bash -c "systemctl is-system-running --wait >/dev/null || true
       printf '%s\n' LAB_SESSION=$lease LAB_HOST=$ip LAB_HW_NETWORK=lab-hw LAB_HW_PARENT=eth0 \
         LAB_HW_SUBNET=$LAB_SUBNET LAB_HW_GATEWAY=$LAB_GATEWAY LAB_HW_IP_RANGE=$range \
-        LAB_HW_SHIM=$shim >> /etc/environment
+        LAB_HW_SHIM=$shim ${environment[*]} >> /etc/environment
       echo 'session-$lease' > /etc/ssh/lab_principals
       rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && ssh-keygen -A >/dev/null
       systemctl try-restart ssh" >/dev/null
@@ -196,13 +236,52 @@ EOF
     pct stop "$ctid" >/dev/null 2>&1 || true
     pct destroy "$ctid" --purge >/dev/null
     ;;
+  haos)
+    [[ "${args[1]:-}" =~ ^(create|destroy)$ ]] || usage
+    read_bench
+    vmid=$(haos_vmid "${args[2]:-}")
+    case "${args[1]}" in
+      create)
+        lease="${args[3]:-}"
+        [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
+        template=$(haos_templates | tail -1)
+        [ -n "$template" ] || { echo "no HAOS template" >&2; exit 1; }
+        qm clone "$template" "$vmid" --name "haos-${args[2]}" >/dev/null
+        # a clone that fails halfway goes again, before anything could use it
+        trap 'qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null 2>&1' ERR
+        qm set "$vmid" --memory "$LAB_HAOS_MEMORY" \
+          --net0 "virtio,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN}" \
+          --tags lab-v2,haos-clone --onboot 0 --description "HAOS of lab session $lease" >/dev/null
+        qm start "$vmid" >/dev/null
+        # its address once HAOS has its network up, within 3 minutes
+        ip=""
+        deadline=$((SECONDS + 180))
+        while [ -z "$ip" ] && ((SECONDS < deadline)); do
+          sleep 2
+          ip=$(vm_address "$vmid")
+        done
+        [ -n "$ip" ] || { echo "HAOS VM $vmid got no address on the lab network" >&2; false; }
+        trap - ERR
+        echo "$ip"
+        ;;
+      destroy)
+        qm status "$vmid" >/dev/null 2>&1 || exit 0
+        is_haos "$vmid" || { echo "VM $vmid is not a HAOS clone" >&2; exit 1; }
+        qm stop "$vmid" >/dev/null 2>&1 || true
+        qm destroy "$vmid" --purge >/dev/null
+        ;;
+    esac
+    ;;
   list)
     for n in $(seq 1 "$MAX_SESSIONS"); do
       if is_session $((FIRST_CTID + n)); then echo "$n"; fi
     done
+    read_bench
+    for n in $(seq 1 "$MAX_HAOS"); do
+      if is_haos $((LAB_HAOS_FIRST_ID + n)); then echo "haos:$n"; fi
+    done
     ;;
   *)
-    echo "usage: lab-session create <n> <lease> [name ...] | destroy <n> | list" >&2
-    exit 2
+    usage
     ;;
 esac
