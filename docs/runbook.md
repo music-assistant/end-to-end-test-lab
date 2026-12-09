@@ -160,7 +160,10 @@ inputs waits. A session lease takes no capacity slot. Inside a session,
 `LAB_SESSION` holds the session's lease id and every run leases from it: a run may name only what
 the session holds, and only the session's other runs wait for those names. Runs still take a slot
 each, so `capacity` caps the runs on the bench across all sessions. Releasing a session releases
-its runs.
+its runs. Runs in a session that holds bench hardware get a free slot before other runs that queued
+earlier, since such a session's time is limited; each group stays first in, first out, and a
+granted run keeps its slot. Other runs wait for them at most while such a session lasts: 240
+minutes, unless it is extended.
 
 ```
 lab status
@@ -183,6 +186,7 @@ alive. `bin/lab-book` holds one from your machine; it needs only `uv`:
 bin/lab-book --list                                            # the bench's resource names
 bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
 bin/lab-book --resume <session>                                # reattach within a minute
+bin/lab-book --extend <session> 30                             # 30 more minutes, from another shell
 ```
 
 It prints every scheduler message as a JSON line (`hello`, `queued`, `ready`, `ending`, `ended`)
@@ -191,6 +195,12 @@ minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line
 `audio`); one on account sets or virtual players only may run longer. It can be extended while
 nobody waits for its resources. A dropped connection keeps the session for 60 s, for a resume.
 `LAB_SCHEDULER` sets the URL; the protocol is in `labctl/scheduler.py`.
+
+`bin/lab-book --extend <session> <minutes>` extends a session from another shell, for example
+while an agent holds it in a background one. It asks the `bin/lab-book` on this machine that holds
+the session, through the socket `~/.ssh/lab-<session>-control` that one listens on, and prints the
+scheduler's answer as a JSON line: `extended` with the new `ends`, or `error`, with exit code 1.
+The holder swaps in the certificate that comes with `extended`, valid until the new end.
 
 When the session starts, the scheduler clones its container and signs your public ssh key
 (`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through

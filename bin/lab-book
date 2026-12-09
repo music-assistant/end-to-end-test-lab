@@ -14,9 +14,13 @@ key and a config file with the alias in ~/.ssh while it runs; the alias needs
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
 `cloudflared access login`.
+`--extend <session> <minutes>` extends a session that another bin/lab-book on this machine holds:
+that one sends the request over the session's connection. This prints the scheduler's answer,
+`extended` with the new `ends`, or `error`, and exits 1 unless the session was extended.
 
     bin/lab-book --list
     bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
+    bin/lab-book --extend 0f3a9c21 30
 """
 
 from __future__ import annotations
@@ -37,10 +41,11 @@ from urllib.parse import urlsplit
 import aiohttp
 
 DEFAULT_URL = "ws://127.0.0.1:8470/session"
+NOT_HELD = "this bin/lab-book no longer holds the session"
 
 
 def main() -> None:
-    """Parse the arguments and hold the session."""
+    """Parse the arguments, then hold a session or extend one."""
     parser = argparse.ArgumentParser(description="Book a session on a lab bench.")
     parser.add_argument("names", nargs="*", help="resource names to lease, see --list")
     parser.add_argument("--minutes", type=float, default=60, help="session length (default 60)")
@@ -48,6 +53,12 @@ def main() -> None:
     parser.add_argument("--owner", default=os.environ.get("USER"), help="owner on a local URL")
     parser.add_argument("--resume", metavar="SESSION", help="reattach to a dropped session")
     parser.add_argument("--list", action="store_true", help="print the bench's names and exit")
+    parser.add_argument(
+        "--extend",
+        nargs=2,
+        metavar=("SESSION", "MINUTES"),
+        help="extend a session that another bin/lab-book on this machine holds",
+    )
     parser.add_argument(
         "--key",
         type=Path,
@@ -65,6 +76,13 @@ def main() -> None:
         help=f"scheduler WebSocket, default $LAB_SCHEDULER or {DEFAULT_URL}",
     )
     args = parser.parse_args()
+    if args.extend:
+        session, minutes = args.extend
+        try:
+            extra = float(minutes)
+        except ValueError:
+            parser.error(f"argument --extend: invalid float value: {minutes!r}")
+        sys.exit(asyncio.run(_extend(session, extra)))
     sys.exit(asyncio.run(_hold(args)))
 
 
@@ -111,10 +129,27 @@ async def _hold(args: argparse.Namespace) -> int:
         return reader.result() if reader.done() else 1
 
 
+async def _extend(session: str, minutes: float) -> int:
+    """Have the bin/lab-book that holds `session` extend it; print the answer, 0 if extended."""
+    try:
+        reader, writer = await asyncio.open_unix_connection(_session_file(session, "control"))
+    except OSError:
+        _print({"type": "error", "error": f"no bin/lab-book on this machine holds {session}"})
+        return 1
+    with contextlib.closing(writer):
+        writer.write(json.dumps({"minutes": minutes}).encode() + b"\n")
+        await writer.drain()
+        line = await reader.readline()
+    answer = json.loads(line) if line else {"type": "error", "error": "no answer from the holder"}
+    _print(answer)
+    return 0 if answer["type"] == "extended" else 1
+
+
 async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -> int:
     """Print messages until the connection closes; return 0 if the session got going, else 1."""
     started = False
     session: str | None = None
+    relay = _Relay(ws)
     try:
         async for msg in ws:
             if msg.type != aiohttp.WSMsgType.TEXT:
@@ -123,6 +158,7 @@ async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -
             if message["type"] == "ready":
                 started = True
                 session = message["session"]
+                await relay.listen(_session_file(session, "control"))
                 if message.get("host_key"):
                     known_hosts = _session_file(session, "known_hosts")
                     known_hosts.write_text(f"{message['host']} {message['host_key']}\n")
@@ -136,13 +172,68 @@ async def _read(ws: aiohttp.ClientWebSocketResponse, args: argparse.Namespace) -
                     message["ssh"] = _ssh_command(settings)
                     message["ssh_host"] = f"lab-{session}"
             _print(message)
+            relay.answer(message)
             if message["type"] == "ended":
                 break
     finally:
+        await relay.close()
         if session is not None:
-            for kind in ("cert.pub", "known_hosts", "config"):
+            for kind in ("cert.pub", "known_hosts", "config", "control"):
                 _session_file(session, kind).unlink(missing_ok=True)
     return 0 if started else 1
+
+
+class _Relay:
+    """Send the requests of `bin/lab-book --extend` over the session's connection."""
+
+    def __init__(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Relay over `ws`, once `listen` opened the control socket."""
+        self._ws = ws
+        self._server: asyncio.Server | None = None
+        # one request at a time, so the scheduler's next answer is the one for it
+        self._lock = asyncio.Lock()
+        self._waiting: asyncio.Future[dict[str, Any]] | None = None
+        self._closed = False
+
+    async def listen(self, path: Path) -> None:
+        """Take requests on the Unix socket at `path`."""
+        self._server = await asyncio.start_unix_server(self._handle, path=path)
+
+    def answer(self, message: dict[str, Any]) -> None:
+        """Hand a scheduler message to the request that waits for it, if it answers one."""
+        if self._waiting is None or self._waiting.done():
+            return
+        # when the session ends meanwhile, `ended` is all the scheduler sends
+        if message["type"] in ("extended", "error", "ended"):
+            self._waiting.set_result(message)
+
+    async def close(self) -> None:
+        """Stop taking requests; one that still waits gets an error."""
+        self._closed = True
+        self.answer({"type": "error", "error": NOT_HELD})
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Relay one request and write back the scheduler's answer."""
+        with contextlib.closing(writer):
+            request = json.loads(await reader.readline())
+            async with self._lock:
+                answer = await self._forward(request["minutes"])
+            writer.write(json.dumps(answer).encode() + b"\n")
+            await writer.drain()
+
+    async def _forward(self, minutes: float) -> dict[str, Any]:
+        """Send `extend` and return the scheduler's answer."""
+        if self._closed:
+            return {"type": "error", "error": NOT_HELD}
+        self._waiting = asyncio.get_running_loop().create_future()
+        try:
+            await self._ws.send_json({"type": "extend", "minutes": minutes})
+        except ConnectionError as err:
+            return {"type": "error", "error": str(err)}
+        return await self._waiting
 
 
 def _ssh_settings(ready: dict[str, Any], args: argparse.Namespace, session: str) -> dict[str, str]:

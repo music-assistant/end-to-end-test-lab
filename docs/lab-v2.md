@@ -302,7 +302,9 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
   session takes no slot itself: a container uses memory only while its runs run, so an idle session
   costs nothing. A HAOS clone does reserve its memory, which is why HAOS slots are leases.
 - **Inside a session.** The agent starts as many runs as it likes on what its session holds. Each run
-  leases from the session, so two runs of one session take turns on a device.
+  leases from the session, so two runs of one session take turns on a device. When the session holds
+  bench hardware, its runs get a free slot before other runs that queued earlier, as its time is
+  limited.
 
 ## HAOS on demand
 

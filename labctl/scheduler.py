@@ -46,14 +46,12 @@ from aiohttp import WSMsgType, web
 from labctl.broker import lease_names
 from labctl.broker_client import BrokerClient, BrokerError
 from labctl.config import load_config
-from labctl.leases import AUDIO
+from labctl.leases import AUDIO, has_hardware
 from labctl.sessions import SessionHost, SessionHostError, sign_key
 
 DEFAULT_MINUTES = 60.0
 MAX_HARDWARE_MINUTES = 240.0
 MAX_MINUTES = 7 * 24 * 60.0
-# resource kinds that are bench hardware, which caps a session's length
-HARDWARE_KINDS = ("device", "mic", "line", "haos", AUDIO)
 # resource kinds on the bench's audio interface
 AUDIO_KINDS = ("mic", "line")
 # header Cloudflare Access sets to the logged in user's email
@@ -197,7 +195,7 @@ class Scheduler:
         """Lease the session's names, report the queue position until granted, and start it."""
         names = _with_audio(str(name) for name in req.get("names", ()))
         minutes = _minutes(req.get("minutes", DEFAULT_MINUTES))
-        if minutes is None or (_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
+        if minutes is None or (has_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
             limit = f"at most {MAX_HARDWARE_MINUTES:.0f} with bench hardware"
             await _send(ws, {"type": "error", "error": f"minutes must be above 0 and {limit}"})
             return None
@@ -583,11 +581,6 @@ async def _send(ws: web.WebSocketResponse | None, message: dict[str, Any]) -> No
     if ws is not None and not ws.closed:
         with contextlib.suppress(ConnectionError):
             await ws.send_json(message)
-
-
-def _hardware(names: Iterable[str]) -> bool:
-    """Return whether any of the names is bench hardware."""
-    return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
 
 
 def _host_names(names: Iterable[str]) -> list[str]:
