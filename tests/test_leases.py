@@ -1,11 +1,12 @@
 """Lease manager tests with a fake clock."""
 
 from dataclasses import asdict
+from itertools import pairwise
 
 import pytest
 
 from labctl.config import BenchConfig
-from labctl.leases import LeaseManager, device_resource, resource_names
+from labctl.leases import LeaseManager, account_resource, device_resource, resource_names
 
 
 class FakeClock:
@@ -112,6 +113,43 @@ def test_sessions_take_no_slot() -> None:
     assert manager.position(run.id) == 0
     assert manager.position(second_run.id) == 1
     assert manager.position(other_session.id) == 0
+
+
+def test_hardware_session_runs_go_first() -> None:
+    """Runs in a session with bench hardware get a free slot before runs that queued earlier.
+
+    Each group keeps its order, and a granted run keeps its slot.
+    """
+    sonos, spotify = device_resource("sonos-1"), account_resource("spotify-a")
+    manager = LeaseManager(1, {sonos, spotify}, default_ttl=120, clock=FakeClock())
+    gate = manager.request("agent", "pr/1")
+    later_gate = manager.request("agent", "pr/2")
+    music = manager.request("marvin", "session", [spotify], slot=False)
+    music_run = manager.request("marvin", "dev", [spotify], parent=music.id)
+    bench = manager.request("marcel", "session", [sonos], slot=False)
+    device_run = manager.request("marcel", "dev", [sonos], parent=bench.id)
+    virtual_run = manager.request("marcel", "dev", parent=bench.id)
+
+    assert manager.position(gate.id) == 0
+    order = [device_run.id, virtual_run.id, later_gate.id, music_run.id]
+    assert [lease.id for lease in manager.queue] == order
+
+    for released, granted in pairwise([gate.id, *order]):
+        manager.release(released)
+        assert manager.position(granted) == 0
+
+
+def test_hardware_session_run_waiting_for_a_name_holds_up_nobody() -> None:
+    """A session run that waits for its device leaves a free slot to the next waiter."""
+    sonos = device_resource("sonos-1")
+    manager = LeaseManager(2, {sonos}, default_ttl=120, clock=FakeClock())
+    bench = manager.request("marcel", "session", [sonos], slot=False)
+    manager.request("marcel", "dev", [sonos], parent=bench.id)
+    sibling = manager.request("marcel", "dev", [sonos], parent=bench.id)
+    gate = manager.request("agent", "pr/1")
+
+    assert manager.position(sibling.id) == 1
+    assert manager.position(gate.id) == 0
 
 
 def test_run_leases_only_what_its_session_holds() -> None:

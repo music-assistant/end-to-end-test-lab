@@ -5,9 +5,10 @@ resources such as `account:<set>` or `device:<id>`. Runs inside a session lease 
 session as their parent: they may lease only names the session holds, and only their sibling
 runs compete with them for those. Releasing a session releases its runs.
 
-Requests that cannot be granted wait in a FIFO queue; waiters are granted in queue order,
-and a waiter blocked on a busy name does not hold up later waiters whose resources are free.
-Leases and waiters expire unless heartbeated.
+Requests that cannot be granted wait in a queue: runs in a session that holds bench hardware
+first, as that session's time is limited, then everything else, each first in, first out.
+Waiters are granted in queue order, and a waiter blocked on a busy name does not hold up later
+waiters whose resources are free. Leases and waiters expire unless heartbeated.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
 # the bench's audio interface, which carries its microphones and line inputs
 AUDIO = "audio"
+# resource kinds that are bench hardware
+HARDWARE_KINDS = ("device", "mic", "line", "haos", AUDIO)
 
 
 @dataclass
@@ -190,7 +193,9 @@ class LeaseManager:
         return next((lease for lease in self._queue if lease.id == lease_id), None)
 
     def _grant(self) -> None:
-        """Move queued requests whose resources are free into the granted set."""
+        """Put the queue in order and grant the waiters whose resources are free."""
+        # a stable sort, so each group keeps its arrival order
+        self._queue.sort(key=lambda lease: not self._in_hardware_session(lease))
         for lease in list(self._queue):
             slots = sum(held.slot for held in self._leases.values())
             if lease.slot and slots >= self.capacity:
@@ -203,6 +208,11 @@ class LeaseManager:
                 lease.started = now
                 lease.expires = now + lease.ttl
                 self._leases[lease.id] = lease
+
+    def _in_hardware_session(self, lease: Lease) -> bool:
+        """Return whether a lease is a run in a session that holds bench hardware."""
+        session = self._leases.get(lease.parent) if lease.parent is not None else None
+        return session is not None and has_hardware(session.names)
 
 
 def resource_names(
@@ -238,6 +248,11 @@ def account_resource(name: str) -> str:
 def device_resource(device_id: str) -> str:
     """Return the lease resource name of a registry device."""
     return f"device:{device_id}"
+
+
+def has_hardware(names: Iterable[str]) -> bool:
+    """Return whether any of the names is bench hardware."""
+    return any(name.split(":", 1)[0] in HARDWARE_KINDS for name in names)
 
 
 def _lease_from_dict(raw: dict[str, Any]) -> Lease:
