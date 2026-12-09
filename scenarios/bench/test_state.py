@@ -33,7 +33,7 @@ needs_docker = pytest.mark.skipif(
 
 
 async def test_volume_reported(device: str, ctx: CheckContext) -> None:
-    """The device reports volume 3 and then 1 when set while it plays."""
+    """The device reports volume 3 and then 2 when set while it plays."""
     await _timed(ctx, device, bench_volume_reported(ctx, device))
 
 

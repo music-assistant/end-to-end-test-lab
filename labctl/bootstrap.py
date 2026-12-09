@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import aiohttp
@@ -19,6 +20,9 @@ POLL_S = 0.5
 MUSIC_PATH = "/music"
 # unity gain, so captures carry the tone level; several providers start players lower
 PLAYER_VOLUME = 100
+# the server takes a device's own level when it connects to it, on a HomePod 0.14 s after the set
+VOLUME_SETTLE_S = 5.0
+VOLUME_TIMEOUT_S = 30.0
 # native AirPlay 2 (PTP) stays silent with shairport-sync's nqptp; see docs/players.md
 AIRPLAY_STREAMING_MODE = "ap2_compat"
 # MA provider domain per player kind; sendspin is builtin
@@ -185,12 +189,11 @@ async def _wait_players(
 async def _prepare_players(
     client: MusicAssistantClient, players: dict[str, dict[str, Any]], roles: tuple[str, ...]
 ) -> None:
-    """Set roles to unity volume and devices to a low one; pin the AirPlay roles' streaming mode."""
+    """Set roles to unity volume and hold devices low; pin the AirPlay roles' streaming mode."""
     for player_key, player in players.items():
-        if "volume_set" in player["supported_features"]:
-            volume = PLAYER_VOLUME if player_key in roles else DEVICE_VOLUME
+        if player_key in roles and "volume_set" in player["supported_features"]:
             await client.send_command(
-                "players/cmd/volume_set", player_id=player["player_id"], volume_level=volume
+                "players/cmd/volume_set", player_id=player["player_id"], volume_level=PLAYER_VOLUME
             )
         # a real AirPlay device such as a HomePod keeps native AirPlay 2
         if player_key not in roles or role_kind(player_key) != "airplay":
@@ -202,3 +205,34 @@ async def _prepare_players(
             player_id=player["player_id"],
             values={airplay_key: AIRPLAY_STREAMING_MODE},
         )
+    # last, so every device's level has held right up to the first test
+    await asyncio.gather(
+        *(
+            _hold_device_volume(client, device, player["player_id"])
+            for device, player in players.items()
+            if device not in roles and "volume_set" in player["supported_features"]
+        )
+    )
+
+
+async def _hold_device_volume(client: MusicAssistantClient, device: str, player_id: str) -> None:
+    """Set the device to DEVICE_VOLUME until the server reports nothing else for VOLUME_SETTLE_S."""
+    level: int | None = None
+    set_at = 0.0
+    try:
+        async with asyncio.timeout(VOLUME_TIMEOUT_S):
+            while level != DEVICE_VOLUME or time.monotonic() - set_at < VOLUME_SETTLE_S:
+                if level != DEVICE_VOLUME:
+                    await client.send_command(
+                        "players/cmd/volume_set", player_id=player_id, volume_level=DEVICE_VOLUME
+                    )
+                    set_at = time.monotonic()
+                await asyncio.sleep(POLL_S)
+                player = await client.send_command("players/get", player_id=player_id)
+                level = player["volume_level"]
+    except TimeoutError:
+        msg = (
+            f"{device} did not hold volume {DEVICE_VOLUME} for {VOLUME_SETTLE_S:.0f} s"
+            f" within {VOLUME_TIMEOUT_S:.0f} s, last reported {level}"
+        )
+        raise RuntimeError(msg) from None
