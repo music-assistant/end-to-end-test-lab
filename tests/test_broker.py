@@ -51,6 +51,37 @@ async def test_queue_release_and_restart(config: BrokerConfig) -> None:
     assert [lease["id"] for lease in status["leases"]] == [second["id"]]
 
 
+async def test_poll_rides_out_a_restart(
+    config: BrokerConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll that labd cuts off after more than RETRY_S, as a restart does, is sent again."""
+    monkeypatch.setattr("labctl.broker_client.RETRY_S", 0.2)
+    monkeypatch.setattr("labctl.broker_client.RETRY_INTERVAL_S", 0.01)
+    connections = 0
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        await reader.readline()
+        if connections == 1:
+            # the old labd goes away while the poll is open
+            await asyncio.sleep(0.4)
+        else:
+            writer.write(b'{"ok": true, "id": "x", "position": 1}\n')
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_unix_server(handle, path=config.socket)
+    try:
+        client = BrokerClient(config.socket, config.heartbeat_s)
+        reply = await client.call("wait", id="x", timeout=30)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert reply == {"id": "x", "position": 1}
+    assert connections == 2
+
+
 @pytest.fixture
 def broker_thread(config: BrokerConfig) -> Iterator[None]:
     """Run labd on its own loop in a thread, for the synchronous lease API."""

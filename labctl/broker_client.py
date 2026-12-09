@@ -45,13 +45,16 @@ class BrokerClient:
     async def call(self, op: str, **fields: Any) -> dict[str, Any]:
         """Send one request and return the reply, raising BrokerError on failure."""
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + RETRY_S
+        deadline: float | None = None
         while True:
             try:
                 reply = await self._roundtrip({"op": op, **fields})
                 break
             except (OSError, asyncio.IncompleteReadError):
-                if loop.time() >= deadline:
+                # counted from the failure: a `wait` can have been open longer than RETRY_S
+                if deadline is None:
+                    deadline = loop.time() + RETRY_S
+                elif loop.time() >= deadline:
                     raise
                 await asyncio.sleep(RETRY_INTERVAL_S)
         if not reply.pop("ok"):
