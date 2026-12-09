@@ -119,12 +119,15 @@ the session, and the container gone at its end.
 
 - `setup-pve.sh`: a check of the host against its bench config, then repos, the shared volume and
   the Debian template;
-- `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host and the
-  tunnel connector; on the host, the `lab-session` helper and the nightly template timer;
+- `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host, the
+  tunnel connector and `lab-esphome`, which keeps the bench's ESPHome devices connected; on the
+  host, the `lab-session` helper and the nightly template timer;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
   every night and once at setup;
 - `lab-session`: the host helper that clones and destroys session containers;
-- `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary.
+- `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary;
+- `make-haos-template.sh`: a new `haos-template` from the official HAOS image, set up by
+  `setup-haos.py`, whenever the bench owner runs it.
 
 ## Network
 
@@ -158,7 +161,13 @@ LAB_BUILD_IP=10.50.0.30
 LAB_SESSION_START=10.50.0.101
 # session n's device runs in the n-th /29 from here
 LAB_RUN_START=10.50.0.128
+# optional: the memory of a HAOS VM in MB (default 4096), and the ESPHome devices, by address or
+# hostname, that the HAOS template's Home Assistant adds
+LAB_HAOS_MEMORY=4096
+LAB_HAOS_ESPHOME=
 ```
+
+HAOS VMs take their address from the lab network's DHCP.
 
 Device runs in a session join a macvlan network on the session container's own interface, in that
 session's /29. The `lab-session` helper sets it up when it creates the container, with a shim at
@@ -295,7 +304,10 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 
 ## HAOS on demand
 
-- **Template.** A HAOS VM with the MA dev app installed, onboarded, with a lab user.
+- **Template.** A HAOS VM, onboarded with the owner `lab`, with the MA dev app installed. The app
+  is not started, so each clone starts it on a fresh data dir. The owner's password and a
+  long-lived access token are on the shared volume, readable by `lab` only.
+  `make-haos-template.sh` builds a new one, and the newest one wins.
 - **Clone.** A linked clone takes seconds. The session clones one into its pool, with `lab` or
   directly through its session token. The dev app is set to the requested MA ref, and the clone starts.
 - **URL.** The URL is the clone's own hostname on the tunnel, behind the same access check.
