@@ -45,9 +45,9 @@ A dedicated room, so speakers can play at real volume.
 
 | How the lab uses it | Devices |
 |---|---|
-| Heard by the room microphone | HomePod mini 2 x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, Denon Home x2 (to buy) |
-| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Apollo CAST PRO 1, Voice PE |
-| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 1, Roam 2 pair, Move 2, Sonos Port, Edifier MS50A x2, JBL MA9100 |
+| Heard by the room microphone | HomePod (2nd gen) x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, Sonos Roam, Denon Home 150 (to buy) |
+| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Voice PE, Sonos Port, Bluesound Node Nano (to buy), Apollo CAST PRO 1 (source) |
+| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 2 pair, Move 2, Edifier MS50A x2, JBL MA9100 |
 
 ### Marvin's bench
 
@@ -56,12 +56,40 @@ recorded by cable.
 
 | How the lab uses it | Devices |
 |---|---|
-| On the bench, state checks | Sonos Play:1 x2, HomePod mini, Nest Mini x2, Bluesound speaker x2 (to buy) |
+| On the bench, state checks | Sonos Play:1 x2, HomePod mini, Nest Mini x2 |
 | Line out, recorded by cable | WiiM Ultra, WiiM Mini, Sonos Port S1, Squeezelite player, Sendspin AUX-2, Apollo CAST, Apollo CAST PRO (source) |
 | Production, owner confirms each use | NAD with BluOS, WiiM Sound, WiiM Bar, WiiM Amp Pro, Sonos One SL, Sonos Move 2, Nest Hub |
 
 Line-out devices are recorded once the bench has its line inputs. Production devices get state checks
 only.
+
+### Which providers get bench devices
+
+Not every player provider gets hardware. The choice weighs the issues a provider gets against how many
+people own its devices, and prefers protocols that many brands share over a single brand.
+
+| Level | Providers | What the lab does |
+|---|---|---|
+| Every night | airplay, sendspin, sonos, chromecast, dlna, wiim, squeezelite and snapcast (virtual), the sync and universal groups, hass_players (on a HAOS) | Real devices where brands behave differently, virtual players for the logic |
+| Now and then | heos, bluesound, sonos_s1 | One device each, for a PR on that provider and before a release |
+| Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku, yandex_station, amplipi, msx_bridge, mpd | No bench devices: the codeowner tests, and the lab runs the generic gates |
+
+The numbers behind it, from December 2026: support issues of the last six months, and Home Assistant
+installations with the matching integration ([analytics](https://analytics.home-assistant.io)).
+
+| Provider | Issues | HA installations |
+|---|---|---|
+| airplay | 130 | 95k (Apple devices only) |
+| sendspin | 100 | not in HA |
+| sonos | 60 | 97k |
+| chromecast | 57 | 306k (with TVs) |
+| dlna | 35 | 164k (with TVs) |
+| squeezelite | 31 | – |
+| wiim | 22 | 7-13k |
+| heos | 16-26 | 19k, and 27k Denon receivers |
+| bluesound | 10-12 | 2.4k |
+| musiccast | 6-9 | 11k |
+| snapcast | 6 | 0.6k |
 
 ## Host
 
