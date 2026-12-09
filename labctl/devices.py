@@ -6,8 +6,9 @@ import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
-# real speakers on the bench have no capture and sit in a room, so keep them quiet
-DEVICE_VOLUME = 1
+# real speakers on the bench have no capture and sit in a room, so keep them quiet; not 1, as a
+# HomePod at 1 reports 10 at every session start and resume, which the server can take over
+DEVICE_VOLUME = 2
 
 
 @dataclass(frozen=True)

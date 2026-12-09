@@ -81,7 +81,7 @@ PLAYED_BEFORE_NEXT_S = 3.0
 NO_SECOND_SKIP_S = 5.0
 GROUP_TIMEOUT_S = 10.0
 
-# devices bootstrap at DEVICE_VOLUME (1); the volume checks stay about as quiet
+# devices bootstrap at DEVICE_VOLUME (2); the volume checks stay about as quiet
 DEVICE_TEST_VOLUME = 3
 VOLUME_SAMPLE_AFTER_S = 1.0
 VOLUME_COMMAND_GAP_S = 2.0
@@ -363,7 +363,7 @@ async def bench_group_skip(ctx: CheckContext, device: str, second: str) -> None:
 
 @check
 async def bench_volume_reported(ctx: CheckContext, device: str) -> None:
-    """Check the device reports a volume set while it plays, up to 3 and back to 1."""
+    """Check the device reports a volume set while it plays, up to 3 and back to 2."""
     queue_id = ctx.player_id(device)
     _require(ctx, device, PlayerFeature.VOLUME_SET)
     try:

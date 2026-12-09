@@ -183,8 +183,13 @@ of 2026-10-28 (positions counted only for the tested item); with the fix the jou
 
 The WiiM Ultra (firmware Linkplay.5.2.829661) reported an elapsed time of 59.8 s after the 10 s
 `a3t1` ended, which is the length of the `a1t4` track the seek check played just before: the
-same stale-position shape as #6839. Real devices bootstrap at volume 1: nothing listens to them,
-so the level only matters for the people in the room.
+same stale-position shape as #6839.
+
+Real devices bootstrap at volume 2: nothing listens to them, so the level only matters for the
+people in the room. The server takes a device's own level when it connects to it, so bootstrap
+sets the level again until the server has reported nothing else for 5 s, and fails the run when
+that takes over 30 s. Not 1: a HomePod at 1 reports 10 at every session start and resume, and the
+server follows it on a resume.
 
 Real devices have no capture, so the checks in `scenarios/checks/bench.py` assert queue state,
 `elapsed_time` and position only. Margins are wider than on the virtual players: 20 s to start
@@ -212,9 +217,9 @@ What each check asserts:
 `scenarios/bench/test_state.py` runs the state checks below, one test per check, on every leased
 device; the group check only on Sonos and the restart check once. They carry the same `bench`
 marker, so they run in the nightly routine's device run and in per-PR device runs.
-Devices bootstrap at volume 1 and the volume checks stay at 3 or below, then set 1 again.
+Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set 2 again.
 
-- `bench_volume_reported`: with `a1t4` playing, volume 3 is reported within 10 s, then volume 1.
+- `bench_volume_reported`: with `a1t4` playing, volume 3 is reported within 10 s, then volume 2.
   A device without `VOLUME_SET` skips the test (`<device> has no VOLUME_SET`).
 - `bench_mute`: with `a1t4` playing at volume 3, mute is reported within 10 s and unmute reports
   unmuted at volume 3. A device without `VOLUME_SET` or `VOLUME_MUTE` skips the test.
