@@ -1,4 +1,4 @@
-"""Player preparation of bootstrap against a fake server: role volume and the held device volume."""
+"""Bootstrap against a fake server: source approval, role volume and the held device volume."""
 
 import asyncio
 from collections.abc import Iterator, Mapping
@@ -16,6 +16,12 @@ WIIM_ID = "pl31b4baef487d"
 ROLE: dict[str, Any] = {"player_id": ROLE_ID, "supported_features": ["volume_set"]}
 HOMEPOD: dict[str, Any] = {"player_id": HOMEPOD_ID, "supported_features": ["volume_set"]}
 WIIM: dict[str, Any] = {"player_id": WIIM_ID, "supported_features": ["volume_set"]}
+SOURCE_ID = "src1"
+SLIM: dict[str, Any] = {"player_id": ROLE_ID, "name": "lab-slim-1", "needs_setup": False}
+SOURCE: dict[str, Any] = {"player_id": SOURCE_ID, "name": "lab-source-1", "needs_setup": True}
+APPROVE = {"type": "form", "flow_id": "f1", "step_id": "approve_device_source", "errors": {}}
+AUTOSTART = {"type": "form", "flow_id": "f1", "step_id": "source_autostart", "errors": {}}
+FINISH = {"type": "finish", "flow_id": "f1", "step_id": "finish_silent", "errors": {}}
 
 
 class FakeServer:
@@ -46,12 +52,34 @@ class FakeServer:
         return {"player_id": player_id, "volume_level": self.levels[player_id]}
 
 
+class FlowServer:
+    """A server that lists `lab-source-1` from its `listed_at`-th player read and runs its setup."""
+
+    def __init__(self, steps: list[dict[str, Any]], listed_at: int = 1) -> None:
+        """Take the steps the flow answers with: to the setup first, then to each submit."""
+        self.commands: list[tuple[str, dict[str, Any]]] = []
+        self._steps = iter(steps)
+        self._listed_at = listed_at
+        self._reads = 0
+
+    async def send_command(self, command: str, **kwargs: Any) -> Any:
+        """Record the command and answer it."""
+        self.commands.append((command, kwargs))
+        if command == "players/all":
+            self._reads += 1
+            return [SLIM, SOURCE] if self._reads >= self._listed_at else [SLIM]
+        if command == "config/flows/abort":
+            return None
+        return next(self._steps)
+
+
 @pytest.fixture(autouse=True)
 def fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Poll often and settle quickly, so a hold takes a fraction of a second."""
+    """Poll often, settle quickly and give up soon, so a test takes a fraction of a second."""
     monkeypatch.setattr(bootstrap, "POLL_S", 0.001)
     monkeypatch.setattr(bootstrap, "VOLUME_SETTLE_S", 0.1)
     monkeypatch.setattr(bootstrap, "VOLUME_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(bootstrap, "PLAYERS_TIMEOUT_S", 0.5)
 
 
 @pytest.mark.parametrize(
@@ -94,3 +122,50 @@ async def test_no_devices_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     async with asyncio.timeout(1):
         await bootstrap._prepare_players(cast(Any, server), {"slim-1": ROLE}, ("slim-1",))
     assert server.sets == [(ROLE_ID, bootstrap.PLAYER_VOLUME)]
+
+
+async def test_source_approved_with_its_input() -> None:
+    """Once the server lists the source, its setup allows the input and starts it nowhere."""
+    server = FlowServer([APPROVE, AUTOSTART, FINISH], listed_at=2)
+    await bootstrap._approve_sources(cast(Any, server), ("slim-1", "source-1"))
+    assert server.commands == [
+        ("players/all", {}),
+        ("players/all", {}),
+        ("config/players/setup", {"player_id": SOURCE_ID}),
+        (
+            "config/flows/submit",
+            {"flow_id": "f1", "values": {"connect_method": "unpaired_with_input"}},
+        ),
+        ("config/flows/submit", {"flow_id": "f1", "values": {"source_autostart_target": "off"}}),
+    ]
+
+
+async def test_no_source_no_reads() -> None:
+    """A run without a source role reads no players for it."""
+    server = FlowServer([])
+    await bootstrap._approve_sources(cast(Any, server), ("slim-1",))
+    assert server.commands == []
+
+
+@pytest.mark.parametrize(
+    ("steps", "aborted"),
+    [
+        ([{**APPROVE, "step_id": "pair_pin"}], True),
+        ([APPROVE, {**APPROVE, "errors": {"connect_method": "invalid_value"}}], True),
+        ([APPROVE, {**FINISH, "type": "abort"}], False),
+    ],
+    ids=["unknown_step", "rejected_values", "flow_aborted"],
+)
+async def test_source_setup_fails(steps: list[dict[str, Any]], aborted: bool) -> None:
+    """A step without an answer or with rejected values aborts the flow; any other end fails."""
+    server = FlowServer(steps)
+    with pytest.raises(RuntimeError, match="unexpected step" if aborted else "did not finish"):
+        await bootstrap._approve_sources(cast(Any, server), ("source-1",))
+    assert (server.commands[-1] == ("config/flows/abort", {"flow_id": "f1"})) is aborted
+
+
+async def test_source_never_listed() -> None:
+    """A source the server does not list in time fails bootstrap, naming it."""
+    server = FlowServer([], listed_at=10**9)
+    with pytest.raises(RuntimeError, match=r"sources not listed after .*: \['lab-source-1'\]$"):
+        await bootstrap._approve_sources(cast(Any, server), ("slim-1", "source-1"))

@@ -6,6 +6,7 @@ import pytest
 
 from labctl.areas import AREA_ROLES
 from scenarios.checks.context import CheckContext
+from scenarios.checks.sources import source_plays
 from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
@@ -106,3 +107,8 @@ async def test_track_by_track_plays_through(role: str, ctx: CheckContext) -> Non
 async def test_track_by_track_holds_at_the_end(role: str, ctx: CheckContext) -> None:
     """A stop and a pause just before the end of a track do not start the next one."""
     await track_by_track_holds_at_the_end(ctx, role)
+
+
+async def test_source_plays(role: str, source: str, ctx: CheckContext) -> None:
+    """The run's Sendspin audio source plays on the role and stops."""
+    await source_plays(ctx, role, source)

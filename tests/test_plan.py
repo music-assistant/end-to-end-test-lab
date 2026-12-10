@@ -93,7 +93,7 @@ def test_devices_with_sendspin() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 9)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 10)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )

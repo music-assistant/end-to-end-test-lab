@@ -24,7 +24,7 @@ nightly, agents that gate PRs, and anyone reproducing a player bug against virtu
 |---|---|
 | `labctl/` | broker (`labd`), CLI (`labctl`), leases, refs, run lifecycle, bootstrap, pacer, Sendspin client, analyzer |
 | `images/ma/` | lab server image: official image + git, gcc and g++, entrypoint reconciles requirements and runs the mounted checkout |
-| `images/players/` | one image with every virtual player (gmediarender, squeezelite, snapclient, mpd, aiosendspin client), plus the MPD config |
+| `images/players/` | one image with every virtual player (gmediarender, squeezelite, snapclient, mpd, aiosendspin client) and the Sendspin audio source, plus the MPD config |
 | `images/shairport/` | config mounted into the official shairport-sync image for the AirPlay role |
 | `tones/` | tone library generator and manifest |
 | `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `bench/`; markers `gate`, `deep`, `smoke`, `music`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |

@@ -14,7 +14,7 @@ import numpy.typing as npt
 import pytest
 from scipy.signal import resample_poly
 
-from labctl.analyze import Capture, Manifest
+from labctl.analyze import SOURCE_TONE, SOURCE_TONE_HZ, Capture, Manifest
 from labctl.config import REPO_ROOT
 from labctl.pacer import READ_BYTES, CaptureWriter, RateLimiter, pump
 from scenarios.checks.queue import HEAR_LEAD_S, starts_after
@@ -34,6 +34,16 @@ def test_single_tone(tmp_path: Path) -> None:
     assert tone.t0 - capture.start == pytest.approx(1.0, abs=WINDOW_S)
     assert tone.duration == pytest.approx(5.0, abs=2 * WINDOW_S)
     assert tone.level == pytest.approx(-12.0, abs=0.5)
+
+
+def test_source_tone(tmp_path: Path) -> None:
+    """The audio source's -20 dBFS sine reads as the source tone, not as a library track."""
+    sine = 0.1 * np.sin(2 * np.pi * SOURCE_TONE_HZ * np.arange(3 * 48000) / 48000)
+    _write(tmp_path, "p", [(1.0, sine)], total_s=5.0)
+    _, tone, _ = Capture.load(tmp_path, "p", MANIFEST).timeline()
+    assert tone.kind == SOURCE_TONE
+    assert tone.duration == pytest.approx(3.0, abs=2 * WINDOW_S)
+    assert tone.level == pytest.approx(-20.0, abs=0.5)
 
 
 def test_two_tones_with_gap(tmp_path: Path) -> None:

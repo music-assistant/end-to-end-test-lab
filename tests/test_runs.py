@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from labctl import runs
+from labctl.analyze import SOURCE_TONE_HZ
 from labctl.config import BrokerConfig, HardwareConfig, LabConfig
 from labctl.devices import Device
 from labctl.refs import Checkout
@@ -91,6 +92,26 @@ def test_two_sendspin(config: LabConfig) -> None:
     services = render(config, "sendspin,sendspin")
     assert list(services) == ["ma", "radio", "sendspin-1", "sendspin-2", "tests"]
     assert services["tests"]["environment"]["LAB_ROLES"] == "sendspin-1,sendspin-2"  # type: ignore[index]
+
+
+def test_source(config: LabConfig) -> None:
+    """The audio source dials the run's server and has no capture or pacer of its own."""
+    run = runs.Run("r1", config.runs_dir / "r1", ("slim-1", "source-1"))
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)
+    services = project["services"]
+    assert list(services) == ["ma", "radio", "slim-1-pacer", "slim-1", "source-1", "tests"]
+    assert services["source-1"]["command"] == [
+        "lab-source",
+        "--server",
+        "ma",
+        "--name",
+        "lab-source-1",
+        "--frequency",
+        str(SOURCE_TONE_HZ),
+    ]
+    assert "volumes" not in services["source-1"]
+    assert project["volumes"] == {"slim-1-fifo": {}}
+    assert services["tests"]["environment"]["LAB_ROLES"] == "slim-1,source-1"
 
 
 @pytest.mark.parametrize(

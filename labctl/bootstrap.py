@@ -33,6 +33,11 @@ PROVIDER_DOMAINS = {
     "snap": "snapcast",
     "mpd": "mpd",
 }
+# answers to the setup flow of an unpaired Sendspin source, by step: allow its input, no autostart
+SOURCE_SETUP_VALUES: dict[str, dict[str, Any]] = {
+    "approve_device_source": {"connect_method": "unpaired_with_input"},
+    "source_autostart": {"source_autostart_target": "off"},
+}
 
 
 async def wait_running(url: str, timeout: float = READY_TIMEOUT_S) -> None:
@@ -69,6 +74,7 @@ async def bootstrap(
             await client.send_command("music/sync", providers=[instance_id])
             await _wait_track_count(client, track_count)
         await _name_mpd_players(client, roles)
+        await _approve_sources(client, roles)
         players = await _wait_players(client, roles, devices)
         await _prepare_players(client, players, roles)
 
@@ -125,6 +131,40 @@ async def _name_mpd_players(client: MusicAssistantClient, roles: tuple[str, ...]
     except TimeoutError:
         msg = f"MPD players not registered after {PLAYERS_TIMEOUT_S:.0f} s: {sorted(wanted)}"
         raise RuntimeError(msg) from None
+
+
+async def _approve_sources(client: MusicAssistantClient, roles: tuple[str, ...]) -> None:
+    """Approve every source role (`lab-<role>`) with its audio input once the server lists it."""
+    pending = {f"lab-{role}" for role in roles if role_kind(role) == "source"}
+    try:
+        async with asyncio.timeout(PLAYERS_TIMEOUT_S):
+            while pending:
+                players: list[dict[str, Any]] = await client.send_command("players/all")
+                for player in players:
+                    if player["name"] in pending and player["needs_setup"]:
+                        await _run_source_setup(client, player["player_id"])
+                        pending.discard(player["name"])
+                await asyncio.sleep(POLL_S)
+    except TimeoutError:
+        msg = f"sources not listed after {PLAYERS_TIMEOUT_S:.0f} s: {sorted(pending)}"
+        raise RuntimeError(msg) from None
+
+
+async def _run_source_setup(client: MusicAssistantClient, player_id: str) -> None:
+    """Answer a source's setup flow with SOURCE_SETUP_VALUES; abort and raise on anything else."""
+    step = await client.send_command("config/players/setup", player_id=player_id)
+    while step["type"] == "form":
+        values = SOURCE_SETUP_VALUES.get(step["step_id"])
+        if values is None or step.get("errors"):
+            await client.send_command("config/flows/abort", flow_id=step["flow_id"])
+            msg = f"source {player_id} setup stopped at an unexpected step: {step}"
+            raise RuntimeError(msg)
+        step = await client.send_command(
+            "config/flows/submit", flow_id=step["flow_id"], values=values
+        )
+    if step["type"] != "finish":
+        msg = f"source {player_id} setup did not finish: {step}"
+        raise RuntimeError(msg)
 
 
 async def _add_music_folder(client: MusicAssistantClient) -> str:

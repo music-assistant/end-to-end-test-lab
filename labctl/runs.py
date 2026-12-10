@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from labctl import hardware
+from labctl.analyze import SOURCE_TONE_HZ
 from labctl.config import PLAYER_KINDS, REPO_ROOT, LabConfig
 from labctl.devices import to_env
 from labctl.refs import Checkout
@@ -295,6 +296,9 @@ def render_compose(
         if role_kind(role) == "sendspin":
             services[role] = _sendspin_service(run, role)
             continue
+        if role_kind(role) == "source":
+            services[role] = _source_service(run, role)
+            continue
         fifo_volume = f"{role}-fifo"
         volumes[fifo_volume] = {}
         services[f"{role}-pacer"] = _pacer_service(run, role, fifo_volume)
@@ -491,7 +495,9 @@ def teardown(run: Run) -> None:
     (run.dir / "ma.log").write_text(_compose(run, "logs", "--no-color", "--no-log-prefix", "ma"))
     if run.roles:
         # exit status first: a crashed player logs nothing about its death
-        pacers = [f"{role}-pacer" for role in run.roles if role_kind(role) != "sendspin"]
+        pacers = [
+            f"{role}-pacer" for role in run.roles if role_kind(role) not in ("sendspin", "source")
+        ]
         status = _compose(run, "ps", "-a", "--format", "{{.Name}} {{.Status}}", *run.roles, *pacers)
         logs = _compose(run, "logs", "--no-color", "-t", *run.roles, *pacers)
         (run.dir / "players.log").write_text(status + logs)
@@ -634,6 +640,23 @@ def _sendspin_service(run: Run, role: str) -> dict[str, Any]:
         "image": PLAYERS_IMAGE,
         "command": sendspin_command(role, service_host(run, "ma"), run.identity_scope),
         "volumes": [f"{run.captures_dir}:/captures"],
+        "stop_grace_period": f"{STOP_TIMEOUT_S}s",
+    }
+
+
+def _source_service(run: Run, role: str) -> dict[str, Any]:
+    """Sendspin audio source `lab-<role>` that streams the source tone while the server listens."""
+    return {
+        "image": PLAYERS_IMAGE,
+        "command": [
+            "lab-source",
+            "--server",
+            service_host(run, "ma"),
+            "--name",
+            f"lab-{role}",
+            "--frequency",
+            str(SOURCE_TONE_HZ),
+        ],
         "stop_grace_period": f"{STOP_TIMEOUT_S}s",
     }
 

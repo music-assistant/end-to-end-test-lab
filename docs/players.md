@@ -5,12 +5,12 @@ on 2026-10-27 against `dev` at 291ddf91 (nightly 2.11.0.dev2026102704 base) with
 `lab run --ref dev` (the smoke test on every kind) and `lab run --ref dev --providers <domain>`
 (the provider's journey).
 
-All roles except Sendspin write 48 kHz 16-bit stereo into a FIFO at `/fifo/pcm` on a per-role
-volume. A `<role>-pacer` sidecar (`lab-pacer --input /fifo/pcm`) creates the FIFO, stamps every
-read and is the player's `depends_on` with `service_healthy` (healthy once the FIFO exists), so
-compose stops the player first and the pacer finalizes after the last bytes. Bootstrap sets every
-player that has volume control to 100 (unity gain): AirPlay starts at 20 and the Snapcast
-builtin server at 25, which puts the tone below the analyzer's -60 dB silence floor.
+All roles except Sendspin and the source write 48 kHz 16-bit stereo into a FIFO at `/fifo/pcm` on a
+per-role volume. A `<role>-pacer` sidecar (`lab-pacer --input /fifo/pcm`) creates the FIFO, stamps
+every read and is the player's `depends_on` with `service_healthy` (healthy once the FIFO exists),
+so compose stops the player first and the pacer finalizes after the last bytes. Bootstrap sets every
+player that has volume control to 100 (unity gain): AirPlay starts at 20 and the Snapcast builtin
+server at 25, which puts the tone below the analyzer's -60 dB silence floor.
 
 Evidence: tone A (`a1t1`, 433.6 Hz, -12 dBFS) played on each role of one all-roles run
 (20261027-095037-2c09), 8 s of play then stop. "After play" is the first tone sample after the
@@ -151,6 +151,26 @@ Did not work as well:
 - `fifo` output instead of `pipe` (MPD paces itself, pacer without rate limit): 0.0 to 0.07 s after
   stop, but one of two plays had a 0.09 s `unknown` window inside the tone. That output drops data
   when the FIFO is full, so a capture can lose audio; kept the lossless pipe output.
+
+## source
+
+`lab-source --server ma --name lab-source-1 --frequency 1535.15625` (`images/players/lab-source`,
+built in the players image on a pinned sendspin-cpp commit). A Sendspin client with only the source
+role, no player: it dials `ws://ma:8927/sendspin` itself (no mDNS, no inbound connections), again
+every 5 s while it is not connected. While the server has its input open, it streams a sine at
+-20 dBFS as PCM 48 kHz 16-bit stereo. The analyzer names that tone `source` (`SOURCE_TONE_HZ` in
+`labctl/analyze.py`, 117 Hz from the nearest library tone). It reports no signal, so line-in
+autostart and autostop never act. Its client id is random per container start.
+
+Bootstrap approves it through its setup flow (`config/players/setup`): `approve_device_source` with
+`connect_method = unpaired_with_input`, then `source_autostart` off. A check plays it on a player
+with `players/cmd/select_source` and its uri from `music/live_sources`, and stops it with
+`players/cmd/stop`: a queue stop leaves a source playing. It has no capture or pacer and is never a
+test's `role`; the `source` fixture hands it to `source_plays` and skips that test in a run without
+it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it. Verified on 2026-12-10 against
+`dev` (runs 20261210-143016-3cb8, 20261210-143156-3763 and 20261210-144529-923e): the tone is
+heard 1.0 s after the select on `sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays
+connected through a whole streams gate.
 
 # Bench devices
 
