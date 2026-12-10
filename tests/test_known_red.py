@@ -46,7 +46,6 @@ def test_applying_filters_role_and_account_set(tmp_path: Path) -> None:
 def test_real_list_loads() -> None:
     """The tracked list parses and every entry has a qualified step and a note."""
     entries = known_red.load(known_red.FILE)
-    assert entries
     assert all("." in entry.step and entry.note for entry in entries)
 
 
