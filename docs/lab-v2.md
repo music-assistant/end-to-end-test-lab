@@ -70,9 +70,9 @@ people own its devices, and prefers protocols that many brands share over a sing
 
 | Level | Providers | What the lab does |
 |---|---|---|
-| Every night | airplay, sendspin, sonos, chromecast, dlna, wiim, squeezelite and snapcast (virtual), the sync and universal groups, hass_players (on a HAOS) | Real devices where brands behave differently, virtual players for the logic |
+| Every night | airplay, sendspin, sonos, chromecast, dlna, wiim, squeezelite, snapcast and mpd (virtual), sync_group and universal_group, hass_players (on a HAOS) | Real devices where brands behave differently, virtual players for the logic |
 | Now and then | heos, bluesound, sonos_s1 | One device each, for a PR on that provider and before a release |
-| Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku, yandex_station, amplipi, msx_bridge, mpd | No bench devices: the codeowner tests, and the lab runs the generic gates |
+| Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku_media_assistant, yandex_station, amplipi | No bench devices: the codeowner tests, and the lab runs the generic gates |
 
 This is where the benches are heading. The [PR gate](pr-gate.md) lists what the lab covers today: a
 provider moves there once a bench has registered its device and a device run on it passes.

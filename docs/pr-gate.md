@@ -20,7 +20,7 @@ players the areas run on.
 | `helpers/playlists.py` | `library`, `streams` |
 | `controllers/storage/**` | `library` |
 | `helpers/hls.py` | `music:bbc_sounds`, `music:nicovideo` (no lab area) |
-| `providers/sync_group/**`, `providers/universal_group/**`, `providers/universal_player/**`, `controllers/config/players.py` | `players` |
+| `providers/sync_group/**`, `providers/universal_group/**`, `controllers/config/players.py` | `players` |
 | `providers/squeezelite/sendspin_bridge.py`, `providers/squeezelite/bridge_*.py` | `--providers squeezelite`, `bridge`, `players` |
 | `providers/snapcast/ma_stream.py` | `--providers snapcast`, `streams` |
 | `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams` |
@@ -36,7 +36,7 @@ players the areas run on.
 | `providers/snapcast/**` | `--providers snapcast` |
 | `providers/mpd/**` | `--providers mpd` |
 | `providers/{chromecast,sonos,wiim}/**` | device run on the matching bench device: `lab run --ref pr/<n> --providers <id>` with `nestmini-1`, `sonos-1` or `wiim-1`; `lab hw status` lists the registry |
-| `providers/{alexa,amplipi,bluesound,bose_soundtouch,fully_kiosk,hass_players,heos,local_audio,msx_bridge,musiccast,raumfeld,roku_media_assistant,samsung_wam,sonos_s1,yandex_station}/**` | no lab coverage, write that in the PR |
+| `providers/{alexa,amplipi,bluesound,bose_soundtouch,fully_kiosk,hass_players,heos,local_audio,musiccast,raumfeld,roku_media_assistant,samsung_wam,sonos_s1,yandex_station}/**` | no lab coverage, write that in the PR |
 | `providers/<name>/**` of type `music` | music run on the matching frozen set: `lab run --ref pr/<n> --providers <domain>` with `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz` or `deezer`. Other music providers have no lab coverage. |
 | `providers/<name>/**` of type `plugin` | no lab area |
 | `models/**` | every area and player journey: `lab run --ref pr/<n> --all` |
