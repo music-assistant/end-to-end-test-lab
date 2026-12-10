@@ -74,6 +74,9 @@ MAX_SEEK_END_S = 35.0
 POSITION_SETTLE_S = 3.0
 # reports are whole seconds and the server interpolates between them; #6839 overshot by tens of s
 END_POSITION_TOLERANCE_S = 1.0
+# a player that needs complete files can get a track of whole seconds as a file one second
+# longer, filled with silence (the server's `declared_frames`); the album tones are 10.000 s
+FILE_PADDING_S = 1.0
 FRESH_READ_S = 2.0
 MAX_FRESH_ELAPSED_S = 5.0
 
@@ -121,7 +124,9 @@ async def bench_album(ctx: CheckContext, device: str) -> None:
             ctx.record_property("album_end_state", queue_field(event, "state"))
             elapsed = float(queue_field(event, "elapsed_time"))
             ctx.record_property("album_end_elapsed_s", round(elapsed, 1))
-            assert elapsed <= last_s, f"elapsed {elapsed:.1f} s at the end of a {last_s} s track"
+            assert elapsed <= last_s + FILE_PADDING_S + END_POSITION_TOLERANCE_S, (
+                f"elapsed {elapsed:.1f} s at the end of a {last_s} s track"
+            )
 
         with ctx.step("now_playing_matches", ALBUM_ISSUES):
             expected = title(ctx, ALBUM[1])
