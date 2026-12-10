@@ -1,8 +1,9 @@
 """Power sockets of bench devices: on while a lease needs them, off once they are idle.
 
 labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <socket>` and
-remembers what it switched. After a restart it counts the sockets of the leases it had granted as
-on, and every socket as just used, so one that stays unused goes off after `idle_off_min`.
+remembers what it switched, and it sends a failed `on` again while a lease needs the socket. After
+a restart it knows no socket to be on, so the sockets of granted leases go on again, and it counts
+every socket as just used, so one that stays unused goes off after `idle_off_min`.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import signal
 import time
@@ -26,6 +28,8 @@ COMMAND = Path("/etc/lab/power")
 COMMAND_TIMEOUT_S = 30.0
 # how long a power cycle keeps a device off
 CYCLE_PAUSE_S = 5.0
+# how long after a failed on a socket that a lease needs gets the next one
+RETRY_S = 60.0
 LOGGER = logging.getLogger(__name__)
 
 
@@ -43,6 +47,8 @@ class Power:
         self._off: set[str] = set()
         # sockets with an on still to finish; their devices boot from when it does
         self._switching: set[str] = set()
+        # sockets whose last on failed, with when they get the next one
+        self._retry: dict[str, float] = {}
         # when a granted lease last needed each socket
         self._used: dict[str, float] = {}
         # one command per socket at a time, in the order they were asked for
@@ -63,24 +69,22 @@ class Power:
         self._on = {socket: on for socket, on in self._on.items() if socket in sockets}
         self._off &= sockets
 
-    def assume_on(self, names: Iterable[str]) -> None:
-        """Count the sockets of these lease names as on and booted, as after a restart."""
-        booted = self._clock() - self._config.boot_s
-        for socket in self._sockets_of(names):
-            self._on.setdefault(socket, booted)
-
     def update(self, names: Iterable[str]) -> None:
         """Switch the sockets for the names the granted leases hold now.
 
-        A socket they need that is not known to be on goes on, and one that no lease needed for
-        `idle_off_min` goes off. The commands run in the background.
+        A socket they need goes on when it is not known to be on, and again `RETRY_S` after an on
+        failed; one that no lease needed for `idle_off_min` goes off. The commands run in the
+        background.
         """
         now = self._clock()
         needed = self._sockets_of(names)
         for socket in needed:
             self._used[socket] = now
-            if socket not in self._on:
-                self._on[socket] = now
+            if socket not in self._switching and (
+                socket not in self._on or now >= self._retry.get(socket, math.inf)
+            ):
+                # a retry keeps the first try's time, so failing ones do not keep a lease waiting
+                self._on.setdefault(socket, now)
                 self._off.discard(socket)
                 self._switching.add(socket)
                 self._spawn("on", socket)
@@ -148,8 +152,12 @@ class Power:
             failure = await _run([str(COMMAND), action, socket])
             if action == "on":
                 self._switching.discard(socket)
-                if socket in self._on:
-                    self._on[socket] = self._clock()
+                if failure is None:
+                    self._retry.pop(socket, None)
+                    if socket in self._on:
+                        self._on[socket] = self._clock()
+                else:
+                    self._retry[socket] = self._clock() + RETRY_S
         if failure is None:
             LOGGER.info("switched socket %s %s", socket, action)
             return None

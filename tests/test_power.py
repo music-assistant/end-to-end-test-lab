@@ -103,22 +103,22 @@ async def test_shared_socket_stays_on_while_any_device_on_it_is_leased(
 async def test_after_a_restart_unused_sockets_go_off_after_the_idle_time(
     power_command: Path,
 ) -> None:
-    """After a restart every socket counts as just used, and those of granted leases as booted."""
+    """After a restart every socket counts as just used; those of granted leases go on again."""
     clock = FakeClock()
     clock.now = 1000
     power = bench(clock)
-    power.assume_on([WIIM])
     power.update([WIIM])
-    assert power.booting([WIIM]) == 0
+    await power.drain()
+    assert power.booting([WIIM]) == 90
     clock.now = 1000 + 29 * 60
     power.update([WIIM, CHARGER_A])
     await power.drain()
-    assert _calls(power_command) == ["on 5"]
+    assert _calls(power_command) == ["on 4", "on 5"]
 
     clock.now = 1000 + 30 * 60
     power.update([WIIM, CHARGER_A])
     await power.drain()
-    assert sorted(_calls(power_command)) == ["off 1", "off 2", "on 5"]
+    assert sorted(_calls(power_command)[2:]) == ["off 1", "off 2"]
 
 
 async def test_reload_counts_a_new_socket_as_used_and_forgets_a_removed_one(
@@ -141,20 +141,46 @@ async def test_reload_counts_a_new_socket_as_used_and_forgets_a_removed_one(
     assert _calls(power_command) == ["off 6"]
 
 
-async def test_failing_command_is_logged_and_the_lease_proceeds(
+async def test_failed_on_is_logged_and_sent_again_while_needed(
     power_command: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A command that fails only logs a warning: the socket counts as on and is not retried."""
-    _script(power_command, "echo 'no socket 4' >&2\nexit 1")
-    power = bench(FakeClock())
+    """A failed on is logged and sent again every RETRY_S while a lease needs the socket.
+
+    The lease goes ahead after boot_s from the first try; the boot counts anew once an on works.
+    """
+    down = power_command.with_name("down")
+    down.touch()
+    _script(power_command, f"[ -e {down} ] && {{ echo 'no socket 4' >&2; exit 1; }}\nexit 0")
+    clock = FakeClock()
+    power = bench(clock)
     power.update([WIIM])
     await power.drain()
+    clock.now = 59
     power.update([WIIM])
     await power.drain()
+    assert _calls(power_command) == ["on 4"]
     assert [record.message for record in caplog.records] == [
         "switching socket 4 on failed: no socket 4"
     ]
-    assert power.booting([WIIM]) == 90
+
+    clock.now = 60
+    power.update([])
+    await power.drain()
+    assert _calls(power_command) == ["on 4"]
+    power.update([WIIM])
+    await power.drain()
+    assert _calls(power_command) == ["on 4", "on 4"]
+    assert power.booting([WIIM]) == 30
+
+    down.unlink()
+    clock.now = 120
+    power.update([WIIM])
+    await power.drain()
+    clock.now = 180
+    power.update([WIIM])
+    await power.drain()
+    assert _calls(power_command) == ["on 4", "on 4", "on 4"]
+    assert power.booting([WIIM]) == 30
 
 
 async def test_hanging_command_times_out(

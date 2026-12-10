@@ -193,10 +193,10 @@ async def test_device_lease_waits_for_its_boot(config: BrokerConfig, power_comma
     assert _calls(power_command) == ["on 4"]
 
 
-async def test_restart_keeps_granted_devices_warm(
+async def test_restart_switches_granted_devices_on_again(
     config: BrokerConfig, power_command: Path
 ) -> None:
-    """After a restart, the devices of leases granted before it are on and booted."""
+    """After a restart, the sockets of leases granted before it go on again, and devices boot."""
     power = PowerConfig(boot_s=60)
     devices = {"wiim-1": Device("wiim", "WiiM Pro", ("4",))}
     broker = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
@@ -215,10 +215,10 @@ async def test_restart_keeps_granted_devices_warm(
             "acquire", owner="marcel", ref="dev", names=["device:wiim-1"], parent=session["id"]
         )
         assert run["position"] == 0
-        assert "booting_s" not in run
+        assert 0 < run["booting_s"] <= 60
     finally:
         await restarted.stop()
-    assert _calls(power_command) == ["on 4"]
+    assert _calls(power_command) == ["on 4", "on 4"]
 
 
 async def test_power_cycle_only_for_what_the_lease_holds(

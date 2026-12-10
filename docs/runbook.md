@@ -595,10 +595,10 @@ sonos-1 = { provider = "sonos", name = "Office Sonos" }   # no power: always on,
 
 - `power` lists the sockets a device needs, as ids labd passes to the command as they are. A device may need several sockets (a stereo pair), and one socket may feed several devices (a USB charger). `power` without a `[power]` table is a config error. `lab reload` picks up a change, and `lab hw status` lists each device's sockets.
 - When a lease with `device:<id>` is granted, for a session or a run, labd switches on every socket of its devices that it does not know to be on. The lease holds the device from then on, but its holder waits until all those sockets have been on for `boot_s`, counted from when the command finished: `lab run` prints `devices powered on, waiting <n> s for them to boot`, and a session gets `booting {in_s}` before `ready`. A device that is on already costs no wait.
-- A socket goes off once no granted lease has held a device on it for `idle_off_min`. labd cannot read a socket's state. After a restart it counts the sockets of the leases granted before it as on and booted, and every socket as just used, so nothing goes off right away and an unused socket goes off after the idle time.
+- A socket goes off once no granted lease has held a device on it for `idle_off_min`. labd cannot read a socket's state. After a restart it switches the sockets of the leases granted before it on again, so their devices count as booting once more, and it counts every socket as just used, so nothing goes off right away and an unused socket goes off after the idle time.
 - `lab hw power-cycle <device>`, in a session that holds `device:<id>`: labd switches the device's sockets off, and on again after 5 s, and the command returns once `boot_s` has passed. Use it to recover a hung device, or to test how MA handles a device that drops and comes back. A device without `power`, or on a socket that also feeds a device another lease holds, is refused, and a failing command fails it.
 
-The command runs as labd's user (`lab`), which may execute it but not write it (keep it owned by root), and exits 0 once the socket is switched; on a failure, its stderr goes to labd's log. labd kills it, with any process it started, after 30 s, and never holds up other requests for it: a failure or timeout is logged as a warning and the lease goes ahead. It must be idempotent: labd switches on a socket it does not know to be on, which may be on already. It sits outside the lab config on purpose: `lab.toml` is on the volume every session can write, so the command must accept only the bench's own socket ids. For example, through a webhook of a home automation system:
+The command runs as labd's user (`lab`) and exits 0 once the socket is switched, or once the system that switches it has accepted the request; on a failure, its stderr goes to labd's log. labd kills it, with any process it started, after 30 s, and never holds up other requests for it: a failure or timeout is logged as a warning and the lease goes ahead, and labd sends a failed `on` again every minute while a lease needs the socket. It must be idempotent: labd switches on a socket it does not know to be on, which may be on already. It sits outside the lab config on purpose: `lab.toml` is on the volume every session can write, so the command must accept only the bench's own socket ids. For example, through a webhook of a home automation system:
 
 ```sh
 #!/bin/sh
@@ -610,6 +610,8 @@ esac
 exec curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' \
   -d "{\"socket\": \"$2\", \"state\": \"$1\"}" https://automation.example/api/webhook/lab-power
 ```
+
+A webhook only tells labd that the request arrived: Home Assistant answers one before its automation runs, also while that automation is not loaded yet because Home Assistant is starting. A socket that did not switch then goes unnoticed; `lab hw power-cycle <device>` switches it again.
 
 ## Maintenance
 

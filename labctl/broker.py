@@ -72,10 +72,7 @@ class Broker:
     async def start(self) -> None:
         """Reload persisted state and start listening."""
         if self._config.state_file.exists():
-            state = json.loads(self._config.state_file.read_text())
-            self._manager.load(state)
-            # labd switched their sockets on before it restarted
-            self._power.assume_on(name for lease in state["leases"] for name in lease["names"])
+            self._manager.load(json.loads(self._config.state_file.read_text()))
         self._server = await asyncio.start_unix_server(self._handle, path=self._config.socket)
         self._sweeper = asyncio.create_task(self._sweep_loop())
 
