@@ -1,9 +1,9 @@
 """Power sockets of bench devices: on while a lease needs them, off once they are idle.
 
-labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <socket>` and
-remembers what it switched, and it sends a failed `on` again while a lease needs the socket. After
-a restart it knows no socket to be on, so the sockets of granted leases go on again, and it counts
-every socket as just used, so one that stays unused goes off after `idle_off_min`.
+labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <socket>`, remembers
+what it switched, and sends a command that failed again while it is still wanted. After a restart
+it knows no socket to be on, so the sockets of granted leases go on again, and it counts every
+socket as just used, so one that stays unused goes off after `idle_off_min`.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ COMMAND = Path("/etc/lab/power")
 COMMAND_TIMEOUT_S = 30.0
 # how long a power cycle keeps a device off
 CYCLE_PAUSE_S = 5.0
-# how long after a failed on a socket that a lease needs gets the next one
+# how long after a failed command a socket gets it again, while it is still wanted
 RETRY_S = 60.0
 LOGGER = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class Power:
         self._off: set[str] = set()
         # sockets with an on still to finish; their devices boot from when it does
         self._switching: set[str] = set()
-        # sockets whose last on failed, with when they get the next one
+        # sockets whose last command failed, with when they get it again
         self._retry: dict[str, float] = {}
         # when a granted lease last needed each socket
         self._used: dict[str, float] = {}
@@ -72,9 +72,9 @@ class Power:
     def update(self, names: Iterable[str]) -> None:
         """Switch the sockets for the names the granted leases hold now.
 
-        A socket they need goes on when it is not known to be on, and again `RETRY_S` after an on
-        failed; one that no lease needed for `idle_off_min` goes off. The commands run in the
-        background.
+        A socket they need goes on when it is not known to be on, and one that no lease needed for
+        `idle_off_min` goes off. A command that failed is sent again `RETRY_S` later while it is
+        still wanted. The commands run in the background.
         """
         now = self._clock()
         needed = self._sockets_of(names)
@@ -90,7 +90,12 @@ class Power:
                 self._spawn("on", socket)
         idle_s = self._config.idle_off_min * 60
         for socket, used in self._used.items():
-            if socket not in needed and socket not in self._off and now - used >= idle_s:
+            if (
+                socket not in needed
+                and socket not in self._off
+                and now - used >= idle_s
+                and now >= self._retry.get(socket, now)
+            ):
                 self._on.pop(socket, None)
                 self._off.add(socket)
                 self._spawn("off", socket)
@@ -123,8 +128,8 @@ class Power:
             msg = f"{name} is not on a power socket"
             raise ValueError(msg)
         for socket in sockets:
-            # known on, so nothing else switches it during the cycle
-            self._on.setdefault(socket, self._clock())
+            # on from now: nothing else switches it during the cycle, and its devices boot anew
+            self._on[socket] = self._clock()
             self._off.discard(socket)
             self._switching.add(socket)
         failed = await asyncio.gather(*(self._switch("off", socket) for socket in sockets))
@@ -150,14 +155,17 @@ class Power:
         """Run the command for one socket; return the failure, also logged, or None."""
         async with self._locks[socket]:
             failure = await _run([str(COMMAND), action, socket])
+            if failure is None:
+                self._retry.pop(socket, None)
+            else:
+                self._retry[socket] = self._clock() + RETRY_S
             if action == "on":
                 self._switching.discard(socket)
-                if failure is None:
-                    self._retry.pop(socket, None)
-                    if socket in self._on:
-                        self._on[socket] = self._clock()
-                else:
-                    self._retry[socket] = self._clock() + RETRY_S
+                if failure is None and socket in self._on:
+                    self._on[socket] = self._clock()
+            elif failure is not None:
+                # not known to be off, so a later sweep sends the off again
+                self._off.discard(socket)
         if failure is None:
             LOGGER.info("switched socket %s %s", socket, action)
             return None

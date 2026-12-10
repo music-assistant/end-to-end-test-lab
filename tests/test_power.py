@@ -183,6 +183,30 @@ async def test_failed_on_is_logged_and_sent_again_while_needed(
     assert power.booting([WIIM]) == 30
 
 
+async def test_failed_off_is_sent_again_while_idle(power_command: Path) -> None:
+    """An idle off that failed is sent again RETRY_S later while no lease needs the socket."""
+    down = power_command.with_name("down")
+    down.touch()
+    _script(power_command, f'[ "$1" = off ] && [ -e {down} ] && exit 1\nexit 0')
+    clock = FakeClock()
+    power = bench(clock)
+    power.update([WIIM])
+    clock.now = 30 * 60
+    power.update([])
+    await power.drain()
+    clock.now = 30 * 60 + 59
+    power.update([])
+    await power.drain()
+    assert _calls(power_command, "4") == ["on 4", "off 4"]
+
+    down.unlink()
+    clock.now = 30 * 60 + 60
+    power.update([])
+    power.update([])
+    await power.drain()
+    assert _calls(power_command, "4") == ["on 4", "off 4", "off 4"]
+
+
 async def test_hanging_command_times_out(
     power_command: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -226,6 +250,25 @@ async def test_failing_power_cycle_reports(
     power = bench(FakeClock())
     assert await power.cycle(WIIM) == ["switching socket 4 off failed: busy"]
     assert _calls(power_command) == ["off 4", "on 4"]
+
+
+async def test_cycle_whose_on_failed_counts_the_device_as_booting(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a cycle whose on failed, a warm device counts as booting from the cycle."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    down = power_command.with_name("down")
+    _script(
+        power_command, f'[ "$1" = on ] && [ -e {down} ] && {{ echo down >&2; exit 1; }}\nexit 0'
+    )
+    clock = FakeClock()
+    power = bench(clock)
+    power.update([WIIM])
+    await power.drain()
+    clock.now = 600
+    down.touch()
+    assert await power.cycle(WIIM) == ["switching socket 4 on failed: down"]
+    assert power.booting([WIIM]) == 90
 
 
 def _script(command: Path, body: str) -> None:
