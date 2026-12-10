@@ -167,10 +167,11 @@ Bootstrap approves it through its setup flow (`config/players/setup`): `approve_
 with `players/cmd/select_source` and its uri from `music/live_sources`, and stops it with
 `players/cmd/stop`: a queue stop leaves a source playing. It has no capture or pacer and is never a
 test's `role`; the `source` fixture hands it to `source_plays` and skips that test in a run without
-it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it. Verified on 2026-12-10 against
-`dev` (runs 20261210-143016-3cb8, 20261210-143156-3763 and 20261210-144529-923e): the tone is
-heard 1.0 s after the select on `sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays
-connected through a whole streams gate.
+it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it, also when `--providers` picks
+their players. Verified on 2026-12-10 against `dev` (runs 20261210-143016-3cb8,
+20261210-143156-3763 and 20261210-144529-923e): the tone is heard 1.0 s after the select on
+`sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays connected through a whole streams
+gate.
 
 # Bench devices
 

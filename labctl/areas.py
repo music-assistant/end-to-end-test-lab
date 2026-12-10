@@ -138,9 +138,14 @@ def gate_roles(areas: tuple[str, ...]) -> tuple[str, ...]:
     roles: list[str] = []
     for area in (CORE_AREA, *areas):
         roles += [role for role in AREA_ROLES[area] if role not in roles]
-    if any(area in SOURCE_AREAS for area in areas):
-        roles.append(SOURCE_ROLE)
-    return tuple(roles)
+    return with_source(tuple(roles), areas)
+
+
+def with_source(roles: tuple[str, ...], areas: Iterable[str]) -> tuple[str, ...]:
+    """Return `roles` with the audio source added when one of `areas` plays it."""
+    if SOURCE_ROLE in roles or not any(area in SOURCE_AREAS for area in areas):
+        return roles
+    return (*roles, SOURCE_ROLE)
 
 
 def all_roles() -> tuple[str, ...]:
