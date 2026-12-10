@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 FLOW_ISSUES = ("#4560", "#6570", "#6353")
 FLOW_NEXT_ISSUES = ("server#7147",)
 CROSSFADE_ISSUES = ("#4285", "#6440")
+FLOW_CROSSFADE_ISSUES = (*CROSSFADE_ISSUES, "server#8603")
 SEEK_ISSUES = ("#6798", "#6181")
 ELAPSED_ISSUES = ("#5813", "#3704")
 END_POSITION_ISSUES = ("#6839",)
@@ -237,60 +238,19 @@ async def flow_next_skips_one(ctx: CheckContext, role: str) -> None:
 @check
 async def crossfade_overlap(ctx: CheckContext, role: str) -> None:
     """Check a 4 s standard crossfade overlaps two tracks with no gap and no skip."""
-    queue_id = ctx.player_id(role)
-    first, second = CROSSFADE_PAIR
-    previous = await _save_queue_settings(
-        ctx, {CROSSFADE_DURATION: CROSSFADE_S, CROSSFADE_MODE: STANDARD_CROSSFADE}
-    )
+    await _crossfade_overlaps(ctx, role, CROSSFADE_ISSUES)
+
+
+@check
+async def flow_crossfade_overlap(ctx: CheckContext, role: str) -> None:
+    """Check a 4 s standard crossfade in a flow stream overlaps two tracks, no gap, no skip."""
+    with ctx.step("flow_mode_set", FLOW_CROSSFADE_ISSUES):
+        restore = await set_flow_mode(ctx, role, True)
     try:
-        await _set_crossfade(ctx, queue_id, True)
-        started = await play(ctx, queue_id, CROSSFADE_PAIR, CROSSFADE_ISSUES)
-        with ctx.step("advances", CROSSFADE_ISSUES):
-            await ctx.events.wait_for(
-                EventType.QUEUE_UPDATED,
-                queue_playing(queue_id, 1),
-                duration(ctx, first) + ADVANCE_MARGIN_S,
-                since=started,
-            )
-        await asyncio.sleep(LISTEN_AFTER_FADE_S)
-
-        capture = ctx.capture(role)
-        timeline = [seg for seg in capture.timeline() if seg.t1 > started]
-        runs = tone_runs(timeline, CROSSFADE_PAIR)
-        heard = describe(tone_runs(timeline, (*CROSSFADE_PAIR, "mixed")), started)
-        with ctx.step("overlaps", CROSSFADE_ISSUES):
-            # the end and start chirps can split one crossfade into several mixed spans
-            fades = [
-                fade
-                for fade in capture.overlaps()
-                if fade.t1 > started and (fade.outgoing, fade.incoming) == CROSSFADE_PAIR
-            ]
-            assert fades, f"no {first} -> {second} crossfade; heard {heard}"
-            fade_s = fades[-1].t1 - fades[0].t0
-            ctx.record_property("crossfade_s", round(fade_s, 2))
-            assert MIN_OVERLAP_S <= fade_s <= MAX_OVERLAP_S, (
-                f"crossfade of {fade_s:.1f} s, expected {MIN_OVERLAP_S} to {MAX_OVERLAP_S} s"
-            )
-
-        outgoing = [run for run in runs if run.kind == first]
-        incoming = [run for run in runs if run.kind == second]
-        with ctx.step("no_gap", CROSSFADE_ISSUES):
-            assert outgoing and incoming, f"heard {heard}"
-            gaps = [
-                seg
-                for seg in silences(timeline, outgoing[-1].t1, incoming[0].t0)
-                if seg.duration >= MAX_TONE_GAP_S
-            ]
-            assert not gaps, f"silence between the tracks: {describe(gaps, started)}"
-
-        with ctx.step("no_skip", CROSSFADE_ISSUES):
-            assert incoming[0].duration >= MIN_INCOMING_S, (
-                f"{second} played {incoming[0].duration:.1f} s; heard {heard}"
-            )
+        await _crossfade_overlaps(ctx, role, FLOW_CROSSFADE_ISSUES, flow=True)
     finally:
-        await stop(ctx, queue_id)
-        await _set_crossfade(ctx, queue_id, False)
-        await _save_queue_settings(ctx, previous)
+        if restore is not None:
+            await set_flow_mode(ctx, role, restore)
 
 
 @check
@@ -659,11 +619,13 @@ async def _flow_settings(ctx: CheckContext, player_id: str) -> dict[str, str | b
     return flow_settings(config["values"])
 
 
-async def _record_flow_mode(ctx: CheckContext, queue_id: str) -> None:
-    """Record whether the server streams the queue in flow mode."""
+async def _record_flow_mode(ctx: CheckContext, queue_id: str) -> bool:
+    """Record and return whether the server streams the queue in flow mode."""
     # the server sets the flag once the flow stream starts, without a queue update to clients
     queue = await ctx.client.send_command("player_queues/get", queue_id=queue_id)
-    ctx.record_property("flow_mode", bool(queue and queue["flow_mode"]))
+    flow_mode = bool(queue and queue["flow_mode"])
+    ctx.record_property("flow_mode", flow_mode)
+    return flow_mode
 
 
 async def _stays_stopped(ctx: CheckContext, queue_id: str, ended: float) -> None:
@@ -688,6 +650,70 @@ def _tones_after(ctx: CheckContext, role: str, after: float) -> list[Segment]:
         for seg in ctx.capture(role).timeline()
         if seg.kind in tone_ids and seg.t0 >= after and seg.duration >= TAIL_TONE_S
     ]
+
+
+async def _crossfade_overlaps(
+    ctx: CheckContext, role: str, issues: tuple[str, ...], *, flow: bool = False
+) -> None:
+    """Crossfade the pair and check overlap, gap and skip; with `flow`, in one flow stream."""
+    queue_id = ctx.player_id(role)
+    first, second = CROSSFADE_PAIR
+    previous = await _save_queue_settings(
+        ctx, {CROSSFADE_DURATION: CROSSFADE_S, CROSSFADE_MODE: STANDARD_CROSSFADE}
+    )
+    try:
+        await _set_crossfade(ctx, queue_id, True)
+        started = await play(ctx, queue_id, CROSSFADE_PAIR, issues)
+        with ctx.step("advances", issues):
+            await ctx.events.wait_for(
+                EventType.QUEUE_UPDATED,
+                queue_playing(queue_id, 1),
+                duration(ctx, first) + ADVANCE_MARGIN_S,
+                since=started,
+            )
+        flow_mode = await _record_flow_mode(ctx, queue_id)
+        if flow:
+            with ctx.step("plays_as_flow", issues):
+                assert flow_mode, "the queue plays its tracks one by one, not as one flow stream"
+        await asyncio.sleep(LISTEN_AFTER_FADE_S)
+
+        capture = ctx.capture(role)
+        timeline = [seg for seg in capture.timeline() if seg.t1 > started]
+        runs = tone_runs(timeline, CROSSFADE_PAIR)
+        heard = describe(tone_runs(timeline, (*CROSSFADE_PAIR, "mixed")), started)
+        with ctx.step("overlaps", issues):
+            # the end and start chirps can split one crossfade into several mixed spans
+            fades = [
+                fade
+                for fade in capture.overlaps()
+                if fade.t1 > started and (fade.outgoing, fade.incoming) == CROSSFADE_PAIR
+            ]
+            assert fades, f"no {first} -> {second} crossfade; heard {heard}"
+            fade_s = fades[-1].t1 - fades[0].t0
+            ctx.record_property("flow_crossfade_s" if flow else "crossfade_s", round(fade_s, 2))
+            assert MIN_OVERLAP_S <= fade_s <= MAX_OVERLAP_S, (
+                f"crossfade of {fade_s:.1f} s, expected {MIN_OVERLAP_S} to {MAX_OVERLAP_S} s"
+            )
+
+        outgoing = [run for run in runs if run.kind == first]
+        incoming = [run for run in runs if run.kind == second]
+        with ctx.step("no_gap", issues):
+            assert outgoing and incoming, f"heard {heard}"
+            gaps = [
+                seg
+                for seg in silences(timeline, outgoing[-1].t1, incoming[0].t0)
+                if seg.duration >= MAX_TONE_GAP_S
+            ]
+            assert not gaps, f"silence between the tracks: {describe(gaps, started)}"
+
+        with ctx.step("no_skip", issues):
+            assert incoming[0].duration >= MIN_INCOMING_S, (
+                f"{second} played {incoming[0].duration:.1f} s; heard {heard}"
+            )
+    finally:
+        await stop(ctx, queue_id)
+        await _set_crossfade(ctx, queue_id, False)
+        await _save_queue_settings(ctx, previous)
 
 
 async def _save_queue_settings(ctx: CheckContext, values: dict[str, Any]) -> dict[str, Any]:

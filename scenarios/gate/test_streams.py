@@ -13,6 +13,7 @@ from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
     flow_continuous,
+    flow_crossfade_overlap,
     flow_next_skips_one,
     radio_403_rejected,
     radio_hls_plays,
@@ -47,9 +48,10 @@ RADIO_CHECKS: tuple[Check, ...] = (
     radio_hls_plays,
     radio_403_rejected,
 )
-# radio runs on slim only, to keep the gate within its time limit
+# radio runs on slim only, to keep the gate within its time limit; the flow crossfade too:
+# sendspin-1 plays every queue as one flow stream, which makes its crossfade_overlap the flow one
 JOURNEYS: dict[str, tuple[Check, ...]] = {
-    "slim-1": (*PLAYBACK_CHECKS, *RADIO_CHECKS),
+    "slim-1": (*PLAYBACK_CHECKS, flow_crossfade_overlap, *RADIO_CHECKS),
     "sendspin-1": PLAYBACK_CHECKS,
 }
 

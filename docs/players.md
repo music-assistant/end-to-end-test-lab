@@ -34,7 +34,8 @@ analyzer's peak for the tone segment. The mpd "after stop" is from 2026-10-29 wi
 arrived late stays at its play-at time, because the client cannot tell its own stall from a server
 that sent late; a fifth field in `.stamps` records how many ns late it arrived. Provider:
 builtin `sendspin`, nothing to set up; the client is auto-trusted through unpaired access. The
-player has no volume control, so bootstrap skips it.
+player has no volume control, so bootstrap skips it. The provider allows legacy clients by
+default, which leaves the player without enqueue: its only playback method is the flow stream.
 
 ## airplay
 

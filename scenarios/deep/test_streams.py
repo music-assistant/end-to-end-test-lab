@@ -10,6 +10,7 @@ from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
     flow_continuous,
+    flow_crossfade_overlap,
     flow_next_skips_one,
     radio_403_rejected,
     radio_hls_plays,
@@ -45,6 +46,11 @@ async def test_flow_next_skips_one(role: str, ctx: CheckContext) -> None:
 async def test_crossfade_overlap(role: str, ctx: CheckContext) -> None:
     """Two tracks crossfade with no gap and no skip."""
     await crossfade_overlap(ctx, role)
+
+
+async def test_flow_crossfade_overlap(role: str, ctx: CheckContext) -> None:
+    """Two tracks crossfade inside a flow stream with no gap and no skip."""
+    await flow_crossfade_overlap(ctx, role)
 
 
 async def test_seek_resumes(role: str, ctx: CheckContext) -> None:
