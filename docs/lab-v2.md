@@ -74,8 +74,8 @@ people own its devices, and prefers protocols that many brands share over a sing
 | Now and then | heos, bluesound, sonos_s1 | One device each, for a PR on that provider and before a release |
 | Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku, yandex_station, amplipi, msx_bridge, mpd | No bench devices: the codeowner tests, and the lab runs the generic gates |
 
-This is where the benches are heading. The [PR gate](pr-gate.md) lists what the lab covers today; a
-provider moves there once its devices are on a bench.
+This is where the benches are heading. The [PR gate](pr-gate.md) lists what the lab covers today: a
+provider moves there once a bench has registered its device and a device run on it passes.
 
 The numbers behind it, from December 2026: support issues of the last six months, and Home Assistant
 installations with the matching integration ([analytics](https://analytics.home-assistant.io)).
