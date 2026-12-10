@@ -20,6 +20,20 @@ RUN mkdir /snapcast && tar xzf /tmp/snapcast.tar.gz -C /snapcast --strip-compone
         -DBUILD_WITH_TREMOR=OFF -DBUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release \
     && make -C build -j4 snapclient
 
+# lab-source streams a test tone as a Sendspin audio source, built on a pinned sendspin-cpp
+FROM debian:trixie-slim AS lab-source
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:2303318d03096f1c113316e78a41a5ac6d03030c10b88241a0e85f8c0d4fa77b \
+    https://github.com/Sendspin/sendspin-cpp/archive/58c36622912498c62dd6a4a7f1ee5f091f8d7a14.tar.gz \
+    /tmp/sendspin-cpp.tar.gz
+COPY images/players/lab-source /lab-source
+RUN mkdir /sendspin-cpp && tar xzf /tmp/sendspin-cpp.tar.gz -C /sendspin-cpp --strip-components=1 \
+    && cmake -S /lab-source -B /lab-source/build -DSENDSPIN_CPP_DIR=/sendspin-cpp \
+        -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /lab-source/build -j4
+
 FROM debian:trixie-slim
 
 # gstreamer1.0-plugins-good carries the HTTP source and decoders gmediarender needs,
@@ -31,6 +45,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # the Debian package stays for its runtime libraries; /usr/local/bin shadows its binary
 COPY --from=snapclient /snapcast/bin/snapclient /usr/local/bin/snapclient
+COPY --from=lab-source /lab-source/build/lab-source /usr/local/bin/lab-source
 
 ENV VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \

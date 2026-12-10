@@ -9,6 +9,7 @@ import pytest
 
 from labctl.areas import AREA_ROLES
 from scenarios.checks.context import CheckContext
+from scenarios.checks.sources import source_plays
 from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
@@ -62,3 +63,9 @@ async def test_streams(role: str, ctx: CheckContext) -> None:
     for check in JOURNEYS[role]:
         await check(ctx, role)
     ctx.record_property("journey_s", round(time.time() - started, 1))
+
+
+@pytest.mark.roles("slim-1")
+async def test_source_plays(role: str, source: str, ctx: CheckContext) -> None:
+    """The run's Sendspin audio source plays on slim and stops."""
+    await source_plays(ctx, role, source)

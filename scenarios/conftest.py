@@ -15,7 +15,7 @@ import pytest
 from music_assistant_client import MusicAssistantClient
 
 from labctl.analyze import Capture, Manifest
-from labctl.areas import account_set_area
+from labctl.areas import SOURCE_ROLE, account_set_area
 from labctl.devices import Device, from_env, matches
 from scenarios.checks import known_red
 from scenarios.checks.context import CaptureLoader, CheckContext
@@ -210,6 +210,14 @@ async def players(
         if time.monotonic() > deadline:
             pytest.fail(f"player not available after {PLAYERS_TIMEOUT_S:.0f} s: {subject}")
         await asyncio.sleep(0.5)
+
+
+@pytest.fixture
+def source(run: LabRun) -> str:
+    """Return the run's audio source role; skip the test when the run did not boot it."""
+    if SOURCE_ROLE not in run.roles:
+        pytest.skip(f"role {SOURCE_ROLE} not in this run")
+    return SOURCE_ROLE
 
 
 @pytest.fixture

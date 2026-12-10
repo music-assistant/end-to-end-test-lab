@@ -17,6 +17,9 @@ WINDOW = 4096
 SILENCE_DB = -60.0
 # manifest tones sit at least 70 Hz apart; boundary windows and clock skew shift a few Hz
 TONE_TOLERANCE_HZ = 5.0
+# the tone the lab's Sendspin audio source streams; no library track plays it
+SOURCE_TONE = "source"
+SOURCE_TONE_HZ = 1535.15625
 # a window is silent when most of its RMS blocks (about 10 ms each at 4096) are below SILENCE_DB
 SILENCE_BLOCKS = 8
 # a second identified tone within this distance of the dominant one makes the window "mixed"
@@ -283,8 +286,8 @@ class Capture:
         """Classify the non-overlapping windows of the capture, from index `first` to `last`."""
         hann = sps.get_window("hann", window)
         gain = 2.0 / hann.sum()
-        freqs = np.array([track.freq_hz for track in self.manifest.tracks])
-        ids = [track.id for track in self.manifest.tracks]
+        freqs = np.array([*(track.freq_hz for track in self.manifest.tracks), SOURCE_TONE_HZ])
+        ids = [*(track.id for track in self.manifest.tracks), SOURCE_TONE]
         result: list[_Window] = []
         count = len(self.samples) // window
         for i in range(first, count if last is None else min(last, count)):

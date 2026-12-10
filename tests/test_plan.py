@@ -42,6 +42,12 @@ def test_areas_with_players() -> None:
     assert (spec.purpose, spec.roles) == ("gate dev queue airplay", ("slim-1", "airplay-1"))
 
 
+def test_streams_with_players() -> None:
+    """Listed players narrow a streams gate, which keeps the audio source it plays on them."""
+    [spec] = specs(Providers(kinds=("sendspin",)), gate_areas=("streams",))
+    assert spec.roles == ("slim-1", "sendspin-1", "source-1")
+
+
 def test_players_alone() -> None:
     """Player providers alone run core plus their journeys, also with -k."""
     assert specs(Providers(kinds=("airplay",)), test_expr="next") == (
@@ -93,7 +99,7 @@ def test_devices_with_sendspin() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 9)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 10)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )
@@ -101,9 +107,9 @@ def test_deep() -> None:
 
 
 def test_deep_with_players() -> None:
-    """Listed players replace the deep roles; the sets still follow."""
+    """Listed players replace the deep players, the audio source stays; the sets still follow."""
     deep, *sets = specs(Providers(kinds=("slim", "slim")), deep=True)
-    assert (deep.roles, len(sets)) == (("slim-1", "slim-2"), 2)
+    assert (deep.roles, len(sets)) == (("slim-1", "slim-2", "source-1"), 2)
 
 
 def test_deep_with_k_skips_sets() -> None:

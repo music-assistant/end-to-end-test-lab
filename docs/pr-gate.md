@@ -23,7 +23,7 @@ players the areas run on.
 | `providers/sync_group/**`, `providers/universal_group/**`, `providers/universal_player/**`, `controllers/config/players.py` | `players` |
 | `providers/squeezelite/sendspin_bridge.py`, `providers/squeezelite/bridge_*.py` | `--providers squeezelite`, `bridge`, `players` |
 | `providers/snapcast/ma_stream.py` | `--providers snapcast`, `streams` |
-| `providers/sendspin/playback.py` | `--providers sendspin`, `streams` |
+| `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams` |
 | `providers/airplay/stream.py` | `--providers airplay` |
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
@@ -77,7 +77,7 @@ silent and resumes near where it paused, whether the player pauses in place or s
 
 - `core`: `boot_clean` (providers loaded, roles registered, no error at boot) and `album_plays_through` on `slim-1`.
 - `queue`: `album_plays_through`, `resume_advances`, `now_playing_follows` on airplay, dlna, slim, snap and sendspin.
-- `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays` on slim and sendspin; `flow_crossfade_overlap`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` on slim only. Sendspin plays every queue as one flow stream, so its `crossfade_overlap` already is the flow crossfade.
+- `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays` on slim and sendspin; `flow_crossfade_overlap`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` and `source_plays` (with the Sendspin audio source `source-1`) on slim only. Sendspin plays every queue as one flow stream, so its `crossfade_overlap` already is the flow crossfade.
 - `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`.
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.

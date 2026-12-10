@@ -36,6 +36,9 @@ ACCOUNT_SET_PROVIDERS = {
 }
 # music areas, one per frozen account provider; selected by --providers, never by --areas
 MUSIC_AREAS = tuple(ACCOUNT_SET_PROVIDERS.values())
+# the Sendspin audio source; no player, so these areas boot it next to the roles they test on
+SOURCE_ROLE = "source-1"
+SOURCE_AREAS = ("streams",)
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin
 DEEP_ROLES = (
     "sendspin-1",
@@ -47,6 +50,7 @@ DEEP_ROLES = (
     "snap-1",
     "snap-2",
     "mpd-1",
+    SOURCE_ROLE,
 )
 # --providers word for every registered bench device
 ALL_DEVICES = "devices"
@@ -134,7 +138,14 @@ def gate_roles(areas: tuple[str, ...]) -> tuple[str, ...]:
     roles: list[str] = []
     for area in (CORE_AREA, *areas):
         roles += [role for role in AREA_ROLES[area] if role not in roles]
-    return tuple(roles)
+    return with_source(tuple(roles), areas)
+
+
+def with_source(roles: tuple[str, ...], areas: Iterable[str]) -> tuple[str, ...]:
+    """Return `roles` with the audio source added when one of `areas` plays it."""
+    if SOURCE_ROLE in roles or not any(area in SOURCE_AREAS for area in areas):
+        return roles
+    return (*roles, SOURCE_ROLE)
 
 
 def all_roles() -> tuple[str, ...]:

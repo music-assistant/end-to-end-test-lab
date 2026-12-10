@@ -34,8 +34,15 @@ def test_all_roles() -> None:
         "snap-1",
         "sendspin-1",
         "slim-2",
+        "source-1",
         "mpd-1",
     )
+
+
+def test_gate_roles_source() -> None:
+    """Only an area that plays the audio source boots it, after the players."""
+    assert areas.gate_roles(("streams",)) == ("slim-1", "sendspin-1", "source-1")
+    assert areas.SOURCE_ROLE not in areas.gate_roles(("queue", "players", "bridge", "library"))
 
 
 @pytest.mark.parametrize(

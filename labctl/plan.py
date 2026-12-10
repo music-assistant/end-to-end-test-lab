@@ -43,7 +43,9 @@ def plan(
     _check(selected, bool(gate_areas), all_areas, deep, keep)
     listed = parse_roles(",".join(selected.kinds)) if selected.kinds else ()
     if deep:
-        return _deep(ref, listed or areas.DEEP_ROLES, test_expr, frozen_sets)
+        # a deep run covers every area, so it keeps the audio source when --providers picks players
+        roles = areas.with_source(listed or areas.DEEP_ROLES, areas.AREA_ROLES)
+        return _deep(ref, roles, test_expr, frozen_sets)
     specs: list[RunSpec] = []
     if all_areas:
         everything = tuple(areas.AREA_ROLES)
@@ -53,6 +55,8 @@ def plan(
         domains = ",".join(_domains(listed))
         purpose = areas.purpose("gate", ref, ",".join(gate_areas), domains, keep=keep)
         roles = _with_core(listed) if listed else areas.gate_roles(gate_areas)
+        # --providers picks only the players, so a narrowed run keeps the areas' audio source
+        roles = areas.with_source(roles, gate_areas)
         marker = areas.gate_expression(gate_areas)
         specs.append(RunSpec("gate", purpose, roles, marker, gate_areas, rerun=True))
     elif selected.devices:
