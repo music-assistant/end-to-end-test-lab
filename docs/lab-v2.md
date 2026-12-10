@@ -45,9 +45,9 @@ A dedicated room, so speakers can play at real volume.
 
 | How the lab uses it | Devices |
 |---|---|
-| Heard by the room microphone | HomePod (2nd gen) x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, Sonos Roam, Denon Home 150 (to buy) |
-| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Voice PE, Sonos Port, Bluesound Node Nano (to buy), Apollo CAST PRO 1 (source) |
-| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 2 pair, Move 2, Edifier MS50A x2, JBL MA9100 |
+| Heard by the room microphone | HomePod (2nd gen) x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, SYMFONISK Bookshelf, Edifier MS50A, Denon Home 150 (to buy) |
+| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Voice PE, Sonos Port, Bluesound Node Nano (to buy), Apollo CAST PRO 1 (source, a new one to come) |
+| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 1, Roam 2 pair, Move 2, Edifier MS50A, JBL MA9100 |
 
 ### Marvin's bench
 
