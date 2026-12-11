@@ -286,6 +286,9 @@ def render_compose(
         ]
     else:
         ma = with_app_vars(config, ma)
+        # spotify_web_api borrows the token with sys.remote_exec from a docker exec, which a
+        # host's Yama ptrace_scope 1 (the Proxmox default) allows only with this capability
+        ma["cap_add"] = ["SYS_PTRACE"]
     services: dict[str, Any] = {"ma": ma}
     if run.account_data is not None:
         services[POTOKEN_SERVICE] = potoken_service(config)

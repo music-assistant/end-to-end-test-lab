@@ -461,10 +461,10 @@ commands in the run's containers.
   runs the Soloist build the server downloads, so the Soloist canary covers it as well. The Web
   API calls use the access token of the run's own Spotify provider, which the server keeps in
   memory only: the test runs a few lines inside the server process with Python's
-  `sys.remote_exec` (a `docker exec` into the server container, which Debian's default
-  `kernel.yama.ptrace_scope=0` allows), and they hand the token over an abstract unix socket in
-  the network namespace the tests container shares with the server. The token is never logged
-  or written to disk.
+  `sys.remote_exec` (a `docker exec` into the server container, which has `SYS_PTRACE` in music
+  runs, as a host's Yama `ptrace_scope=1` allows the attach only with it), and they hand the
+  token over an abstract unix socket in the network namespace the tests container shares with
+  the server. The token is never logged or written to disk.
 
 Music tests carry no area marker: their `area` property is `music_<provider>` of the account
 set (`ACCOUNT_SET_PROVIDERS` in `labctl/areas.py`), passed as `LAB_ACCOUNT_SET`.
