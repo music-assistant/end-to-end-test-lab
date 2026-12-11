@@ -20,7 +20,7 @@ that one sends the request over the session's connection, and both print the sch
 This exits 1 unless the session was extended.
 
     bin/lab-book --list
-    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-marcel
+    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-<bench>-ssh.music-assistant.io
     bin/lab-book --extend 0f3a9c21 30
 """
 

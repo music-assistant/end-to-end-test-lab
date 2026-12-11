@@ -37,31 +37,19 @@ A requester's agent reads these and picks the lab that has what it needs. A run 
 HomePod mini and a Sonos play in sync over AirPlay needs a lab with both speakers and a room
 microphone. A lab without a microphone does not offer microphone capture.
 
-A lab can be part-time. Paulus offers his office, mainly Sendspin, every morning before 08:00.
+A lab can be part-time, such as an office that offers mainly Sendspin every morning before 08:00.
 
-### Marcel's bench
+### Bench devices
 
-A dedicated room, so speakers can play at real volume.
+Each bench registers its devices in `[devices]` in its `lab.toml`, and `lab hw status` lists them
+([runbook](runbook.md#hardware)). The lab uses a device in one of three ways:
 
-| How the lab uses it | Devices |
-|---|---|
-| Heard by the room microphone | HomePod (2nd gen) x2 (stereo pair), Apple TV 4K (through the pair), Nest Hub v2, Samsung Music Frame, SYMFONISK Bookshelf, Edifier MS50A, Denon Home 150 (to buy) |
-| Line out, recorded by cable | Chromecast Audio, WiiM Pro, Sendspin AUX-2, Voice PE, Sonos Port, Bluesound Node Nano (to buy), Apollo CAST PRO 1 (source, a new one to come) |
-| Production, owner confirms each use | Sonos Beam with surrounds, Era 100 (pairs and single), Symfonisk (frame, pair, single), Roam 1, Roam 2 pair, Move 2, Edifier MS50A, JBL MA9100 |
-
-### Marvin's bench
-
-It runs without a room microphone. Its speakers get state checks, and its line-out devices are
-recorded by cable.
-
-| How the lab uses it | Devices |
-|---|---|
-| On the bench, state checks | Sonos Play:1 x2, HomePod mini, Nest Mini x2 |
-| Line out, recorded by cable | WiiM Ultra, WiiM Mini, Sonos Port S1, Squeezelite player, Sendspin AUX-2, Apollo CAST, Apollo CAST PRO (source) |
-| Production, owner confirms each use | NAD with BluOS, WiiM Sound, WiiM Bar, WiiM Amp Pro, Sonos One SL, Sonos Move 2, Nest Hub |
-
-Line-out devices are recorded once the bench has its line inputs. Production devices get state checks
-only.
+- **Heard by the room microphone.** Speakers on the bench. On a bench without a room microphone
+  they get state checks.
+- **Line out, recorded by cable.** Devices with a line output, each on a line input. They are
+  recorded once the bench has its line inputs.
+- **Production.** Speakers in the house, used only when the owner confirms each use. They get state
+  checks only ([Production devices](#production-devices)).
 
 Bench devices may sit on switchable power sockets. `labd` switches a device on when a lease needs it
 and off once it has been idle, through a command the bench owner provides, so the lab does not care
@@ -78,8 +66,9 @@ people own its devices, and prefers protocols that many brands share over a sing
 | Now and then | heos, bluesound, sonos_s1 | One device each, for a PR on that provider and before a release |
 | Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku_media_assistant, yandex_station, amplipi | No bench devices: the codeowner tests, and the lab runs the generic gates |
 
-This is where the benches are heading. The [PR gate](pr-gate.md) lists what the lab covers today: a
-provider moves there once a bench has registered its device and a device run on it passes.
+The levels guide which devices a bench owner registers. What a lab covers follows from its
+registry: the [PR gate](pr-gate.md) gives a player provider a device run on every device of it
+that the lab has registered.
 
 The numbers behind it, from December 2026: support issues of the last six months, and Home Assistant
 installations with the matching integration ([analytics](https://analytics.home-assistant.io)).
@@ -111,7 +100,6 @@ tests need the host's hardware video acceleration.
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
 | `haos-<n>` | VM, linked clone, 4 GB | a HAOS instance in a session's pool, destroyed with that session |
 | `lab-chores` | unprivileged LXC, set up like a session | `lab gc` and the Soloist canary on timers, which need Docker |
-| `hass-test` | VM | the owner's own HA test instance, outside the lab |
 
 Data that has to outlive a session sits on the shared volume, `/srv/lab` on the host, which
 `lab-control` and every session container mount at that same path: `labd`'s socket, the lab config,
@@ -168,11 +156,10 @@ the session, and the container gone at its end.
 
 A bench is a Proxmox VE host and one lab network of its own, a VLAN, that carries the lab's
 containers and VMs and the bench devices, so runs discover the devices on it. Proxmox VE runs on a
-physical box, or as a VM in an existing hypervisor with nested virtualization, as the test bench
-does. A separate mini PC dedicated to the lab is recommended. The lab network is kept apart from
-the owner's other networks, and runs reach production devices, if a bench uses any, by IP only
-through what the owner opens. Routing, DHCP, NAT and the firewall around the lab network are up to
-the bench owner.
+physical box, or as a VM in an existing hypervisor with nested virtualization. A separate mini PC
+dedicated to the lab is recommended. The lab network is kept apart from the owner's other networks,
+and runs reach production devices, if a bench uses any, by IP only through what the owner opens.
+Routing, DHCP, NAT and the firewall around the lab network are up to the bench owner.
 
 The bench config, `/etc/lab/bench.env` on the host and owned by root, names the Proxmox bridge on
 the lab network and the addresses the lab uses there; the scripts in `deploy/v2/` and the
@@ -216,11 +203,11 @@ Cloudflare Tunnel open, so no inbound port is opened.
 - The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
   hostname.
 - SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each connection,
-  so `ssh lab-marcel` just works.
+  so `ssh lab-<bench>-ssh.music-assistant.io` just works.
 - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
 - Each bench gets first-level hostnames under `music-assistant.io`, for example
-  `lab-marcel.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
-- HAOS uses a fixed set of names per bench, such as `lab-marcel-haos-1.music-assistant.io`, so the
+  `lab-<bench>.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
+- HAOS uses a fixed set of names per bench, such as `lab-<bench>-haos-1.music-assistant.io`, so the
   zone does not change per clone.
 - The infra team sets this up once per bench: the tunnel, the hostnames and one Access
   application. The Access policy follows a GitHub team, so nothing changes when a maintainer joins
@@ -327,7 +314,7 @@ capture and HAOS.
 
 `labd`, the v1 lease broker, moves into `lab-control` and leases to sessions the way v1 leases to runs.
 v1 already gives each run its devices exclusively, queues a run whose device is busy while runs on
-other devices go ahead, and runs up to `capacity` runs side by side. Marvin's lab runs four.
+other devices go ahead, and runs up to `capacity` runs side by side.
 
 - **Exclusive leases.** Each bench device, each room microphone, each line input and each HAOS slot.
   The audio interface goes to one session at a time, with all its inputs: only one container can
@@ -367,8 +354,8 @@ other devices go ahead, and runs up to `capacity` runs side by side. Marvin's la
 - **Room microphone.** A Behringer ECM8000 measurement microphone on one of those inputs.
   - It records at 48 kHz, without processing, on the same clock as the line inputs.
   - The lab tells the speakers apart by the test signal it gives each one.
-  - Not every bench has one: Marvin's runs without a room microphone.
-- **Line inputs.** Marcel's bench uses 5 next to the microphone, Marvin's 7.
+  - Not every bench has one.
+- **Line inputs.** The other inputs, one per line-out device on the bench.
   - One channel per device is enough for timing and dropouts.
   - Line-out devices connect with 3.5 mm or RCA to 6.35 mm cables.
 - **Clocks.** The microphone and the line inputs share the interface's clock, so timing between them
@@ -428,19 +415,6 @@ other not to.
 | no capture on real devices | a room microphone and line capture on one interface |
 | one user | every core maintainer, in parallel sessions, through a Cloudflare Tunnel |
 | one lab | labs per bench that announce their capabilities |
-
-## Migration of Marcel's bench
-
-1. Set up the lab network. Ask the infra team for the bench's tunnel, hostnames and Access
-   application.
-2. Install Proxmox on the bench host, on the lab network, and write its bench config.
-   - Create `lab-control` with `labd`, the scheduler, the SSH CA and `cloudflared`.
-   - Create `session-template` with an adapted `deploy/bootstrap-vm.sh` and the shared volume.
-3. Move `hass-test` from the home server with a backup and restore.
-4. Build the HAOS template.
-5. Register the bench devices, and attach the audio interface with the microphone and the line inputs.
-6. Write the lab's `AGENTS.md`.
-7. Retire the v1 VM on the home server.
 
 ## Open questions
 
