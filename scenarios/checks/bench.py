@@ -13,6 +13,7 @@ import pytest
 from music_assistant_models.enums import EventType, PlaybackState, PlayerFeature, QueueOption
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
+from labctl.protocols import linked_domains, output_option
 from scenarios.checks.containers import restart_role
 from scenarios.checks.context import check
 from scenarios.checks.library import RESTART_TIMEOUT_S, SERVER_SERVICE
@@ -523,8 +524,10 @@ async def bench_group_state(ctx: CheckContext, device: str, second: str) -> None
 
 
 @check
-async def bench_restart_rediscovers(ctx: CheckContext, devices: dict[str, Device]) -> None:
-    """Check every device is available again after a server restart and the first one plays."""
+async def bench_restart_rediscovers(
+    ctx: CheckContext, device: str, devices: dict[str, Device]
+) -> None:
+    """Check every one of `devices` is available again after a server restart and `device` plays."""
     with ctx.step("all_available"):
         missing = sorted(device_id for device_id in devices if device_id not in ctx.players)
         assert not missing, f"not available before the restart: {' '.join(missing)}"
@@ -544,11 +547,34 @@ async def bench_restart_rediscovers(ctx: CheckContext, devices: dict[str, Device
             ctx.record_property("player_ids_changed", " ".join(changed))
 
         restarted_ctx = dataclasses.replace(ctx, client=client, players=players)
-        queue_id = players[min(devices)]
+        queue_id = players[device]
         try:
             await _play(restarted_ctx, queue_id, (LONG_TONE,), (), step="plays_after_restart")
         finally:
             await _stop(restarted_ctx, queue_id)
+
+
+@check
+async def bench_output_protocol(ctx: CheckContext, device: str, protocol: str) -> None:
+    """Check the device plays over the output of `protocol`, the one the run pinned."""
+    player_id = ctx.player_id(device)
+    expected = output_option(_player(ctx, player_id).to_dict(), protocol)
+    try:
+        await _play(ctx, player_id, (LONG_TONE,), ())
+        with ctx.step("plays_over_protocol"):
+            await _until_player(
+                ctx,
+                player_id,
+                f"plays over {expected}",
+                lambda p: p.active_output_protocol == expected,
+                COMMAND_TIMEOUT_S,
+            )
+    finally:
+        # what it played over, also when the step failed
+        player = ctx.client.players.get(player_id)
+        active = player.active_output_protocol if player is not None else None
+        ctx.record_property("active_output_protocol", str(active))
+        await _stop(ctx, player_id)
 
 
 async def _play(
@@ -650,13 +676,14 @@ async def _until_rediscovered(
 
 
 def _device_player(ctx: CheckContext, device: Device) -> str | None:
-    """Player id of the device's available player, if the server has one."""
+    """Player id of the device's available player once it links every provider of the device."""
     return next(
         (
             p.player_id
             for p in ctx.client.players
             if p.available
             and matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
+            and set(device.providers) <= linked_domains(p.to_dict())
         ),
         None,
     )

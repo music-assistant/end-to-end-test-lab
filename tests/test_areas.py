@@ -3,9 +3,11 @@
 import pytest
 
 from labctl import areas
+from labctl.devices import Device
 
 SETS = ("spotify-a", "apple-a", "tidal-a", "tidal-b")
-DEVICES = ("sonos-1", "wiim-1")
+DEVICES = {"sonos-1": Device(("sonos",), "Office"), "wiim-1": Device(("wiim", "airplay"), "Desk")}
+EVERY_PASS = (("sonos-1", "sonos"), ("wiim-1", "airplay"), ("wiim-1", "wiim"))
 
 
 @pytest.mark.parametrize(
@@ -51,12 +53,18 @@ def test_gate_roles_source() -> None:
         ("squeezelite,slim,snapcast", areas.Providers(kinds=("slim", "slim", "snap"))),
         ("spotify,apple-a,spotify", areas.Providers(account_sets=("spotify-a", "apple-a"))),
         ("tidal-b,airplay", areas.Providers(kinds=("airplay",), account_sets=("tidal-b",))),
-        ("wiim-1,sonos-1,sendspin", areas.Providers(kinds=("sendspin",), devices=DEVICES)),
-        ("devices", areas.Providers(devices=DEVICES)),
+        ("wiim-1,sonos-1,sendspin", areas.Providers(kinds=("sendspin",), passes=EVERY_PASS)),
+        ("devices", areas.Providers(passes=EVERY_PASS)),
+        ("wiim-1:airplay", areas.Providers(passes=(("wiim-1", "airplay"),))),
+        ("devices:airplay,wiim-1:airplay", areas.Providers(passes=(("wiim-1", "airplay"),))),
+        ("devices:sonos,wiim-1", areas.Providers(passes=EVERY_PASS)),
     ],
 )
 def test_parse_providers(value: str, expected: areas.Providers) -> None:
-    """Domains and kind names give players, music domains and set names sets, ids devices."""
+    """Domains and kind names give players, music domains and set names sets, devices passes.
+
+    A device runs a pass over every protocol it speaks, or over the one named after it.
+    """
     assert areas.parse_providers(value, SETS, DEVICES) == expected
 
 
@@ -66,12 +74,25 @@ def test_parse_providers(value: str, expected: areas.Providers) -> None:
         ("chromecast", "unknown provider 'chromecast'"),
         ("qobuz", "qobuz needs exactly one frozen account set, found none"),
         ("tidal", "found tidal-a, tidal-b"),
+        ("devices:dlna", "no device speaks 'dlna'"),
+        ("sonos-1:airplay", "sonos-1 speaks sonos, not 'airplay'"),
     ],
 )
 def test_parse_providers_errors(value: str, error: str) -> None:
     """Unknown names fail, and a music domain must resolve to exactly one set."""
     with pytest.raises(ValueError, match=error):
         areas.parse_providers(value, SETS, DEVICES)
+
+
+def test_devices_of_passes() -> None:
+    """The selected devices are the devices of the passes, each once."""
+    assert areas.Providers(passes=EVERY_PASS).devices == ("sonos-1", "wiim-1")
+
+
+def test_empty_registry() -> None:
+    """`devices` needs a registry."""
+    with pytest.raises(ValueError, match="registry is empty"):
+        areas.parse_providers("devices", SETS, {})
 
 
 def test_purpose() -> None:

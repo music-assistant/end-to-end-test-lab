@@ -8,6 +8,7 @@ from labctl.plan import RunSpec, plan
 SETS = ("spotify-a", "tidal-a")
 ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1")
 NOTHING = Providers()
+SONOS = (("sonos-1", "sonos"),)
 
 
 def specs(
@@ -84,16 +85,40 @@ def test_music_on_player_stage() -> None:
 
 
 def test_devices() -> None:
-    """Devices alone run only the bench scenarios."""
-    assert specs(Providers(devices=("sonos-1",))) == (
-        RunSpec("bench", "bench dev sonos-1", (), "bench", devices=("sonos-1",)),
+    """Devices alone run only the bench scenarios, pinned to their protocol."""
+    assert specs(Providers(passes=SONOS)) == (
+        RunSpec(
+            "bench", "bench dev sonos-1 sonos", (), "bench", devices=("sonos-1",), protocol="sonos"
+        ),
+    )
+
+
+def test_device_protocols() -> None:
+    """One run per protocol, each with every selected device that speaks it."""
+    passes = (("frame-1", "airplay"), ("wiim-1", "airplay"), ("wiim-1", "wiim"))
+    airplay, wiim = specs(Providers(passes=passes))
+    assert (airplay.purpose, airplay.devices, airplay.protocol) == (
+        "bench dev frame-1,wiim-1 airplay",
+        ("frame-1", "wiim-1"),
+        "airplay",
+    )
+    assert (wiim.purpose, wiim.devices, wiim.protocol) == (
+        "bench dev wiim-1 wiim",
+        ("wiim-1",),
+        "wiim",
     )
 
 
 def test_devices_with_sendspin() -> None:
     """Sendspin players join the device run, which then runs the smoke test too."""
-    [spec] = specs(Providers(kinds=("sendspin",), devices=("sonos-1",)))
+    [spec] = specs(Providers(kinds=("sendspin",), passes=SONOS))
     assert (spec.roles, spec.marker) == (("sendspin-1",), "smoke or bench")
+
+
+def test_keep_one_protocol() -> None:
+    """A kept device run is one run, so it takes one protocol, of any number of devices."""
+    [spec] = specs(Providers(passes=(("frame-1", "airplay"), ("wiim-1", "airplay"))), keep=True)
+    assert spec.purpose == "bench dev frame-1,wiim-1 airplay keep"
 
 
 def test_deep() -> None:
@@ -131,8 +156,12 @@ def test_nothing_listed() -> None:
         ({"selected": Providers(account_sets=("spotify-a",)), "deep": True}, "player providers"),
         ({"selected": Providers(kinds=("airplay",)), "all_areas": True}, "drop --providers"),
         ({"selected": Providers(account_sets=SETS), "keep": True}, "one music provider"),
-        ({"selected": Providers(devices=("sonos-1",)), "gate_areas": ("queue",)}, "bench"),
-        ({"selected": Providers(kinds=("airplay",), devices=("sonos-1",))}, "sendspin players"),
+        ({"selected": Providers(passes=SONOS), "gate_areas": ("queue",)}, "bench"),
+        ({"selected": Providers(kinds=("airplay",), passes=SONOS)}, "sendspin players"),
+        (
+            {"selected": Providers(passes=(*SONOS, ("sonos-1", "airplay"))), "keep": True},
+            "one protocol",
+        ),
     ],
 )
 def test_refused(kwargs: dict[str, object], error: str) -> None:

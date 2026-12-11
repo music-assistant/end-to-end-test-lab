@@ -10,7 +10,13 @@ import aiohttp
 from music_assistant_client import MusicAssistantClient
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
-from labctl.protocols import player_of_protocol, protocol_id, protocol_key
+from labctl.protocols import (
+    linked_domains,
+    output_option,
+    player_of_protocol,
+    protocol_id,
+    protocol_key,
+)
 from labctl.runs import MPD_PORT, role_kind
 
 READY_TIMEOUT_S = 180.0
@@ -25,6 +31,8 @@ VOLUME_SETTLE_S = 5.0
 VOLUME_TIMEOUT_S = 30.0
 # native AirPlay 2 (PTP) stays silent with shairport-sync's nqptp; see docs/players.md
 AIRPLAY_STREAMING_MODE = "ap2_compat"
+# player setting that picks the protocol a player plays over
+PREFERRED_OUTPUT_KEY = "preferred_output_protocol"
 # MA provider domain per player kind; sendspin is builtin
 PROVIDER_DOMAINS = {
     "airplay": "airplay",
@@ -63,8 +71,12 @@ async def bootstrap(
     roles: tuple[str, ...],
     track_count: int | None,
     devices: dict[str, Device],
+    protocol: str | None = None,
 ) -> None:
-    """Add player providers, wait for every role and device; `track_count` also adds the tones."""
+    """Add player providers, wait for every role and device; `track_count` also adds the tones.
+
+    `protocol` pins the output of every device that plays over that provider domain to it.
+    """
     await wait_running(url)
     async with MusicAssistantClient(url, None, token=token) as client:
         # providers first, so discovery runs while the library syncs
@@ -76,6 +88,8 @@ async def bootstrap(
         await _name_mpd_players(client, roles)
         await _approve_sources(client, roles)
         players = await _wait_players(client, roles, devices)
+        if protocol is not None:
+            await _pin_outputs(client, [players[device] for device in devices], protocol)
         await _prepare_players(client, players, roles)
 
 
@@ -102,7 +116,7 @@ async def _add_player_providers(
 ) -> None:
     """Set up the provider of every role kind and device in the run; MPD gets its hosts listed."""
     domains = {PROVIDER_DOMAINS[kind] for kind in map(role_kind, roles) if kind in PROVIDER_DOMAINS}
-    domains |= {device.provider for device in devices.values()}
+    domains |= {domain for device in devices.values() for domain in device.providers}
     # an account set's golden keeps the providers earlier runs added
     existing = {
         conf["domain"]: conf["instance_id"]
@@ -200,33 +214,55 @@ async def _wait_track_count(client: MusicAssistantClient, expected: int) -> None
 async def _wait_players(
     client: MusicAssistantClient, roles: tuple[str, ...], devices: dict[str, Device]
 ) -> dict[str, dict[str, Any]]:
-    """Wait until every role (`lab-<role>`) and device is an available player; return them by id."""
+    """Wait until every role (`lab-<role>`) and device is an available player; return them by id.
+
+    A device's player counts once the server has linked every provider of the device into it.
+    """
     wanted = len(roles) + len(devices)
     found: dict[str, dict[str, Any]] = {}
+    # providers not linked yet into the player of a device, as last seen
+    unlinked: dict[str, list[str]] = {}
     try:
         async with asyncio.timeout(PLAYERS_TIMEOUT_S):
             while True:
                 players: list[dict[str, Any]] = await client.send_command("players/all")
                 available = [p for p in players if p["available"]]
                 found = {role: p for role in roles for p in available if p["name"] == f"lab-{role}"}
-                found |= {
-                    device_id: p
-                    for device_id, device in devices.items()
-                    for p in available
-                    if matches(
-                        device,
-                        p["name"],
-                        p["provider"],
-                        [o["protocol_domain"] for o in p["output_protocols"]],
-                    )
-                }
+                for device_id, device in devices.items():
+                    for player in available:
+                        if matches(
+                            device,
+                            player["name"],
+                            player["provider"],
+                            [o["protocol_domain"] for o in player["output_protocols"]],
+                        ):
+                            linked = linked_domains(player)
+                            unlinked[device_id] = [d for d in device.providers if d not in linked]
+                            if not unlinked[device_id]:
+                                found[device_id] = player
                 if len(found) == wanted:
                     return found
                 await asyncio.sleep(POLL_S)
     except TimeoutError:
-        missing = sorted({*roles, *devices} - set(found))
+        missing = [
+            f"{key} without {','.join(unlinked[key])}" if unlinked.get(key) else key
+            for key in sorted({*roles, *devices} - set(found))
+        ]
         msg = f"players missing after {PLAYERS_TIMEOUT_S:.0f} s: {missing}"
         raise RuntimeError(msg) from None
+
+
+async def _pin_outputs(
+    client: MusicAssistantClient, players: list[dict[str, Any]], protocol: str
+) -> None:
+    """Make each player play over `protocol`; one without such an output keeps the server's pick."""
+    for player in players:
+        if (option := output_option(player, protocol)) is not None:
+            await client.send_command(
+                "config/players/save",
+                player_id=player["player_id"],
+                values={PREFERRED_OUTPUT_KEY: option},
+            )
 
 
 async def _prepare_players(

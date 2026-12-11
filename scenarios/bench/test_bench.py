@@ -8,7 +8,9 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 import pytest
+from music_assistant_models.enums import PlayerFeature
 
+from labctl.protocols import output_option
 from scenarios.checks.bench import (
     bench_album,
     bench_group_skip,
@@ -38,14 +40,31 @@ JOURNEY: tuple[Check, ...] = (
 async def test_bench(device: str, ctx: CheckContext, run: LabRun) -> None:
     """The device plays the album, pauses, seeks, stops at its end and skips; pairs group skip."""
     checks = list(JOURNEY)
-    provider = run.devices[device].provider
-    siblings = sorted(
-        d for d, dev in run.devices.items() if dev.provider == provider and d != device
-    )
-    if siblings and device < siblings[0]:
-        checks.append(functools.partial(bench_group_skip, second=siblings[0]))
+    if (pair := _group_pair(ctx, run)) is not None and pair[0] == device:
+        checks.append(functools.partial(bench_group_skip, second=pair[1]))
+        ctx.record_property("group_pair", " ".join(pair))
     ctx.record_property("device", device)
     started = time.time()
     for check in checks:
         await check(ctx, device)
     ctx.record_property("journey_s", round(time.time() - started, 1))
+
+
+def _group_pair(ctx: CheckContext, run: LabRun) -> tuple[str, str] | None:
+    """Return a leader whose own protocol is the run's and a device it groups with, if any."""
+    players = [
+        (device, player)
+        for device in sorted(run.devices)
+        if device in ctx.players and (player := ctx.client.players.get(ctx.players[device]))
+    ]
+    for leader, player in players:
+        if PlayerFeature.SET_MEMBERS not in player.supported_features:
+            continue
+        # speakers with their own multiroom (LinkPlay) group on it whatever output the run
+        # pinned; a leader on its own protocol keeps the group on the run's protocol
+        if run.protocol and output_option(player.to_dict(), run.protocol) != "native":
+            continue
+        for member, other in players:
+            if member != leader and other.player_id in player.can_group_with:
+                return leader, member
+    return None

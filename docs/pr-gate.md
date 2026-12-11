@@ -9,11 +9,12 @@ two runs, for example `lab run --ref pr/<n> --areas streams` and
 `lab run --ref pr/<n> --providers squeezelite`: next to `--areas`, `--providers` only picks the
 players the areas run on.
 
-A device run tests a player provider on every device of it that the lab has registered, in one
-run of its own: `lab run --ref pr/<n> --providers <id>[,<id>]` with the ids `lab hw status` lists
-for that provider, so two devices of one provider also run the group checks. `--providers` takes
-the device ids, not the domain: `airplay` there is the virtual player. A lab without a device of
-the provider has no device run for it.
+A device run tests a player provider on every registered device that speaks it, in one run of its
+own: `lab run --ref pr/<n> --providers devices:<domain>` pins each of those devices to that
+protocol and checks it plays over it, and two of them that can group also run the group check.
+`--providers` takes `devices:<domain>`, not the bare domain: `airplay` there is the virtual player.
+A lab without a device that speaks the provider has no device run for it
+(`no device speaks '<domain>'`).
 
 ## Path to area
 
@@ -60,7 +61,8 @@ lab summary <run id>                       # failures per area with checkpoint a
 lab runs --ref pr/<n>                      # the PR's runs: purpose, exit code, rerun
 lab run --ref dev --deep                   # daily deep run, not a PR check
 lab run --ref dev --deep --providers slim,slim -k test_member_rejoins   # one deep test, no account sets
-lab run --ref pr/<n> --providers devices   # bench play and stop, journeys and state checks on every registered device
+lab run --ref pr/<n> --providers devices:<player domain>   # bench checks on every device that speaks it, pinned to it
+lab run --ref pr/<n> --providers devices   # every device over every protocol it speaks, one run per protocol
 ```
 
 A gate (`--areas`, `--all`, or player providers alone) that fails is rerun once in a fresh
@@ -73,8 +75,8 @@ Examples:
 
 - `controllers/player_queues/controller.py` changed: `lab run --ref pr/<n> --areas queue`
 - `controllers/players/announcements.py` changed: `lab run --ref pr/<n> --areas players,streams`
-- `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers <id>[,<id>]` with the ids
-  `lab hw status` lists for `wiim`; with none, the PR says the lab has no coverage for it
+- `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers devices:wiim`; when no
+  device speaks `wiim`, the PR says the lab has no coverage for it
 
 ## What each area checks
 

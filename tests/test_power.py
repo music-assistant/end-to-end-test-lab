@@ -31,11 +31,11 @@ def bench(clock: FakeClock) -> Power:
     """Return power for a WiiM on socket 4, a stereo pair on 1 and 2, two Voice PEs on 5."""
     power = Power(clock)
     devices = {
-        "wiim-1": Device("wiim", "WiiM Pro", ("4",)),
-        "homepod-1": Device("airplay", "Pair", ("1", "2")),
-        "voicepe-1": Device("esphome", "Voice A", ("5",)),
-        "voicepe-2": Device("esphome", "Voice B", ("5",)),
-        "sonos-1": Device("sonos", "Office Sonos"),
+        "wiim-1": Device(("wiim",), "WiiM Pro", ("4",)),
+        "homepod-1": Device(("airplay",), "Pair", ("1", "2")),
+        "voicepe-1": Device(("esphome",), "Voice A", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
+        "sonos-1": Device(("sonos",), "Office Sonos"),
     }
     power.configure(PowerConfig(idle_off_min=30, boot_s=90), devices)
     return power
@@ -128,9 +128,9 @@ async def test_reload_counts_a_new_socket_as_used_and_forgets_a_removed_one(
     clock = FakeClock()
     power = Power(clock)
     config = PowerConfig(idle_off_min=30, boot_s=90)
-    power.configure(config, {"wiim-1": Device("wiim", "WiiM Pro", ("4",))})
+    power.configure(config, {"wiim-1": Device(("wiim",), "WiiM Pro", ("4",))})
     clock.now = 20 * 60
-    power.configure(config, {"wiim-1": Device("wiim", "WiiM Pro", ("6",))})
+    power.configure(config, {"wiim-1": Device(("wiim",), "WiiM Pro", ("6",))})
     clock.now = 30 * 60
     power.update([])
     await power.drain()

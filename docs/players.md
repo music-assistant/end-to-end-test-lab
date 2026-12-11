@@ -181,7 +181,7 @@ gate.
 # Bench devices
 
 Real speakers on the bench, leased per run. The bench journeys in `scenarios/bench/test_bench.py`
-run only with `lab run --providers <id>,<id>` or `--providers devices`: the registry is `[devices]`
+run only with `lab run --providers <id>,<id>` or `--providers devices`, one run per protocol a device speaks: the registry is `[devices]`
 in `config/lab.toml`, `lab hw init` sets the devices up, and the run leases them and adds a macvlan
 network so MA reaches them on the LAN. Entry format and the network setup are in the runbook's
 [Hardware](runbook.md#hardware) section. The journey runs once per leased device; with none leased
@@ -223,8 +223,8 @@ Real devices have no capture, so the checks in `scenarios/checks/bench.py` asser
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
-skips one. The lowest-named device of a provider with a second one leased also runs group skip
-with that sibling. The checks are provider agnostic; the issues they came from (#6839 on WiiM,
+skips one. The lowest-named device whose own protocol is the run's and that can group with another
+leased device also runs group skip with it. The checks are provider agnostic; the issues they came from (#6839 on WiiM,
 server#7147 on Cast, server#6611 on Sonos, #6672 on AirPlay 2) are tagged on the steps.
 
 What each check asserts:
@@ -272,9 +272,13 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   again for 10 s after. A player that does not stream the queue in flow mode skips both.
 - `bench_restart_rediscovers` (`test_restart_rediscovers`, once per run, needs the docker socket of
   the run): after a server restart every leased device is available within 90 s of the server
-  answering again, recorded per device as `rediscovered_s_<id>` counted from the restart command,
-  and the first device plays `a1t4`.
+  answering again, with all its providers linked, recorded per device as `rediscovered_s_<id>`
+  counted from the restart command, and the first device with audio over the run's protocol plays
+  `a1t4`.
+- `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
+  with `a1t4` playing, the player reports the output of the run's protocol as its active output
+  within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
 
-To add a family: add a test with `@pytest.mark.devices("<provider>")` (the registry provider key) to
+To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the registry, matched against the run's protocol) to
 `scenarios/bench/test_bench.py` that takes `device` and `ctx` and passes the `bench_*` checks that
 fit the device to `_journey`.

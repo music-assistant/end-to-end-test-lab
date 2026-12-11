@@ -67,8 +67,8 @@ people own its devices, and prefers protocols that many brands share over a sing
 | Community | musiccast, bose_soundtouch, fully_kiosk, alexa, samsung_wam, raumfeld, roku_media_assistant, yandex_station, amplipi | No bench devices: the codeowner tests, and the lab runs the generic gates |
 
 The levels guide which devices a bench owner registers. What a lab covers follows from its
-registry: the [PR gate](pr-gate.md) gives a player provider a device run on every device of it
-that the lab has registered.
+registry: the [PR gate](pr-gate.md) gives a player provider a device run on every registered device
+that speaks it, pinned to that protocol.
 
 The numbers behind it, from December 2026: support issues of the last six months, and Home Assistant
 installations with the matching integration ([analytics](https://analytics.home-assistant.io)).
