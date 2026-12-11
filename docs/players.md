@@ -48,7 +48,7 @@ what it has written, so with shairport's default of one second a flushed track s
 capture for that second. `log_verbosity = 2` in `diagnostics` makes
 shairport log every RTSP connection, a TEARDOWN (`TEARDOWN (Classic) is stopping a player
 thread`) and the session end after it (`Connection <n>: terminating -- closing RTSP connection
-socket`); a sender that only closes the socket shows `Connection <n>: RTSP closed by client.`
+socket`); a sender that only closes the socket gets a `closed by client` line
 instead. Level 1 logs none of these. `stop_sends_teardown` reads them from the container log over
 the docker socket. The image entrypoint
 starts dbus, avahi and nqptp; each container has its own IP on the run bridge, so no host
@@ -269,8 +269,7 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   10 s album, and the `a5t1 a5t2 a5t3 a5t4` queue whose first two tracks are 44.1 kHz and last two
   48 kHz (the rate change starts a new flow stream), make each index current once and in order
   (`current_indexes`), leave playing on the last index within the audio plus 30 s, and do not play
-  again for 10 s after (server#8194: a Sonos restarted the finished flow at 0 s and the queue
-  replayed). A player that does not stream the queue in flow mode skips both.
+  again for 10 s after. A player that does not stream the queue in flow mode skips both.
 - `bench_restart_rediscovers` (`test_restart_rediscovers`, once per run, needs the docker socket of
   the run): after a server restart every leased device is available within 90 s of the server
   answering again, recorded per device as `rediscovered_s_<id>` counted from the restart command,

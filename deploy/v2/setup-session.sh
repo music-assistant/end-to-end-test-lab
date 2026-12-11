@@ -59,12 +59,11 @@ pct push "$CTID" "$DEPLOY/bootstrap-vm.sh" /root/lab-deploy/bootstrap-vm.sh --pe
 pct push "$CTID" "$DEPLOY/daemon.json" /root/lab-deploy/daemon.json
 pct exec "$CTID" -- env LAB_SRC=/opt/lab LAB_SERVICES=0 /root/lab-deploy/bootstrap-vm.sh >/dev/null
 
-# the players image every run starts, and the tone library on the shared volume once per bench
+# the players image every run starts; the first run that needs the tone library generates it
 pct exec "$CTID" -- runuser -u lab -- bash -s <<'EOF'
 set -e
 cd /opt/lab
 docker build -q -t lab/players:latest -f images/players/Dockerfile . >/dev/null
-[ -n "$(ls -A /srv/lab/music/tones)" ] || .venv/bin/python -m tones.generate --out /srv/lab/music/tones
 EOF
 
 # a session certificate from lab-control's CA opens a clone for that session's principal only,

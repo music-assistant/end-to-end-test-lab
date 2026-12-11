@@ -650,7 +650,7 @@ lab run --ref dev
 
 labd does not read `[images]`, so it needs no restart. Update the digest when a ref fails at server start with `this ref needs a newer base image` (its PyAV pin is newer than the one in the base image). The stable image follows the `stable` tag and every run pulls it.
 
-Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of `tones/generate.py` and `tones/manifest.json`, and generates it first when it is missing (built aside and renamed, so concurrent runs never see half a library). A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
+Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of `tones/generate.py` and `tones/manifest.json`, and generates it first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
 
 Fresh data dir golden. `golden/tier1/` is built once, on the first run without a music provider, and is not rebuilt automatically. If a server change makes it stale, delete the directory and the next such run builds it again.
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import os
+import secrets
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,26 +33,34 @@ def main() -> None:
 
 
 def generate(out: Path) -> bool:
-    """Write every manifest track under out; return False when out already holds this version."""
+    """Write every manifest track under out; return False when out already holds this version.
+
+    The library appears at out complete or not at all, so several callers may generate one
+    version side by side: the first to finish publishes it and the others keep that library.
+    """
     version = tones_version()
     if _holds(out, version):
         return False
     manifest = Manifest.load(MANIFEST)
-    # built aside and renamed, so a run never mounts a half-written library
-    build = out.with_name(f".{out.name}.build-{os.getpid()}")
-    for track in manifest.tracks:
-        dest = build / track.path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
-    (build / VERSION_FILE).write_text(version + "\n")
+    # built aside and renamed, so a run never mounts a half-written library; under a random
+    # name, since runs in other containers on the same volume can have the same pid
+    build = out.with_name(f".{out.name}.build-{secrets.token_hex(3)}")
+    build.mkdir(parents=True)
     try:
-        build.rename(out)
-    except OSError:
-        shutil.rmtree(build)
-        # another run published this version first; a different library there is left alone
-        if not _holds(out, version):
-            msg = f"{out} holds another tone library; remove it first"
-            raise FileExistsError(msg) from None
+        for track in manifest.tracks:
+            dest = build / track.path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
+        (build / VERSION_FILE).write_text(version + "\n")
+        try:
+            build.rename(out)
+        except OSError:
+            # another run published this version first; a different library there is left alone
+            if not _holds(out, version):
+                msg = f"{out} holds another tone library; remove it first"
+                raise FileExistsError(msg) from None
+    finally:
+        shutil.rmtree(build, ignore_errors=True)
     return True
 
 
