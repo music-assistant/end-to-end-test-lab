@@ -51,6 +51,8 @@ DOCKER_SOCKET = "/var/run/docker.sock"
 MUSIC_PATH = "/music"
 TONES_MOUNT = f"{MUSIC_PATH}/tones"
 EXTRA_MOUNT = f"{MUSIC_PATH}/extra"
+# without an account set: the files of the tag test set, a music folder of their own
+TAGS_MOUNT = "/tags"
 # what a run mounts from the lab repo, copied per run so a sync of the repo cannot change it
 # mid-run; the tests container imports labctl from /src and reads pytest's config there
 RUN_SRC = (
@@ -131,6 +133,11 @@ class Run:
         return self.dir / "music-extra"
 
     @property
+    def tags_dir(self) -> Path:
+        """Files of the tag test set, read-only at /tags in the server."""
+        return self.dir / "tags"
+
+    @property
     def tones_dir(self) -> Path:
         """Link to the tone library of the run's sources, at /music/tones in the server."""
         return self.dir / "tones"
@@ -186,6 +193,7 @@ def create(
     if account_data is None:
         run.data_dir.mkdir()
         run.music_extra_dir.mkdir()
+        run.tags_dir.mkdir()
     for name in RUN_SRC:
         source, target = REPO_ROOT / name, run.src_dir / name
         if source.is_dir():
@@ -288,6 +296,7 @@ def render_compose(
             MUSIC_PATH,
             f"{run.tones_dir}:{TONES_MOUNT}:ro",
             f"{run.music_extra_dir}:{EXTRA_MOUNT}",
+            f"{run.tags_dir}:{TAGS_MOUNT}:ro",
         ]
     else:
         ma = with_app_vars(config, ma)

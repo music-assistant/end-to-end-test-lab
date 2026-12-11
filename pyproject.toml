@@ -14,7 +14,7 @@ dependencies = [
 [project.optional-dependencies]
 players = ["aiosendspin>=10.2"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
-scenarios = ["music-assistant-client>=1.9,<2"]
+scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47"]
 # lab-control's keepalive of the bench's ESPHome devices
 esphome = ["aioesphomeapi>=46.30"]
 
@@ -55,6 +55,7 @@ markers = [
     "area_players: gate area players",
     "area_bridge: gate area bridge",
     "area_library: gate area library",
+    "area_tags: gate area tags",
     "provider_sendspin: gate journey of the sendspin player provider",
     "provider_airplay: gate journey of the airplay player provider",
     "provider_dlna: gate journey of the dlna player provider",
@@ -81,3 +82,8 @@ ignore = ["D203", "D213", "ANN401"]
 
 [tool.mypy]
 strict = true
+
+[[tool.mypy.overrides]]
+# mutagen's own type hints are partial and it re-exports without __all__
+module = ["mutagen", "mutagen.*"]
+follow_imports = "skip"

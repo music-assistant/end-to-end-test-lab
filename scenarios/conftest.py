@@ -190,7 +190,8 @@ async def players(
 ) -> dict[str, str]:
     """Map run roles and devices to player ids once the test's own role or device is available.
 
-    Other roles and devices are included only if their player is available at that moment.
+    Other roles and devices, and all of them for a test without its own, are included only if
+    their player is available at that moment.
     """
     subject = _subject(request)
     deadline = time.monotonic() + PLAYERS_TIMEOUT_S
@@ -205,7 +206,7 @@ async def players(
             for p in available
             if matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
         }
-        if subject in found:
+        if not subject or subject in found:
             return found
         if time.monotonic() > deadline:
             pytest.fail(f"player not available after {PLAYERS_TIMEOUT_S:.0f} s: {subject}")

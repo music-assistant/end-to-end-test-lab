@@ -34,7 +34,8 @@ the provider has no device run for it.
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
-| `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/tags.py`, `helpers/images.py`, `helpers/lyrics.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_local/**`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
+| `helpers/tags.py`, `providers/filesystem_local/**` | `library`, `tags` |
+| `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/images.py`, `helpers/lyrics.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
 | `providers/sendspin/**` | `--providers sendspin`, plus the device run |
 | `providers/airplay/**` | `--providers airplay`, plus the device run |
 | `providers/dlna/**` | `--providers dlna`, plus the device run |
@@ -87,6 +88,7 @@ silent and resumes near where it paused, whether the player pauses in place or s
 - `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`.
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.
+- `tags`: `files_read_as_tagged`, without a player: a Local files source of its own reads files the check generates with the tag shapes users have (formats, ID3 versions, multi-value tags, Unicode, CUE sheets, untagged files and support cases), one step per case in `scenarios/checks/tag_set.py`, then follows a retag and a delete. On a stable ref the cases whose fix is newer than that release fail.
 - `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`); AirPlay adds `stop_sends_teardown` (the receiver logs a TEARDOWN within 5 s of stop and ends the session).
 
 Every check records the support issue ids it covers as JUnit properties. `lab summary` prints them for
