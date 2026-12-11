@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from labctl.protocols import (
+    keeps_group_on,
     linked_domains,
     output_option,
     player_of_protocol,
@@ -80,9 +81,9 @@ LINKPLAY = {
     "player_id": "pl0e1d2c3b4a59",
     "provider": "wiim--x1y2",
     "protocols": [
-        {"protocol_id": "lp1", "domain": "wiim", "available": True},
-        {"protocol_id": "ap1", "domain": "airplay", "available": True},
-        {"protocol_id": "dl1", "domain": "dlna", "available": False},
+        {"protocol_id": "lp1", "domain": "wiim", "role": "control", "available": True},
+        {"protocol_id": "ap1", "domain": "airplay", "role": "audio", "available": True},
+        {"protocol_id": "dl1", "domain": "dlna", "role": "audio", "available": False},
     ],
     "output_protocols": [output("ap1", "airplay"), output("dl1", "dlna", available=False)],
 }
@@ -95,6 +96,16 @@ NATIVE = {
         output("ap2", "airplay"),
         output("ss1", "airplay", derived_from="ap2"),
     ],
+}
+# a speaker with the split that has no protocol of its own, only AirPlay and Cast
+AUDIO_ONLY = {
+    "player_id": "pl7f6e5d4c3b2a",
+    "provider": "airplay--x1y2",
+    "protocols": [
+        {"protocol_id": "ap3", "domain": "airplay", "role": "audio", "available": True},
+        {"protocol_id": "cc3", "domain": "chromecast", "role": "audio", "available": True},
+    ],
+    "output_protocols": [output("ap3", "airplay"), output("cc3", "chromecast")],
 }
 
 
@@ -117,3 +128,21 @@ def test_linked_domains() -> None:
 def test_output_option(player: dict[str, Any], domain: str, expected: str | None) -> None:
     """A protocol's own output is the value to pin, `native` for the native one; control none."""
     assert output_option(player, domain) == expected
+
+
+@pytest.mark.parametrize(
+    ("player", "domain", "expected"),
+    [
+        (NATIVE, "wiim", True),
+        (NATIVE, "airplay", False),
+        (LINKPLAY, "airplay", False),
+        (AUDIO_ONLY, "airplay", True),
+        (AUDIO_ONLY, "chromecast", False),
+        (AUDIO_ONLY, "dlna", False),
+        # before the split the speaker is a universal player that lists no protocols
+        (AUDIO_ONLY | {"protocols": []}, "airplay", False),
+    ],
+)
+def test_keeps_group_on(player: dict[str, Any], domain: str, expected: bool) -> None:
+    """A leader keeps its group on its own protocol, or without one on a protocol that groups."""
+    assert keeps_group_on(player, domain) is expected
