@@ -67,8 +67,13 @@ class BrokerClient:
         ref: str,
         names: Iterable[str] = (),
         on_queued: Callable[[int], None] | None = None,
+        on_booting: Callable[[float], None] | None = None,
     ) -> str:
-        """Block until granted and return the lease id."""
+        """Block until granted and its devices booted, and return the lease id.
+
+        `on_queued` gets every new queue position, `on_booting` once the seconds the devices
+        still need to boot after their power came on.
+        """
         parent = {"parent": self._session} if self._session else {}
         reply = await self.call("acquire", owner=owner, ref=ref, names=list(names), **parent)
         lease_id: str = reply["id"]
@@ -79,8 +84,12 @@ class BrokerClient:
                     on_queued(reply["position"])
                 position = reply["position"]
                 reply = await self.call("wait", id=lease_id, timeout=self._heartbeat_s)
+            if on_booting is not None and "booting_s" in reply:
+                on_booting(reply["booting_s"])
+            while "booting_s" in reply:
+                reply = await self.call("wait", id=lease_id, timeout=self._heartbeat_s)
         except BaseException:
-            # Interrupted while queued: free our place instead of blocking others until expiry.
+            # Interrupted while waiting: free our place instead of blocking others until expiry.
             await self.release(lease_id)
             raise
         return lease_id
@@ -97,6 +106,11 @@ class BrokerClient:
         """Return capacity, granted leases and the queue."""
         return await self.call("status")
 
+    async def power_cycle(self, lease_id: str, device: str) -> float:
+        """Switch a device the lease holds off and on again; return the seconds it needs to boot."""
+        booting: float = (await self.call("power_cycle", id=lease_id, device=device))["booting_s"]
+        return booting
+
     @contextlib.contextmanager
     def lease_sync(
         self,
@@ -104,12 +118,13 @@ class BrokerClient:
         ref: str,
         names: Iterable[str] = (),
         on_queued: Callable[[int], None] | None = None,
+        on_booting: Callable[[float], None] | None = None,
     ) -> Iterator[HeldLease]:
         """Hold a lease around a synchronous block while a helper thread heartbeats it.
 
         Raises BrokerError after the block when labd dropped the lease in the meantime.
         """
-        lease = HeldLease(asyncio.run(self.acquire(owner, ref, names, on_queued=on_queued)))
+        lease = HeldLease(asyncio.run(self.acquire(owner, ref, names, on_queued, on_booting)))
         stop = threading.Event()
         lost = threading.Event()
         heartbeat = threading.Thread(

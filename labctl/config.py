@@ -38,6 +38,16 @@ class BenchConfig:
 
 
 @dataclass(frozen=True)
+class PowerConfig:
+    """When labd switches the power sockets of bench devices, see labctl/power.py."""
+
+    # a socket goes off once no lease needed it for this long
+    idle_off_min: float = 30
+    # a device counts as ready this long after its socket went on
+    boot_s: float = 90
+
+
+@dataclass(frozen=True)
 class HardwareConfig:
     """The macvlan network device runs join, and the shim address that reaches it."""
 
@@ -64,6 +74,7 @@ class LabConfig:
     devices: dict[str, Device] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
     bench: BenchConfig = field(default_factory=BenchConfig)
+    power: PowerConfig = field(default_factory=PowerConfig)
     # webhook the lab POSTs its notifications to, as JSON with `title` and `message`
     notify_url: str | None = None
 
@@ -126,6 +137,7 @@ def load_config(path: Path | None = None) -> LabConfig:
     secrets = raw.get("secrets", {})
     # a session container's own run network, which the host sets when it clones the session
     hardware = {**raw.get("hardware", {}), **_session_hardware()}
+    power = raw.get("power", {})
     return LabConfig(
         root=Path(raw["vm"]["root"]),
         broker=BrokerConfig(
@@ -143,9 +155,13 @@ def load_config(path: Path | None = None) -> LabConfig:
         app_vars_file=Path(secrets["app_vars_file"]) if "app_vars_file" in secrets else None,
         # a session container's own address, which the host sets when it clones the session
         host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
-        devices=_devices(raw.get("devices", {})),
+        devices=_devices(raw.get("devices", {}), "power" in raw),
         hardware=HardwareConfig(**hardware) if hardware else None,
         bench=BenchConfig(**raw.get("bench", {})),
+        power=PowerConfig(
+            idle_off_min=float(power.get("idle_off_min", PowerConfig.idle_off_min)),
+            boot_s=float(power.get("boot_s", PowerConfig.boot_s)),
+        ),
         notify_url=raw.get("notify", {}).get("webhook_url") or None,
     )
 
@@ -191,11 +207,25 @@ def _session_hardware() -> dict[str, str]:
     }
 
 
-def _devices(raw: dict[str, dict[str, Any]]) -> dict[str, Device]:
-    """Registry entries of the [devices] table; ids must not look like virtual player roles."""
-    for device_id in raw:
+def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]:
+    """Registry entries of the [devices] table.
+
+    Ids must not look like virtual player roles. `power` must be a list of socket ids, and needs a
+    `[power]` table (`powered`).
+    """
+    for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
             msg = f"device id {device_id!r} uses a virtual player kind, pick another prefix"
             raise ValueError(msg)
+        sockets = entry.get("power", [])
+        if not isinstance(sockets, list) or not all(isinstance(s, str) and s for s in sockets):
+            msg = f"power of device {device_id!r} must be a list of socket ids"
+            raise ValueError(msg)
+        if sockets and not powered:
+            msg = f"device {device_id!r} has power sockets but there is no [power] table"
+            raise ValueError(msg)
     # entries may carry more keys than the ones a Device needs
-    return {device_id: Device(entry["provider"], entry["name"]) for device_id, entry in raw.items()}
+    return {
+        device_id: Device(entry["provider"], entry["name"], tuple(entry.get("power", ())))
+        for device_id, entry in raw.items()
+    }

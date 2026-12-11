@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from labctl import scheduler as scheduler_module
 from labctl.broker import Broker
 from labctl.broker_client import BrokerClient
-from labctl.config import BrokerConfig
+from labctl.config import BrokerConfig, PowerConfig
+from labctl.devices import Device
 from labctl.scheduler import ACCESS_USER_HEADER, CLOUDFLARE_HEADER, Scheduler
 from labctl.sessions import SessionHost, SessionHostError
 
@@ -520,6 +522,31 @@ async def test_own_runs_do_not_block_extending(
     assert len((await broker.status())["queue"]) == 1
     await ws.send_json({"type": "extend", "minutes": 30})
     assert (await ws.receive_json())["type"] == "extended"
+
+
+async def test_session_is_ready_once_its_devices_booted(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session on a device whose power just came on is booting first, then ready."""
+    monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
+    power = PowerConfig(boot_s=1)
+    devices = {"sonos-1": Device("sonos", "Office Sonos", ("4",))}
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        config = BrokerConfig(Path(tmp) / "labd.sock", Path(tmp) / "state.json", 1, 120, 0.2)
+        labd = Broker(config, lambda: NAMES, power=lambda: (power, devices))
+        await labd.start()
+        scheduler = Scheduler(BrokerClient(config.socket, 0.2), lambda: NAMES, heartbeat_s=0.2)
+        try:
+            async with TestClient(TestServer(scheduler.app())) as client:
+                ws = await client.ws_connect("/session")
+                await ws.receive_json()
+                await ws.send_json({"type": "book", "names": ["device:sonos-1"]})
+                started = time.monotonic()
+                assert (await ws.receive_json()) == {"type": "booting", "in_s": 1}
+                await _next(ws, "ready")
+                assert time.monotonic() - started >= 0.9
+        finally:
+            await labd.stop()
 
 
 async def test_tunnel_without_access_is_refused(client: TestClient[Any, Any]) -> None:

@@ -174,7 +174,7 @@ lab release <run id>
 
 A running `lab run` heartbeats every 30 s (`heartbeat_s`) from a helper thread and its lease lasts 120 s (`lease_ttl_s`). If the client dies, the lease is freed within the TTL. A failed heartbeat is retried at the next interval; if labd no longer knows the lease, the run finishes and `lab run` then fails (see Running tests). Queued requests stay alive by polling in the same way.
 
-labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]` and `[bench]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
+labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]`, `[bench]` and `[power]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
 
 ## Sessions
 
@@ -189,9 +189,9 @@ bin/lab-book --resume <session>                                # reattach within
 bin/lab-book --extend <session> 30                             # 30 more minutes, from another shell
 ```
 
-It prints every scheduler message as a JSON line (`hello`, `queued`, `ready`, `ending`, `ended`)
-and holds the session until it exits: Ctrl-C or SIGTERM ends the session. A session lasts 60
-minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`,
+It prints every scheduler message as a JSON line (`hello`, `queued`, `booting`, `ready`, `ending`,
+`ended`) and holds the session until it exits: Ctrl-C or SIGTERM ends the session. A session lasts
+60 minutes by default and at most 240 with bench hardware (`device:`, `mic:`, `line:`, `haos:`,
 `audio`); one on account sets or virtual players only may run longer. It can be extended while
 nobody waits for its resources. A dropped connection keeps the session for 60 s, for a resume.
 `LAB_SCHEDULER` sets the URL; the protocol is in `labctl/scheduler.py`.
@@ -558,6 +558,7 @@ Prerequisites:
 - The devices are on the lab network.
 - Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }`, see `config/lab.example.toml`. A player is the device when its name equals `name` and its provider is that domain, an instance of it (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
 - `[hardware]` in `config/lab.toml` describes the macvlan network. The example's IP plan: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), outside the DHCP pool.
+- Optionally, devices on switchable power sockets, see Power below.
 
 ```
 lab hw init      # once per VM: shim files under /etc/systemd/network, networkctl reload, docker network lab-hw
@@ -577,6 +578,40 @@ What a device run changes:
 - Each device adds a `device:<id>` lease. Gates and `--deep` do not collect `bench` scenarios, so `--areas`, `--all` and `--deep` refuse devices.
 
 Without `sendspin` in `--providers` the device run has no virtual roles.
+
+### Power
+
+A bench owner can put devices on switchable power sockets, so they are off while nobody uses them. labd switches them on and off by running `/etc/lab/power on|off <socket>` on its own host (`lab-control` on a lab v2 bench); how that switches a socket is up to the owner. `[power]` in `lab.toml` turns it on:
+
+```toml
+[power]
+idle_off_min = 30   # a socket goes off after this long without a lease on any of its devices
+boot_s = 90         # a device counts as ready this long after its socket went on
+
+[devices]
+wiim-1 = { provider = "wiim", name = "Office WiiM", power = ["4"] }
+sonos-1 = { provider = "sonos", name = "Office Sonos" }   # no power: always on, never switched
+```
+
+- `power` lists the sockets a device needs, as ids labd passes to the command as they are. A device may need several sockets (a stereo pair), and one socket may feed several devices (a USB charger). `power` without a `[power]` table is a config error. `lab reload` picks up a change, and `lab hw status` lists each device's sockets.
+- When a lease with `device:<id>` is granted, for a session or a run, labd switches on every socket of its devices that it does not know to be on. The lease holds the device from then on, but its holder waits until all those sockets have been on for `boot_s`, counted from when the command finished: `lab run` prints `devices powered on, waiting <n> s for them to boot`, and a session gets `booting {in_s}` before `ready`. A device that is on already costs no wait.
+- A socket goes off once no granted lease has held a device on it for `idle_off_min`. labd cannot read a socket's state. After a restart it switches the sockets of the leases granted before it on again, so their devices count as booting once more, and it counts every socket as just used, so nothing goes off right away and an unused socket goes off after the idle time.
+- `lab hw power-cycle <device>`, in a session that holds `device:<id>`: labd switches the device's sockets off, and on again after 5 s, and the command returns once `boot_s` has passed. Use it to recover a hung device, or to test how MA handles a device that drops and comes back. A device without `power`, or on a socket that also feeds a device another lease holds, is refused, and a failing command fails it.
+
+The command runs as labd's user (`lab`) and exits 0 once the socket is switched, or once the system that switches it has accepted the request; on a failure, its stderr goes to labd's log. labd kills it, with any process it started, after 30 s, and never holds up other requests for it: a failure or timeout is logged as a warning and the lease goes ahead, and labd sends a failed command again a minute later while it is still wanted: an `on` while a lease needs the socket, an `off` while none does. It must be idempotent: labd switches on a socket it does not know to be on, which may be on already. It sits outside the lab config on purpose: `lab.toml` is on the volume every session can write, so the command must accept only the bench's own socket ids. For example, through a webhook of a home automation system:
+
+```sh
+#!/bin/sh
+# /etc/lab/power: switch socket $2 on or off ($1)
+case "$1 $2" in
+  "on "[1-6] | "off "[1-6]) ;;
+  *) echo "no socket $2 to switch $1" >&2; exit 2 ;;
+esac
+exec curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' \
+  -d "{\"socket\": \"$2\", \"state\": \"$1\"}" https://automation.example/api/webhook/lab-power
+```
+
+A webhook only tells labd that the request arrived: Home Assistant answers one before its automation runs, also while that automation is not loaded yet because Home Assistant is starting. A socket that did not switch then goes unnoticed; `lab hw power-cycle <device>` switches it again.
 
 ## Maintenance
 

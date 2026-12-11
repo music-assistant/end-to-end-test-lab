@@ -5,11 +5,11 @@
 # ///
 """Book a session on a lab bench and hold it while this runs.
 
-Prints every scheduler message as one JSON line: `hello` lists the bench's resource names,
-then `queued`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens the
-session's container with the session's certificate and host key, and `ssh_host`, the same session
-as an ssh alias (`lab-<session>`) for `LAB_SSH_HOST` of bin/lab. This keeps the certificate, host
-key and a config file with the alias in ~/.ssh while it runs; the alias needs
+Prints every scheduler message as one JSON line: `hello` lists the bench's resource names, then
+`queued`, `booting`, `ready`, `ending` and `ended`. `ready` carries `ssh`, the command that opens
+the session's container with the session's certificate and host key, and `ssh_host`, the same
+session as an ssh alias (`lab-<session>`) for `LAB_SSH_HOST` of bin/lab. This keeps the
+certificate, host key and a config file with the alias in ~/.ssh while it runs; the alias needs
 `Include ~/.ssh/lab-*-config` as the first line of ~/.ssh/config.
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached

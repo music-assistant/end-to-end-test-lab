@@ -63,6 +63,10 @@ recorded by cable.
 Line-out devices are recorded once the bench has its line inputs. Production devices get state checks
 only.
 
+Bench devices may sit on switchable power sockets. `labd` switches a device on when a lease needs it
+and off once it has been idle, through a command the bench owner provides, so the lab does not care
+how a socket is switched ([runbook](runbook.md#power)).
+
 ### Which providers get bench devices
 
 Not every player provider gets hardware. The choice weighs the issues a provider gets against how many

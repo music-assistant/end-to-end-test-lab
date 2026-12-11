@@ -15,7 +15,8 @@ A maintainer's agent opens a WebSocket at `/session`. Every message is a JSON ob
 From the scheduler:
 
 - `hello {names}` on connect: every resource name the bench leases.
-- `queued {position}` while the request waits, then `ready {session, ends, host, host_key, user,
+- `queued {position}` while the request waits, `booting {in_s}` once it is granted while its
+  devices still boot after their power came on, then `ready {session, ends, host, host_key, user,
   jump_user, cert, haos}`: ssh to `user@host`, which has `host_key`, through `jump_user` on
   lab-control, with `cert`. `haos` lists the session's HAOS VMs as `{slot, address, url}`.
 - `extended {ends, cert}`, `ending {in_s}` before the end, `ended {reason}` and `error {error}`.
@@ -192,7 +193,7 @@ class Scheduler:
         owner: str,
         req: dict[str, Any],
     ) -> Session | None:
-        """Lease the session's names, report the queue position until granted, and start it."""
+        """Lease the session's names, report the wait until they are ready, and start it."""
         names = _with_audio(str(name) for name in req.get("names", ()))
         minutes = _minutes(req.get("minutes", DEFAULT_MINUTES))
         if minutes is None or (has_hardware(names) and minutes > MAX_HARDWARE_MINUTES):
@@ -209,18 +210,18 @@ class Scheduler:
             return None
         lease_id: str = reply["id"]
         try:
-            position = 0
-            while reply["position"] > 0:
+            position = None
+            while reply["position"] > 0 or "booting_s" in reply:
                 if reply["position"] != position:
                     position = reply["position"]
-                    await ws.send_json({"type": "queued", "position": position})
+                    await ws.send_json(_waiting(reply))
                 poll = asyncio.create_task(
                     self._broker.call("wait", id=lease_id, timeout=self._heartbeat_s)
                 )
                 message = asyncio.create_task(inbox.get())
                 done, _ = await asyncio.wait({poll, message}, return_when=asyncio.FIRST_COMPLETED)
                 if message in done:
-                    # gone or cancelled while queued: free the place in the queue
+                    # gone or cancelled while waiting: free its place
                     poll.cancel()
                     await self._broker.release(lease_id)
                     return None
@@ -601,6 +602,13 @@ def _with_audio(names: Iterable[str]) -> tuple[str, ...]:
     held = tuple(names)
     inputs = any(name.split(":", 1)[0] in AUDIO_KINDS for name in held)
     return (*held, AUDIO) if inputs and AUDIO not in held else held
+
+
+def _waiting(reply: dict[str, Any]) -> dict[str, Any]:
+    """Return the message for a booking labd has not made ready: queued, or booting."""
+    if reply["position"] > 0:
+        return {"type": "queued", "position": reply["position"]}
+    return {"type": "booting", "in_s": round(reply["booting_s"])}
 
 
 def _ready(session: Session, cert: str | None) -> dict[str, Any]:
