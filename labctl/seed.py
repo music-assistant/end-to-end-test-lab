@@ -20,6 +20,7 @@ import json
 import secrets
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,17 @@ def ensure_golden(config: LabConfig, worktree: Path, ma_image: str) -> Path:
             raise
         shutil.rmtree(build)
     return golden
+
+
+def ensure_tones(config: LabConfig, src: Path) -> Path:
+    """Return the tone library of the lab tree at `src`; generate it unless a run already did."""
+    library = config.music_dir(src)
+    # the generator publishes the directory by renaming a finished build
+    if not library.is_dir():
+        # the tones package is not installed with labctl, so the generator runs from the tree
+        cmd = [sys.executable, "-m", "tones.generate", "--out", str(library)]
+        subprocess.run(cmd, cwd=src, check=True)
+    return library
 
 
 def seed_settings(worktree: Path) -> dict[str, Any]:

@@ -120,3 +120,17 @@ def test_power(tmp_path: Path) -> None:
     path.write_text(example.replace(wiim, powered.replace('["4", "pair 2"]', '"4"')) + "[power]\n")
     with pytest.raises(ValueError, match="power of device 'wiim-1' must be a list"):
         load_config(path)
+
+
+def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:
+    """The tone library directory is named after the generator and manifest it comes from."""
+    (tmp_path / "tones").mkdir()
+    (tmp_path / "tones" / "generate.py").write_text("generator")
+    manifest = tmp_path / "tones" / "manifest.json"
+    manifest.write_text("{}")
+    cfg = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    library = cfg.music_dir(tmp_path)
+    assert library.parent == Path("/srv/lab/music")
+    assert cfg.music_dir(tmp_path) == library
+    manifest.write_text('{"tracks": []}')
+    assert cfg.music_dir(tmp_path) != library

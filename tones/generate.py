@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
+import secrets
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,9 +12,11 @@ import numpy as np
 import numpy.typing as npt
 
 from labctl.analyze import Chirp, Manifest, Track, chirp_template
+from labctl.config import tones_version
 
 MANIFEST = Path(__file__).with_name("manifest.json")
 RATE = 48000
+VERSION_FILE = ".version"
 AMPLITUDE = 10 ** (-12 / 20)
 FADE_S = 0.005
 
@@ -30,21 +33,34 @@ def main() -> None:
 
 
 def generate(out: Path) -> bool:
-    """Write every manifest track under out; return False when the version already matches."""
-    version = _version()
-    version_file = out / ".version"
-    if version_file.is_file() and version_file.read_text().strip() == version:
+    """Write every manifest track under out; return False when out already holds this version.
+
+    The library appears at out complete or not at all, so several callers may generate one
+    version side by side: the first to finish publishes it and the others keep that library.
+    """
+    version = tones_version(MANIFEST.parents[1])
+    if _holds(out, version):
         return False
     manifest = Manifest.load(MANIFEST)
-    out.mkdir(parents=True, exist_ok=True)
-    # drop tracks of an older manifest so the library holds exactly the manifest
-    for old in out.rglob("*.flac"):
-        old.unlink()
-    for track in manifest.tracks:
-        dest = out / track.path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        encode(synthesize(track, manifest.chirp), track, dest)
-    version_file.write_text(version + "\n")
+    # built aside and renamed, so a run never mounts a half-written library; under a random
+    # name, since runs in other containers on the same volume can have the same pid
+    build = out.with_name(f".{out.name}.build-{secrets.token_hex(3)}")
+    build.mkdir(parents=True)
+    try:
+        for track in manifest.tracks:
+            dest = build / track.path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
+        (build / VERSION_FILE).write_text(version + "\n")
+        try:
+            build.rename(out)
+        except OSError:
+            # another run published this version first; a different library there is left alone
+            if not _holds(out, version):
+                msg = f"{out} holds another tone library; remove it first"
+                raise FileExistsError(msg) from None
+    finally:
+        shutil.rmtree(build, ignore_errors=True)
     return True
 
 
@@ -71,17 +87,17 @@ def encode(signal: npt.NDArray[np.float64], track: Track, dest: Path) -> None:
         "date": track.date,
     }
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-    cmd += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", "pipe:0"]
+    cmd += ["-f", "s16le", "-ar", str(track.rate_hz), "-ac", "2", "-i", "pipe:0"]
     for key, value in tags.items():
         cmd += ["-metadata", f"{key}={value}"]
     cmd += ["-c:a", "flac", str(dest)]
     subprocess.run(cmd, input=pcm, check=True)
 
 
-def _version() -> str:
-    """Hash of the generator and the manifest."""
-    digest = hashlib.sha256(Path(__file__).read_bytes() + MANIFEST.read_bytes())
-    return digest.hexdigest()[:16]
+def _holds(out: Path, version: str) -> bool:
+    """Whether out is a complete library of this version."""
+    version_file = out / VERSION_FILE
+    return version_file.is_file() and version_file.read_text().strip() == version
 
 
 def _fade(x: npt.NDArray[np.float64], rate: int) -> npt.NDArray[np.float64]:

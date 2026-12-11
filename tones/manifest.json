@@ -137,6 +137,52 @@
       "path": "Lab Artist Four/Tone Album Four/01 - Tone A4T1.flac",
       "freq_hz": 1417.96875,
       "duration_s": 1.5
+    },
+    {
+      "id": "a5t1",
+      "artist": "Lab Artist Five",
+      "album": "Tone Album Five",
+      "title": "Tone A5T1",
+      "track": 1,
+      "date": "2024",
+      "path": "Lab Artist Five/Tone Album Five/01 - Tone A5T1.flac",
+      "freq_hz": 1933.59375,
+      "duration_s": 10.0,
+      "rate_hz": 44100
+    },
+    {
+      "id": "a5t2",
+      "artist": "Lab Artist Five",
+      "album": "Tone Album Five",
+      "title": "Tone A5T2",
+      "track": 2,
+      "date": "2024",
+      "path": "Lab Artist Five/Tone Album Five/02 - Tone A5T2.flac",
+      "freq_hz": 2027.34375,
+      "duration_s": 10.0,
+      "rate_hz": 44100
+    },
+    {
+      "id": "a5t3",
+      "artist": "Lab Artist Five",
+      "album": "Tone Album Five",
+      "title": "Tone A5T3",
+      "track": 3,
+      "date": "2024",
+      "path": "Lab Artist Five/Tone Album Five/03 - Tone A5T3.flac",
+      "freq_hz": 2121.09375,
+      "duration_s": 10.0
+    },
+    {
+      "id": "a5t4",
+      "artist": "Lab Artist Five",
+      "album": "Tone Album Five",
+      "title": "Tone A5T4",
+      "track": 4,
+      "date": "2024",
+      "path": "Lab Artist Five/Tone Album Five/04 - Tone A5T4.flac",
+      "freq_hz": 2214.84375,
+      "duration_s": 10.0
     }
   ]
 }

@@ -99,13 +99,14 @@ run.json          ref, sha (so gc keeps the worktree), purpose, areas, deep and 
 src/              copy of what the run mounts from the lab repo (labctl, scenarios, pyproject.toml, tone manifest, mpd and shairport configs)
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
+tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
 ```
 
 When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role no failed or errored test ran on (the `[<role>]` of its node id) or used (its `role` properties, recorded when a check addresses a role or reads its capture), so a green run keeps none. A run that failed before pytest, an interrupted or killed pytest and a `--keep` run keep all of them.
 
 Reading a failed run:
 
-1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the tone library to reach 8 tracks, 60 s for all roles to register (`players missing after 60 s: [...]`) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
+1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the library to hold the manifest's tracks, 60 s for all roles to register (`players missing after 60 s: [...]`) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
 2. `lab summary <run id>` names the failing tests per area with their checkpoint. Open `junit.xml` for the failing test and its message. When one role is missing, only that role's case errors at setup (`player not available after 60 s: <role>`).
 3. `lab logs <run id>` prints `ma.log`. Search it for the player's name (`lab-<role>`), provider errors and stream start and stop lines. A role that went unavailable: `players.log` starts with each player container's exit status and holds its log.
 4. For audio problems read the capture with the analyzer. Segment kinds are a tone id (`a1t1` and so on), `silence` (below -60 dB), `mixed` and `unknown`. Times are wall-clock epoch seconds, and -12 dB is the tone at full volume.
@@ -649,6 +650,8 @@ lab run --ref dev
 ```
 
 labd does not read `[images]`, so it needs no restart. Update the digest when a ref fails at server start with `this ref needs a newer base image` (its PyAV pin is newer than the one in the base image). The stable image follows the `stable` tag and every run pulls it.
+
+Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of the run's copy of `tones/generate.py` and `tones/manifest.json` (`src/`), and generates it from that copy first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
 
 Fresh data dir golden. `golden/tier1/` is built once, on the first run without a music provider, and is not rebuilt automatically. If a server change makes it stale, delete the directory and the next such run builds it again.
 

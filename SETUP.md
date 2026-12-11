@@ -215,7 +215,7 @@ ssh lab 'sudo /srv/lab/src/deploy/bootstrap-vm.sh'
 docker.com (Debian's docker.io lags), git, rsync, python3, avahi-utils, ffmpeg and the QEMU guest
 agent (enabled only under QEMU or KVM); installs `deploy/daemon.json` (run bridges come from 10.200.0.0/16 in /24 slices, json-file
 logs capped); adds `lab` to the docker group; creates the `/srv/lab` tree (`runs refs golden
-accounts music/tones cache secrets`, secrets mode 0700); builds the labctl venv at
+accounts music cache secrets`, secrets mode 0700); builds the labctl venv at
 `/srv/lab/src/.venv` with the `test` and `scenarios` extras; installs and enables `labd.service`
 (lease broker), `lab-gc.timer` (hourly cleanup) and `lab-soloist-canary.timer` (twice daily
 check for a new Soloist build, see the runbook). `labd` restart-loops until the config exists,
@@ -247,14 +247,16 @@ freeze` fills, and `[notify] webhook_url`, where the Soloist canary sends its re
 ```
 ssh lab 'docker pull mikebrady/shairport-sync:latest && docker pull brainicism/bgutil-ytdlp-pot-provider:latest'
 ssh lab 'cd /srv/lab/src && docker build -t lab/players:latest -f images/players/Dockerfile .'
-ssh lab 'cd /srv/lab/src && .venv/bin/python -m tones.generate --out /srv/lab/music/tones'
 ```
 
 `lab/players` (about 30 s, plus some minutes for the snapclient build the first time, 1.4 GB) holds every virtual player and the capture tools; rebuild it
 after changing its Dockerfile or `labctl/pacer.py`. The first run in step 8 clones the bare
 mirror of music-assistant/server (about 700 MB), creates the `dev` worktree, downloads the
 cliairplay binary the ref pins and pulls the base image. The lab server image `lab/ma:<tag>` is
-built by every run. The tone library is 8 FLAC tracks, regenerated only when the generator changes.
+built by every run. The first run without an account set generates the tone library (16 FLAC
+tracks, a few seconds) into `/srv/lab/music/<version>`, where the version hashes
+`tones/generate.py` and `tones/manifest.json`: a change to either makes a new directory, and
+runs of an older checkout keep mounting theirs.
 
 ## 8. First run
 
@@ -396,7 +398,7 @@ machine, so the URL `bin/lab accounts init` prints opens as is. Untested.
 /srv/lab/runs/<id>/      one directory per run: data/, captures/, src/, compose.yml, run.json, ma.log, junit.xml, summary.json
 /srv/lab/golden/tier1/   seed settings.json, auth.db and token for runs without an account set
 /srv/lab/accounts/<set>/ golden data dir, password, token, compose.yml of the login instance
-/srv/lab/music/tones/    generated tone library, mounted read-only at /music
+/srv/lab/music/<version>/ generated tone library per manifest version, mounted read-only at /music/tones
 /srv/lab/cache/          uv cache (the only part mounted into servers) and cliairplay binaries
 /srv/lab/secrets/        app_vars.json, mode 0700
 /srv/lab/labd.sock       broker socket; /srv/lab/state.json its persisted leases and queue
