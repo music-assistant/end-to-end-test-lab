@@ -27,10 +27,10 @@ the provider has no device run for it.
 | `controllers/storage/**` | `library` |
 | `helpers/hls.py` | `music:bbc_sounds`, `music:nicovideo` (no lab area) |
 | `providers/sync_group/**`, `providers/universal_group/**`, `controllers/config/players.py` | `players` |
-| `providers/squeezelite/sendspin_bridge.py`, `providers/squeezelite/bridge_*.py` | `--providers squeezelite`, `bridge`, `players` |
-| `providers/snapcast/ma_stream.py` | `--providers snapcast`, `streams` |
-| `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams` |
-| `providers/airplay/stream.py` | `--providers airplay` |
+| `providers/squeezelite/sendspin_bridge.py`, `providers/squeezelite/bridge_*.py` | `--providers squeezelite`, `bridge`, `players`, plus the device run |
+| `providers/snapcast/ma_stream.py` | `--providers snapcast`, `streams`, plus the device run |
+| `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams`, plus the device run |
+| `providers/airplay/stream.py` | `--providers airplay`, plus the device run |
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
