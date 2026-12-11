@@ -44,7 +44,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
   - a virtual player provider by its Music Assistant domain: `sendspin`, `airplay`, `dlna`, `squeezelite`, `snapcast`, `mpd` (`slim` and `snap` work too). Repeat one for more players of it: `squeezelite,squeezelite` gives `slim-1` and `slim-2`. Each role shows up in Music Assistant as `lab-<role>`. Without any, a run gets one of each.
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
   - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one; see Hardware.
-- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`).
+- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
 
@@ -100,6 +100,7 @@ src/              copy of what the run mounts from the lab repo (labctl, scenari
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
 tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
+tags/             not in music runs: files of the tag test set, read-only at /tags in the server and /run/tags in the tests container; the check empties it again
 ```
 
 When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role no failed or errored test ran on (the `[<role>]` of its node id) or used (its `role` properties, recorded when a check addresses a role or reads its capture), so a green run keeps none. A run that failed before pytest, an interrupted or killed pytest and a `--keep` run keep all of them.

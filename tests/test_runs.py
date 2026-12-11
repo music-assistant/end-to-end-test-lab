@@ -294,15 +294,20 @@ def test_runs_mount_docker_socket(config: LabConfig, tmp_path: Path) -> None:
 
 
 def test_fresh_run_music_folders(config: LabConfig) -> None:
-    """Without an account set the tone library and the run's writable folder are below /music."""
+    """Without an account set the tone library and the run's writable folder are below /music.
+
+    The tag test set has a folder of its own, outside /music.
+    """
     checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
     run = runs.create(config, checkout, ("slim-1",))
     assert run.music_extra_dir.is_dir()
+    assert run.tags_dir.is_dir()
     services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
-    assert services["ma"]["volumes"][-3:] == [
+    assert services["ma"]["volumes"][-4:] == [
         "/music",
         f"{run.tones_dir}:/music/tones:ro",
         f"{run.music_extra_dir}:/music/extra",
+        f"{run.tags_dir}:/tags:ro",
     ]
     assert f"{run.dir}:/run" in services["tests"]["volumes"]
 

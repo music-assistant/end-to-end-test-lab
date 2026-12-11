@@ -70,13 +70,31 @@ async def bootstrap(
         # providers first, so discovery runs while the library syncs
         await _add_player_providers(client, roles, devices)
         if track_count is not None:
-            instance_id = await _add_music_folder(client)
+            instance_id = await add_music_folder(client, MUSIC_PATH)
             await client.send_command("music/sync", providers=[instance_id])
             await _wait_track_count(client, track_count)
         await _name_mpd_players(client, roles)
         await _approve_sources(client, roles)
         players = await _wait_players(client, roles, devices)
         await _prepare_players(client, players, roles)
+
+
+async def add_music_folder(client: MusicAssistantClient, path: str) -> str:
+    """Set up filesystem_local on the music folder `path` through its setup flow.
+
+    Returns the instance id of the new provider.
+    """
+    step = await client.send_command("config/providers/setup", provider_domain="filesystem_local")
+    step = await client.send_command(
+        "config/flows/submit",
+        flow_id=step["flow_id"],
+        values={"content_type": "music", "path": path},
+    )
+    if step["type"] != "finish":
+        msg = f"filesystem_local setup did not finish: {step}"
+        raise RuntimeError(msg)
+    instance_id: str = step["result"]["instance_id"]
+    return instance_id
 
 
 async def _add_player_providers(
@@ -165,21 +183,6 @@ async def _run_source_setup(client: MusicAssistantClient, player_id: str) -> Non
     if step["type"] != "finish":
         msg = f"source {player_id} setup did not finish: {step}"
         raise RuntimeError(msg)
-
-
-async def _add_music_folder(client: MusicAssistantClient) -> str:
-    """Set up filesystem_local on the tone library through its setup flow."""
-    step = await client.send_command("config/providers/setup", provider_domain="filesystem_local")
-    step = await client.send_command(
-        "config/flows/submit",
-        flow_id=step["flow_id"],
-        values={"content_type": "music", "path": MUSIC_PATH},
-    )
-    if step["type"] != "finish":
-        msg = f"filesystem_local setup did not finish: {step}"
-        raise RuntimeError(msg)
-    instance_id: str = step["result"]["instance_id"]
-    return instance_id
 
 
 async def _wait_track_count(client: MusicAssistantClient, expected: int) -> None:

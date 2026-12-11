@@ -15,6 +15,8 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "players": ("slim-1", "slim-2"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
     "library": ("slim-1",),
+    # no player: the tag test set only reads files
+    "tags": (),
 }
 # MA provider domain per virtual player kind; --providers takes the domain or the kind
 PLAYER_DOMAINS = {
