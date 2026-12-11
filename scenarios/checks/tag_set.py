@@ -58,7 +58,8 @@ class Expect:
 
     `path` is the file's path in the tag folder, or `CUE_TRACK` of a CUE sheet's path. Names
     compare in Unicode NFC. `albums` names every library album the track is on, `()` for none;
-    `mbid` is `""` for a track without one.
+    `mbid` is `""` for a track without one. `barcode` is the album's, as the GTIN-14 the library
+    stores. A track without an album has no track number in the library.
     """
 
     path: str
@@ -83,7 +84,9 @@ class TagCase:
     """One case: its files, what the library makes of them and the issues it guards.
 
     Each expected file is a library track of its own. `absent` lists tracks the library must not
-    hold, and with `own_albums` the expected tracks are each on another library album.
+    hold, and with `own_albums` the expected tracks are each on another library album. A track
+    with more than one artist needs names no other case uses: the library lists the artists of a
+    track in the order it first saw each of them.
     """
 
     name: str
@@ -167,7 +170,7 @@ CASES: tuple[TagCase, ...] = (
                 disc_number=1,
                 isrcs=frozenset({"QZTAG2600001", "QZTAG2600002"}),
                 mbid=MBID.format(1),
-                barcode="2000000000015",
+                barcode="02000000000015",
                 genres=frozenset({"Tagset Wave", "Tagset Folk"}),
                 image=True,
             ),
@@ -211,7 +214,7 @@ CASES: tuple[TagCase, ...] = (
                 disc_number=1,
                 isrcs=frozenset({"QZTAG2600003"}),
                 mbid=MBID.format(7),
-                barcode="2000000000022",
+                barcode="02000000000022",
                 genres=frozenset({"Tagset Wave", "Tagset Folk"}),
                 image=True,
             ),
@@ -253,7 +256,7 @@ CASES: tuple[TagCase, ...] = (
                 "Tagset Fir/Legacy Album/04 - Semicolon List.mp3",
                 {
                     "TIT2": "Semicolon List",
-                    "TPE1": "Tagset Fir; Tagset Gale",
+                    "TPE1": "Tagset Fir; Tagset Rowan",
                     "TALB": "Legacy Album",
                     "TPE2": "Tagset Fir",
                     "TRCK": "4/19",
@@ -270,7 +273,7 @@ CASES: tuple[TagCase, ...] = (
             Expect(
                 "Tagset Fir/Legacy Album/04 - Semicolon List.mp3",
                 title="Semicolon List",
-                artists=("Tagset Fir", "Tagset Gale"),
+                artists=("Tagset Fir", "Tagset Rowan"),
                 albums=("Legacy Album",),
                 album_artists=("Tagset Fir",),
                 track_number=4,
@@ -344,7 +347,7 @@ CASES: tuple[TagCase, ...] = (
                 disc_number=1,
                 isrcs=frozenset({"QZTAG2600005"}),
                 mbid=MBID.format(11),
-                barcode="2000000000039",
+                barcode="02000000000039",
                 genres=frozenset({"Tagset Wave"}),
                 lyrics=True,
                 image=True,
@@ -620,13 +623,11 @@ CASES: tuple[TagCase, ...] = (
                 "Tagset Untagged/2019 - Folder Album/01 - First Song.mp3",
                 title="First Song",
                 artists=(UNKNOWN_ARTIST,),
-                track_number=1,
             ),
             Expect(
                 "Tagset Untagged/2019 - Folder Album/02 - Second Song.mp3",
                 title="Second Song",
                 artists=(UNKNOWN_ARTIST,),
-                track_number=2,
             ),
             Expect(
                 "Tagset A. Dotted - Song With Dots.opus",
