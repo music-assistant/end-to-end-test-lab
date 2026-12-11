@@ -53,28 +53,33 @@ async def files_read_as_tagged(ctx: CheckContext) -> None:
             await asyncio.to_thread(_write_set)
             instance_id = await add_music_folder(ctx.client, TAGS_PATH)
             await _sync(ctx.client, instance_id)
-        first = await _library_tracks(ctx.client, instance_id)
+        tracks = await _library_tracks(ctx.client, instance_id)
         albums: dict[str, Album] = {}
         for case in CASES:
-            with _going_on(failed, case.name), ctx.step(case.name, case.issues):
-                found = await _mismatches(ctx.client, albums, first, case.expect, case.own_albums)
-                found += [f"{path}: in the library" for path in case.absent if _has(first, path)]
+            with _going_on(failed, case.name, case.issues), ctx.step(case.name, case.issues):
+                found = await _mismatches(ctx.client, albums, tracks, case.expect, case.own_albums)
+                found += [f"{path}: in the library" for path in case.absent if _has(tracks, path)]
                 assert not found, "; ".join(found)
 
         with ctx.step("changes_synced"):
             await asyncio.to_thread(_change_set)
             await _sync(ctx.client, instance_id)
-        tracks = await _library_tracks(ctx.client, instance_id)
+        changed = await _library_tracks(ctx.client, instance_id)
         albums.clear()
         for change in CHANGES:
-            with _going_on(failed, change.name), ctx.step(change.name, change.issues):
+            with (
+                _going_on(failed, change.name, change.issues),
+                ctx.step(change.name, change.issues),
+            ):
                 found = [
                     f"{file.path}: not in the library before the change"
                     for file in change.files
-                    if not _has(first, file.path)
+                    if not _has(tracks, file.path)
                 ]
-                found += await _mismatches(ctx.client, albums, tracks, change.expect)
-                found += [f"{path}: in the library" for path in change.absent if _has(tracks, path)]
+                found += await _mismatches(ctx.client, albums, changed, change.expect)
+                found += [
+                    f"{path}: in the library" for path in change.absent if _has(changed, path)
+                ]
                 assert not found, "; ".join(found)
         assert not failed, f"{len(failed)} cases failed: {', '.join(failed)}"
     finally:
@@ -86,12 +91,12 @@ async def files_read_as_tagged(ctx: CheckContext) -> None:
 
 
 @contextlib.contextmanager
-def _going_on(failed: list[str], name: str) -> Iterator[None]:
+def _going_on(failed: list[str], name: str, issues: tuple[str, ...]) -> Iterator[None]:
     """Note a failed case in `failed` instead of raising; a known red one ends just itself."""
     try:
         yield
     except AssertionError:
-        failed.append(name)
+        failed.append(f"{name} ({' '.join(issues)})" if issues else name)
     except KnownRedError:
         pass
 
