@@ -11,8 +11,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . /etc/lab/bench.env
 
 templates() {
+  # a bench without a template yet finds none, which pipefail would turn into a failure
   grep -ls '^tags:.*session-template' /etc/pve/lxc/*.conf | xargs -r grep -l '^template: 1' \
-    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n
+    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n || true
 }
 
 last=$(templates | tail -1)
