@@ -13,7 +13,7 @@ from labctl.devices import Device
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
-TONE_SOURCES = (REPO_ROOT / "tones" / "generate.py", REPO_ROOT / "tones" / "manifest.json")
+TONE_SOURCES = ("tones/generate.py", "tones/manifest.json")
 # virtual player kinds a run starts as `<kind>-<n>` roles
 PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd")
 
@@ -100,11 +100,10 @@ class LabConfig:
         """One directory per account set: golden data dir, token, login instance."""
         return self.root / "accounts"
 
-    @property
-    def music_dir(self) -> Path:
-        """Tone library of this checkout's manifest, bind-mounted read-only at /music/tones."""
+    def music_dir(self, src: Path) -> Path:
+        """Tone library of the tone generator and manifest in the lab tree at `src`."""
         # one directory per version, so runs of an older checkout keep the library they expect
-        return self.root / "music" / tones_version()
+        return self.root / "music" / tones_version(src)
 
     @property
     def cache_dir(self) -> Path:
@@ -169,9 +168,9 @@ def load_config(path: Path | None = None) -> LabConfig:
     )
 
 
-def tones_version() -> str:
-    """Return the hash of the tone generator and manifest that names their tone library."""
-    digest = hashlib.sha256(b"".join(source.read_bytes() for source in TONE_SOURCES))
+def tones_version(root: Path = REPO_ROOT) -> str:
+    """Return the hash of the tone generator and manifest under `root` that names their library."""
+    digest = hashlib.sha256(b"".join((root / source).read_bytes() for source in TONE_SOURCES))
     return digest.hexdigest()[:16]
 
 

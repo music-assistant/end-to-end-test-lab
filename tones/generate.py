@@ -38,7 +38,7 @@ def generate(out: Path) -> bool:
     The library appears at out complete or not at all, so several callers may generate one
     version side by side: the first to finish publishes it and the others keep that library.
     """
-    version = tones_version()
+    version = tones_version(MANIFEST.parents[1])
     if _holds(out, version):
         return False
     manifest = Manifest.load(MANIFEST)

@@ -99,6 +99,7 @@ run.json          ref, sha (so gc keeps the worktree), purpose, areas, deep and 
 src/              copy of what the run mounts from the lab repo (labctl, scenarios, pyproject.toml, tone manifest, mpd and shairport configs)
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
+tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
 ```
 
 When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role no failed or errored test ran on (the `[<role>]` of its node id) or used (its `role` properties, recorded when a check addresses a role or reads its capture), so a green run keeps none. A run that failed before pytest, an interrupted or killed pytest and a `--keep` run keep all of them.
@@ -650,7 +651,7 @@ lab run --ref dev
 
 labd does not read `[images]`, so it needs no restart. Update the digest when a ref fails at server start with `this ref needs a newer base image` (its PyAV pin is newer than the one in the base image). The stable image follows the `stable` tag and every run pulls it.
 
-Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of `tones/generate.py` and `tones/manifest.json`, and generates it first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
+Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of the run's copy of `tones/generate.py` and `tones/manifest.json` (`src/`), and generates it from that copy first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
 
 Fresh data dir golden. `golden/tier1/` is built once, on the first run without a music provider, and is not rebuilt automatically. If a server change makes it stale, delete the directory and the next such run builds it again.
 

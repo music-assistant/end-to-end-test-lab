@@ -20,7 +20,7 @@ import click
 from labctl import accounts, areas, bootstrap, canary, flakes, haos, hardware, refs, runs, seed
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
-from labctl.config import REPO_ROOT, LabConfig, config_path, load_config, session_lease
+from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.leases import account_resource, device_resource
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines
@@ -498,8 +498,8 @@ def _test(
     if account_set is None:
         golden = seed.ensure_golden(config, checkout.worktree, ma_image)
         token = seed.prepare_data(golden, checkout.worktree, run.data_dir)
-        seed.ensure_tones(config)
-        tracks = len(Manifest.load(REPO_ROOT / "tones" / "manifest.json").tracks)
+        run.tones_dir.symlink_to(seed.ensure_tones(config, run.src_dir))
+        tracks = len(Manifest.load(run.src_dir / "tones" / "manifest.json").tracks)
     else:
         seed.refresh_default_providers(run.data_dir, checkout.worktree)
         token = accounts.token(config, account_set)

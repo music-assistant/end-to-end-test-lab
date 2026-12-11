@@ -287,7 +287,7 @@ def test_fresh_run_music_folders(config: LabConfig) -> None:
     services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
     assert services["ma"]["volumes"][-3:] == [
         "/music",
-        f"{config.music_dir}:/music/tones:ro",
+        f"{run.tones_dir}:/music/tones:ro",
         f"{run.music_extra_dir}:/music/extra",
     ]
     assert f"{run.dir}:/run" in services["tests"]["volumes"]

@@ -131,6 +131,11 @@ class Run:
         return self.dir / "music-extra"
 
     @property
+    def tones_dir(self) -> Path:
+        """Link to the tone library of the run's sources, at /music/tones in the server."""
+        return self.dir / "tones"
+
+    @property
     def src_dir(self) -> Path:
         """The run's copy of the lab repo files it mounts (RUN_SRC)."""
         return self.dir / "src"
@@ -281,7 +286,7 @@ def render_compose(
         # /music is an anonymous volume so it is a mount the server accepts as a music folder
         ma["volumes"] += [
             MUSIC_PATH,
-            f"{config.music_dir}:{TONES_MOUNT}:ro",
+            f"{run.tones_dir}:{TONES_MOUNT}:ro",
             f"{run.music_extra_dir}:{EXTRA_MOUNT}",
         ]
     else:

@@ -29,7 +29,7 @@ import aiohttp
 from music_assistant_client import MusicAssistantClient
 
 from labctl import bootstrap, runs
-from labctl.config import REPO_ROOT, LabConfig
+from labctl.config import LabConfig
 
 TOKEN_FILE = "token"
 SETTINGS_FILE = "settings.json"
@@ -63,14 +63,15 @@ def ensure_golden(config: LabConfig, worktree: Path, ma_image: str) -> Path:
     return golden
 
 
-def ensure_tones(config: LabConfig) -> None:
-    """Generate the tone library of this checkout's manifest unless a run already did."""
+def ensure_tones(config: LabConfig, src: Path) -> Path:
+    """Return the tone library of the lab tree at `src`; generate it unless a run already did."""
+    library = config.music_dir(src)
     # the generator publishes the directory by renaming a finished build
-    if config.music_dir.is_dir():
-        return
-    # the tones package is not installed with labctl, so the generator runs from the repo root
-    cmd = [sys.executable, "-m", "tones.generate", "--out", str(config.music_dir)]
-    subprocess.run(cmd, cwd=REPO_ROOT, check=True)
+    if not library.is_dir():
+        # the tones package is not installed with labctl, so the generator runs from the tree
+        cmd = [sys.executable, "-m", "tones.generate", "--out", str(library)]
+        subprocess.run(cmd, cwd=src, check=True)
+    return library
 
 
 def seed_settings(worktree: Path) -> dict[str, Any]:
