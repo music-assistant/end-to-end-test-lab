@@ -17,7 +17,7 @@ from music_assistant_client import MusicAssistantClient
 from labctl.analyze import Capture, Manifest
 from labctl.areas import SOURCE_ROLE, account_set_area
 from labctl.devices import Device, from_env, matches
-from labctl.protocols import output_option
+from labctl.protocols import linked_domains, output_option
 from scenarios.checks import known_red
 from scenarios.checks.context import CaptureLoader, CheckContext
 from scenarios.checks.known_red import KnownRed
@@ -194,7 +194,8 @@ async def players(
     """Map run roles and devices to player ids once the test's own role or device is available.
 
     Other roles and devices, and all of them for a test without its own, are included only if
-    their player is available at that moment.
+    their player is available at that moment. A device's player counts once it links every
+    provider of the device.
     """
     subject = _subject(request)
     deadline = time.monotonic() + PLAYERS_TIMEOUT_S
@@ -208,6 +209,7 @@ async def players(
             for device_id, device in run.devices.items()
             for p in available
             if matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
+            and set(device.providers) <= linked_domains(p.to_dict())
         }
         if subject in found:
             _skip_without_output(run, client, subject, found[subject])
