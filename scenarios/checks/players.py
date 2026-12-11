@@ -607,14 +607,13 @@ async def stop_sends_teardown(ctx: CheckContext, role: str) -> None:
         await play(ctx, queue_id, (LONG_TONE,), TEARDOWN_ISSUES)
         await asyncio.sleep(PLAYED_BEFORE_STOP_S)
         stopped = time.time()
+        deadline = stopped + TEARDOWN_TIMEOUT_S
         await ctx.client.player_queues.stop(queue_id)
         with ctx.step("teardown_received", TEARDOWN_ISSUES):
-            teardown = await _until_logged(role, TEARDOWN_LOGGED, stopped, TEARDOWN_TIMEOUT_S)
+            teardown = await _until_logged(role, TEARDOWN_LOGGED, stopped, deadline)
             ctx.record_property("teardown_s", round(teardown - stopped, 2))
         with ctx.step("session_ended", TEARDOWN_ISSUES):
-            ended = await _until_logged(
-                role, SESSION_ENDED_LOGGED, teardown, _left(stopped + TEARDOWN_TIMEOUT_S)
-            )
+            ended = await _until_logged(role, SESSION_ENDED_LOGGED, teardown, deadline)
             ctx.record_property("session_ended_s", round(ended - stopped, 2))
     finally:
         await stop(ctx, queue_id)
@@ -986,17 +985,17 @@ async def _until_ungrouped(ctx: CheckContext, leader: str, member: str) -> None:
     await until(ungrouped, UNGROUP_TIMEOUT_S, POLL_S)
 
 
-async def _until_logged(role: str, text: str, since: float, timeout: float) -> float:
-    """Poll the role's container log for a line with `text` from `since` on; return its time."""
-    deadline = time.monotonic() + timeout
+async def _until_logged(role: str, text: str, since: float, until: float) -> float:
+    """Poll the role's log for a line with `text` from `since` to `until`; return its time."""
     while True:
         lines = await role_log(role, since)
-        if found := [logged for logged, line in lines if text in line]:
+        if found := [logged for logged, line in lines if text in line and logged <= until]:
             return found[0]
-        if time.monotonic() > deadline:
+        if time.time() > until:
             closed = [line for _, line in lines if CLOSED_LOGGED in line]
             raise AssertionError(
-                f"receiver logged no {text!r} within {timeout:.1f} s; closed: {closed or 'none'}"
+                f"receiver logged no {text!r} within {until - since:.1f} s; "
+                f"closed: {closed or 'none'}"
             )
         await asyncio.sleep(POLL_S)
 
