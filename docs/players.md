@@ -182,8 +182,8 @@ network so MA reaches them on the LAN. Entry format and the network setup are in
 [Hardware](runbook.md#hardware) section. The journey runs once per leased device; with none leased
 it is skipped.
 
-The table below is the reference bench this lab was built with. Any registered device works; the
-registry decides what runs.
+The measurements below come from one bench. Any registered device works; the registry decides what
+runs.
 
 Measured on the bench 2026-10-28 (dev at `8192482d`, run `20261028-095230-0310`), all five devices
 in one run with `--providers devices`, the nightly shape: play and stop, bench journeys and state
@@ -194,11 +194,11 @@ back 11 to 16 s after the restart command):
 
 | Device | play -> playing | stop -> idle | journey | state checks |
 |---|---|---|---|---|
-| `homepod-1` HomePod mini | 2.0 s | 0.01 s | 97 s | 120 s |
-| `nestmini-1` Nest Mini | 2.1 s | 0.03 s | 105 s | 117 s |
-| `sonos-1` Sonos Play:1 | 0.35 s | 0.25 s | 91 s | 111 s |
-| `sonos-2` Sonos Play:1 | 0.2 s | 0.25 s | 91 s | 108 s |
-| `wiim-1` WiiM Ultra | 0.06 s | 0.01 s | failed `position_not_past_end` (#6839, see below) | 107 s |
+| HomePod mini | 2.0 s | 0.01 s | 97 s | 120 s |
+| Nest Mini | 2.1 s | 0.03 s | 105 s | 117 s |
+| Sonos Play:1 (first) | 0.35 s | 0.25 s | 91 s | 111 s |
+| Sonos Play:1 (second) | 0.2 s | 0.25 s | 91 s | 108 s |
+| WiiM Ultra | 0.06 s | 0.01 s | failed `position_not_past_end` (#6839, see below) | 107 s |
 
 The WiiM failure in that run came from a source copy that predates the `bench_stop_position` fix
 of 2026-10-28 (positions counted only for the tested item); with the fix the journey passes.

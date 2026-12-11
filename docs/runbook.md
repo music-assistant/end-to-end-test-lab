@@ -237,7 +237,7 @@ login. Once:
 
 ```
 brew install cloudflared
-cloudflared access login https://lab-marcel.music-assistant.io   # in the browser, cached
+cloudflared access login https://lab-<bench>.music-assistant.io   # in the browser, cached
 ```
 
 and in `~/.ssh/config`:
@@ -250,8 +250,8 @@ Host lab-*-ssh.music-assistant.io
 then:
 
 ```
-export LAB_SCHEDULER=wss://lab-marcel.music-assistant.io/session
-export LAB_JUMP=lab-marcel-ssh.music-assistant.io
+export LAB_SCHEDULER=wss://lab-<bench>.music-assistant.io/session
+export LAB_JUMP=lab-<bench>-ssh.music-assistant.io
 bin/lab-book device:sonos-1 --minutes 90 --purpose "pr 2817 grouping"
 ```
 

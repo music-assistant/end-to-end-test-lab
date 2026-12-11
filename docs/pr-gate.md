@@ -9,6 +9,12 @@ two runs, for example `lab run --ref pr/<n> --areas streams` and
 `lab run --ref pr/<n> --providers squeezelite`: next to `--areas`, `--providers` only picks the
 players the areas run on.
 
+A device run tests a player provider on every device of it that the lab has registered, in one
+run of its own: `lab run --ref pr/<n> --providers <id>[,<id>]` with the ids `lab hw status` lists
+for that provider, so two devices of one provider also run the group checks. `--providers` takes
+the device ids, not the domain: `airplay` there is the virtual player. A lab without a device of
+the provider has no device run for it.
+
 ## Path to area
 
 | Path | Area |
@@ -29,14 +35,13 @@ players the areas run on.
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
 | `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/tags.py`, `helpers/images.py`, `helpers/lyrics.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_local/**`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
-| `providers/sendspin/**` | `--providers sendspin` |
-| `providers/airplay/**` | `--providers airplay`, plus the HomePod device run |
-| `providers/dlna/**` | `--providers dlna` |
-| `providers/squeezelite/**` | `--providers squeezelite` |
-| `providers/snapcast/**` | `--providers snapcast` |
-| `providers/mpd/**` | `--providers mpd` |
-| `providers/{chromecast,sonos,wiim}/**` | device run on the matching bench device: `lab run --ref pr/<n> --providers <id>` with `nestmini-1`, `sonos-1` or `wiim-1`; `lab hw status` lists the registry |
-| `providers/{alexa,amplipi,bluesound,bose_soundtouch,fully_kiosk,hass_players,heos,local_audio,musiccast,raumfeld,roku_media_assistant,samsung_wam,sonos_s1,yandex_station}/**` | no lab coverage, write that in the PR |
+| `providers/sendspin/**` | `--providers sendspin`, plus the device run |
+| `providers/airplay/**` | `--providers airplay`, plus the device run |
+| `providers/dlna/**` | `--providers dlna`, plus the device run |
+| `providers/squeezelite/**` | `--providers squeezelite`, plus the device run |
+| `providers/snapcast/**` | `--providers snapcast`, plus the device run |
+| `providers/mpd/**` | `--providers mpd`, plus the device run |
+| `providers/<name>/**` of type `player` | the device run; without a registered device of it, no lab coverage: write that in the PR |
 | `providers/<name>/**` of type `music` | music run on the matching frozen set: `lab run --ref pr/<n> --providers <domain>` with `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz` or `deezer`. Other music providers have no lab coverage. |
 | `providers/<name>/**` of type `plugin` | no lab area |
 | `models/**` | every area and player journey: `lab run --ref pr/<n> --all` |
@@ -67,7 +72,8 @@ Examples:
 
 - `controllers/player_queues/controller.py` changed: `lab run --ref pr/<n> --areas queue`
 - `controllers/players/announcements.py` changed: `lab run --ref pr/<n> --areas players,streams`
-- `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers wiim-1`
+- `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers <id>[,<id>]` with the ids
+  `lab hw status` lists for `wiim`; with none, the PR says the lab has no coverage for it
 
 ## What each area checks
 
