@@ -4,7 +4,14 @@ from typing import Any
 
 import pytest
 
-from labctl.protocols import player_of_protocol, protocol_id, protocol_ids, protocol_key
+from labctl.protocols import (
+    linked_domains,
+    output_option,
+    player_of_protocol,
+    protocol_id,
+    protocol_ids,
+    protocol_key,
+)
 
 # before the player split: the MPD player is the protocol, AirPlay sits behind a universal player
 UNIVERSAL = {
@@ -55,3 +62,58 @@ def test_protocol_key() -> None:
     assert protocol_key("ap1a2b3c4d5e6f", "streaming_mode") == (
         "ap1a2b3c4d5e6f||protocol||streaming_mode"
     )
+
+
+def output(output_id: str, domain: str, **extra: Any) -> dict[str, Any]:
+    """Return an output protocol entry as a server publishes it."""
+    return {
+        "output_protocol_id": output_id,
+        "protocol_domain": domain,
+        "is_native": output_id == "native",
+        "available": True,
+        "derived_from": None,
+    } | extra
+
+
+# a LinkPlay speaker with the split: control over wiim, audio over AirPlay and DLNA, one gone
+LINKPLAY = {
+    "player_id": "pl0e1d2c3b4a59",
+    "provider": "wiim--x1y2",
+    "protocols": [
+        {"protocol_id": "lp1", "domain": "wiim", "available": True},
+        {"protocol_id": "ap1", "domain": "airplay", "available": True},
+        {"protocol_id": "dl1", "domain": "dlna", "available": False},
+    ],
+    "output_protocols": [output("ap1", "airplay"), output("dl1", "dlna", available=False)],
+}
+# a speaker with a native protocol, before the split, with a derived output riding on AirPlay
+NATIVE = {
+    "player_id": "wiim_abc",
+    "provider": "wiim--x1y2",
+    "output_protocols": [
+        output("native", "wiim"),
+        output("ap2", "airplay"),
+        output("ss1", "airplay", derived_from="ap2"),
+    ],
+}
+
+
+def test_linked_domains() -> None:
+    """A player is made up of its own provider and its available protocols and outputs."""
+    assert linked_domains(LINKPLAY) == {"wiim", "airplay"}
+    assert linked_domains(NATIVE) == {"wiim", "airplay"}
+
+
+@pytest.mark.parametrize(
+    ("player", "domain", "expected"),
+    [
+        (NATIVE, "wiim", "native"),
+        (NATIVE, "airplay", "ap2"),
+        (LINKPLAY, "airplay", "ap1"),
+        (LINKPLAY, "wiim", None),
+        (NATIVE, "chromecast", None),
+    ],
+)
+def test_output_option(player: dict[str, Any], domain: str, expected: str | None) -> None:
+    """A protocol's own output is the value to pin, `native` for the native one; control none."""
+    assert output_option(player, domain) == expected

@@ -218,8 +218,9 @@ def _session_hardware() -> dict[str, str]:
 def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]:
     """Registry entries of the [devices] table.
 
-    Ids must not look like virtual player roles. `power` must be a list of socket ids, and needs a
-    `[power]` table (`powered`).
+    Ids must not look like virtual player roles. `providers` lists the provider domains that serve
+    the device; `provider` alone is the one-provider form, and next to `providers` it must be one
+    of them. `power` must be a list of socket ids, and needs a `[power]` table (`powered`).
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -234,6 +235,25 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
             raise ValueError(msg)
     # entries may carry more keys than the ones a Device needs
     return {
-        device_id: Device(entry["provider"], entry["name"], tuple(entry.get("power", ())))
+        device_id: Device(
+            _providers(device_id, entry), entry["name"], tuple(entry.get("power", ()))
+        )
         for device_id, entry in raw.items()
     }
+
+
+def _providers(device_id: str, entry: dict[str, Any]) -> tuple[str, ...]:
+    """Return the provider domains of a [devices] entry."""
+    # labd and checkouts that only know `provider` read the same file, so an entry may carry both
+    listed = entry.get("providers", [entry.get("provider")])
+    valid = isinstance(listed, list) and all(isinstance(p, str) and p for p in listed)
+    if not valid or not listed:
+        msg = f"providers of device {device_id!r} must be a list of provider domains"
+        raise ValueError(msg)
+    if len(set(listed)) != len(listed):
+        msg = f"device {device_id!r} lists a provider twice"
+        raise ValueError(msg)
+    if entry.get("provider", listed[0]) not in listed:
+        msg = f"provider of device {device_id!r} must be one of its providers"
+        raise ValueError(msg)
+    return tuple(listed)

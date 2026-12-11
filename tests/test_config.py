@@ -23,7 +23,8 @@ def test_example_config_loads() -> None:
     assert cfg.runs_dir == Path("/srv/lab/runs")
     assert "nightly" in cfg.images
     assert sorted(cfg.devices) == ["homepod-1", "nestmini-1", "sonos-1", "wiim-1"]
-    assert cfg.devices["sonos-1"].provider == "sonos"
+    assert cfg.devices["sonos-1"].providers == ("sonos",)
+    assert cfg.devices["wiim-1"].providers == ("wiim", "airplay", "dlna")
     assert cfg.hardware is not None
     assert cfg.hardware.network == "lab-hw"
     assert cfg.notify_url is None
@@ -107,8 +108,8 @@ def test_power(tmp_path: Path) -> None:
     path = tmp_path / "lab.toml"
     example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
     assert load_config(REPO_ROOT / "config" / "lab.example.toml").power == PowerConfig()
-    wiim = 'wiim-1 = { provider = "wiim", name = "Office WiiM" }'
-    powered = 'wiim-1 = { provider = "wiim", name = "Office WiiM", power = ["4", "pair 2"] }'
+    wiim = 'wiim-1 = { providers = ["wiim", "airplay", "dlna"], name = "Office WiiM" }'
+    powered = wiim.replace(" }", ', power = ["4", "pair 2"] }')
     path.write_text(example.replace(wiim, powered))
     with pytest.raises(ValueError, match="'wiim-1' has power sockets but there is no \\[power\\]"):
         load_config(path)
@@ -120,6 +121,36 @@ def test_power(tmp_path: Path) -> None:
     path.write_text(example.replace(wiim, powered.replace('["4", "pair 2"]', '"4"')) + "[power]\n")
     with pytest.raises(ValueError, match="power of device 'wiim-1' must be a list"):
         load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("entry", "providers"),
+    [
+        ('provider = "wiim"', ("wiim",)),
+        ('providers = ["wiim", "airplay"]', ("wiim", "airplay")),
+        ('provider = "airplay", providers = ["wiim", "airplay"]', ("wiim", "airplay")),
+    ],
+)
+def test_device_providers(tmp_path: Path, entry: str, providers: tuple[str, ...]) -> None:
+    """`providers` lists a device's domains; `provider` alone or next to it names one of them."""
+    cfg = load_config(_with_wiim(tmp_path, entry))
+    assert cfg.devices["wiim-1"].providers == providers
+
+
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [
+        ("providers = []", "must be a list of provider domains"),
+        ('providers = "wiim"', "must be a list of provider domains"),
+        ("power = []", "must be a list of provider domains"),
+        ('providers = ["wiim", "wiim"]', "lists a provider twice"),
+        ('provider = "dlna", providers = ["wiim", "airplay"]', "must be one of its providers"),
+    ],
+)
+def test_device_providers_refused(tmp_path: Path, entry: str, error: str) -> None:
+    """An entry without a valid provider list fails to load, naming the device."""
+    with pytest.raises(ValueError, match=f"'wiim-1' {error}"):
+        load_config(_with_wiim(tmp_path, entry))
 
 
 def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:
@@ -134,3 +165,12 @@ def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:
     assert cfg.music_dir(tmp_path) == library
     manifest.write_text('{"tracks": []}')
     assert cfg.music_dir(tmp_path) != library
+
+
+def _with_wiim(tmp_path: Path, entry: str) -> Path:
+    """Write the example config with `wiim-1` given `entry` as its providers."""
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    wiim = 'wiim-1 = { providers = ["wiim", "airplay", "dlna"], name = "Office WiiM" }'
+    path = tmp_path / "lab.toml"
+    path.write_text(example.replace(wiim, f'wiim-1 = {{ {entry}, name = "Office WiiM" }}'))
+    return path

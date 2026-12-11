@@ -530,7 +530,7 @@ async def test_session_is_ready_once_its_devices_booted(
     """A session on a device whose power just came on is booting first, then ready."""
     monkeypatch.setattr(scheduler_module, "TICK_S", 0.05)
     power = PowerConfig(boot_s=1)
-    devices = {"sonos-1": Device("sonos", "Office Sonos", ("4",))}
+    devices = {"sonos-1": Device(("sonos",), "Office Sonos", ("4",))}
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         config = BrokerConfig(Path(tmp) / "labd.sock", Path(tmp) / "state.json", 1, 120, 0.2)
         labd = Broker(config, lambda: NAMES, power=lambda: (power, devices))

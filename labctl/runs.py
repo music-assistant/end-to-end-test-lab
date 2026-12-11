@@ -100,6 +100,8 @@ class Run:
     devices: tuple[str, ...] = ()
     # what the run is for, as `lab runs` shows it
     purpose: str = ""
+    # provider domain the run pins its devices' output to
+    protocol: str | None = None
 
     @property
     def hardware(self) -> bool:
@@ -175,11 +177,12 @@ def create(
     deep: bool = False,
     devices: tuple[str, ...] = (),
     purpose: str = "",
+    protocol: str | None = None,
 ) -> Run:
     """Create the run directory and record the sha so gc keeps its worktree."""
     run_id = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
     run_dir = config.runs_dir / run_id
-    run = Run(run_id, run_dir, roles, account_data, areas, deep, devices, purpose)
+    run = Run(run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol)
     run.captures_dir.mkdir(parents=True)
     meta = {
         "sha": checkout.sha,
@@ -188,6 +191,7 @@ def create(
         "areas": list(areas),
         "deep": deep,
         "devices": list(devices),
+        "protocol": protocol,
     }
     (run.dir / RUN_META).write_text(json.dumps(meta) + "\n")
     if account_data is None:
@@ -223,12 +227,13 @@ def load(config: LabConfig, run_id: str) -> Run:
     roles = tuple(role for role in services["tests"]["environment"]["LAB_ROLES"].split(",") if role)
     [data] = [v.removesuffix(":/data") for v in services["ma"]["volumes"] if v.endswith(":/data")]
     account_data = None if Path(data) == run_dir / "data" else Path(data)
-    # run.json of runs created before gate areas, devices or purposes existed lacks those keys
+    # run.json of runs older than gate areas, devices, purposes or protocols lacks those keys
     meta = json.loads((run_dir / RUN_META).read_text())
     areas = tuple(meta.get("areas", ()))
     devices = tuple(meta.get("devices", ()))
     deep = meta.get("deep", False)
-    return Run(run_id, run_dir, roles, account_data, areas, deep, devices, meta.get("purpose", ""))
+    purpose, protocol = meta.get("purpose", ""), meta.get("protocol")
+    return Run(run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol)
 
 
 def role_kind(role: str) -> str:
@@ -341,6 +346,7 @@ def render_compose(
             "LAB_CAPTURES_DIR": "/run/captures",
             "LAB_TONES_MANIFEST": "/src/tones/manifest.json",
             "LAB_DEVICES": to_env({device: config.devices[device] for device in run.devices}),
+            "LAB_PROTOCOL": run.protocol or "",
         },
         # scenarios from the lab repo at run creation, so their edits need no image rebuild
         "volumes": [
@@ -628,6 +634,7 @@ def write_summary(
         "roles": list(run.roles),
         "areas": list(run.areas),
         "deep": run.deep,
+        "protocol": run.protocol,
         "duration_s": round(duration_s, 1),
         "exit_code": exit_code,
         "junit": junit_totals(junit) if junit.exists() else None,

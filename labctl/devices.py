@@ -13,9 +13,10 @@ DEVICE_VOLUME = 2
 
 @dataclass(frozen=True)
 class Device:
-    """A registry entry: the MA provider domain that serves the device and its player name."""
+    """A registry entry: the MA provider domains that serve the device and its player name."""
 
-    provider: str
+    # every protocol the device speaks; the server links them into the one player named `name`
+    providers: tuple[str, ...]
     name: str
     # the power sockets it needs, as ids for the `[power]` command; none for one that stays on
     power: tuple[str, ...] = ()
@@ -24,11 +25,8 @@ class Device:
 def matches(device: Device, name: str, provider: str, protocol_domains: Iterable[str]) -> bool:
     """Return whether a player (name, provider instance id, output protocol domains) is `device`."""
     # names alone are ambiguous: a Sonos and a HomePod in one room both advertise the room name
-    return name == device.name and (
-        provider == device.provider
-        or provider.startswith(f"{device.provider}--")
-        or device.provider in protocol_domains
-    )
+    domains = {provider.split("--", 1)[0], *protocol_domains}
+    return name == device.name and not domains.isdisjoint(device.providers)
 
 
 def to_env(devices: dict[str, Device]) -> str:
@@ -41,6 +39,6 @@ def to_env(devices: dict[str, Device]) -> str:
 def from_env(text: str) -> dict[str, Device]:
     """Parse a LAB_DEVICES value back into devices by id."""
     return {
-        device_id: Device(entry["provider"], entry["name"], tuple(entry["power"]))
+        device_id: Device(tuple(entry["providers"]), entry["name"], tuple(entry["power"]))
         for device_id, entry in json.loads(text).items()
     }

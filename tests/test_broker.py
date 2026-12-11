@@ -165,8 +165,8 @@ async def test_device_lease_waits_for_its_boot(config: BrokerConfig, power_comma
     """A lease on a cold device is granted at once but ready after boot_s; a warm one is ready."""
     power = PowerConfig(boot_s=0.3)
     devices = {
-        "wiim-1": Device("wiim", "WiiM Pro", ("4",)),
-        "sonos-1": Device("sonos", "Office Sonos"),
+        "wiim-1": Device(("wiim",), "WiiM Pro", ("4",)),
+        "sonos-1": Device(("sonos",), "Office Sonos"),
     }
     broker = Broker(
         config, lambda: ["device:wiim-1", "device:sonos-1"], power=lambda: (power, devices)
@@ -198,7 +198,7 @@ async def test_restart_switches_granted_devices_on_again(
 ) -> None:
     """After a restart, the sockets of leases granted before it go on again, and devices boot."""
     power = PowerConfig(boot_s=60)
-    devices = {"wiim-1": Device("wiim", "WiiM Pro", ("4",))}
+    devices = {"wiim-1": Device(("wiim",), "WiiM Pro", ("4",))}
     broker = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
     await broker.start()
     client = BrokerClient(config.socket, config.heartbeat_s)
@@ -228,10 +228,10 @@ async def test_power_cycle_only_for_what_the_lease_holds(
     monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
     power = PowerConfig(boot_s=0.3)
     devices = {
-        "wiim-1": Device("wiim", "WiiM Pro", ("4",)),
-        "voicepe-1": Device("esphome", "Voice A", ("5",)),
-        "voicepe-2": Device("esphome", "Voice B", ("5",)),
-        "sonos-1": Device("sonos", "Office Sonos"),
+        "wiim-1": Device(("wiim",), "WiiM Pro", ("4",)),
+        "voicepe-1": Device(("esphome",), "Voice A", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
+        "sonos-1": Device(("sonos",), "Office Sonos"),
     }
     names = [f"device:{device_id}" for device_id in devices]
     broker = Broker(config, lambda: names, power=lambda: (power, devices))
@@ -264,8 +264,8 @@ async def test_shared_socket_of_another_lease_refuses_a_power_cycle(
     """A device whose socket also feeds a device another lease holds is not power-cycled."""
     power = PowerConfig()
     devices = {
-        "voicepe-1": Device("esphome", "Voice A", ("5",)),
-        "voicepe-2": Device("esphome", "Voice B", ("5",)),
+        "voicepe-1": Device(("esphome",), "Voice A", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
     }
     broker = Broker(
         config, lambda: ["device:voicepe-1", "device:voicepe-2"], power=lambda: (power, devices)
@@ -288,13 +288,13 @@ async def test_shared_socket_of_another_lease_refuses_a_power_cycle(
 async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -> None:
     """Sockets added to the config are switched for leases granted after a reload."""
     power = PowerConfig(boot_s=0)
-    devices = {"wiim-1": Device("wiim", "WiiM Pro")}
+    devices = {"wiim-1": Device(("wiim",), "WiiM Pro")}
     broker = Broker(config, lambda: ["device:wiim-1"], power=lambda: (power, devices))
     await broker.start()
     client = BrokerClient(config.socket, config.heartbeat_s)
     try:
         await client.release(await client.acquire("agent", "dev", ["device:wiim-1"]))
-        devices["wiim-1"] = Device("wiim", "WiiM Pro", ("4",))
+        devices["wiim-1"] = Device(("wiim",), "WiiM Pro", ("4",))
         await client.reload()
         await client.acquire("agent", "dev", ["device:wiim-1"])
     finally:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+
+from labctl.devices import Device
 
 # the gate always runs this area, whatever --areas names
 CORE_AREA = "core"
@@ -56,6 +58,8 @@ DEEP_ROLES = (
 )
 # --providers word for every registered bench device
 ALL_DEVICES = "devices"
+# joins a device id or `devices` to one of its protocols: `wiim-1:airplay`, `devices:airplay`
+PROTOCOL_SEPARATOR = ":"
 
 
 @dataclass(frozen=True)
@@ -65,38 +69,45 @@ class Providers:
     # virtual player kinds in the given order, repeated for more players of a kind
     kinds: tuple[str, ...] = ()
     account_sets: tuple[str, ...] = ()
-    devices: tuple[str, ...] = ()
+    # bench devices as (device id, protocol) pairs: one pass of a device over one of its protocols
+    passes: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def devices(self) -> tuple[str, ...]:
+        """Return the ids of the selected devices, each once."""
+        return tuple(sorted({device_id for device_id, _ in self.passes}))
 
 
-def parse_providers(value: str, account_sets: Iterable[str], devices: Iterable[str]) -> Providers:
-    """Resolve player domains or kinds, music domains or set names, and device ids or `devices`.
+def parse_providers(
+    value: str, account_sets: Iterable[str], devices: Mapping[str, Device]
+) -> Providers:
+    """Resolve player domains or kinds, music domains or set names, and bench devices.
 
-    Raises ValueError for a name that is none of these, or a music domain without exactly one set.
+    A device id or `devices` selects every protocol of the devices, `<id>:<domain>` one protocol
+    of a device and `devices:<domain>` every device that speaks a protocol. Raises ValueError for
+    a name that is none of these, or a music domain without exactly one set.
     """
-    sets_known, devices_known = sorted(account_sets), sorted(devices)
+    sets_known = sorted(account_sets)
     # the lab's own kind names are accepted too, `slim` for `squeezelite`
     kind_by_name = {**{d: k for k, d in PLAYER_DOMAINS.items()}, **{k: k for k in PLAYER_DOMAINS}}
     kinds: list[str] = []
     sets: list[str] = []
-    selected_devices: set[str] = set()
+    passes: set[tuple[str, str]] = set()
     for name in (part.strip() for part in value.split(",")):
+        target, _, protocol = name.partition(PROTOCOL_SEPARATOR)
         if name in kind_by_name:
             kinds.append(kind_by_name[name])
-        elif name == ALL_DEVICES:
-            if not devices_known:
-                raise ValueError("the [devices] registry is empty")
-            selected_devices.update(devices_known)
-        elif name in devices_known:
-            selected_devices.add(name)
+        elif target == ALL_DEVICES or target in devices:
+            passes.update(_passes(target, protocol, devices))
         elif name in sets_known:
             sets.append(name)
         elif name in MUSIC_AREAS:
             sets.append(_account_set(name, sets_known))
         else:
-            known = [*PLAYER_DOMAINS.values(), *MUSIC_AREAS, *devices_known, ALL_DEVICES]
+            known = [*PLAYER_DOMAINS.values(), *MUSIC_AREAS, *sorted(devices), ALL_DEVICES]
             msg = f"unknown provider {name!r}, known: {', '.join(known)}"
             raise ValueError(msg)
-    return Providers(tuple(kinds), tuple(dict.fromkeys(sets)), tuple(sorted(selected_devices)))
+    return Providers(tuple(kinds), tuple(dict.fromkeys(sets)), tuple(sorted(passes)))
 
 
 def account_set_provider(account_set: str) -> str:
@@ -154,6 +165,26 @@ def all_roles() -> tuple[str, ...]:
     """Return the roles of a run over every area and journey: the areas' plus one of each kind."""
     roles = gate_roles(tuple(AREA_ROLES))
     return roles + tuple(f"{k}-1" for k in PLAYER_DOMAINS if f"{k}-1" not in roles)
+
+
+def _passes(target: str, protocol: str, devices: Mapping[str, Device]) -> list[tuple[str, str]]:
+    """Return the passes `<target>[:<protocol>]` selects; `target` is a device id or `devices`."""
+    if not devices:
+        raise ValueError("the [devices] registry is empty")
+    selected = sorted(devices) if target == ALL_DEVICES else [target]
+    passes = [
+        (device_id, domain)
+        for device_id in selected
+        for domain in devices[device_id].providers
+        if domain == protocol or not protocol
+    ]
+    if not passes and target == ALL_DEVICES:
+        msg = f"no device speaks {protocol!r}"
+        raise ValueError(msg)
+    if not passes:
+        msg = f"{target} speaks {', '.join(devices[target].providers)}, not {protocol!r}"
+        raise ValueError(msg)
+    return passes
 
 
 def _account_set(domain: str, account_sets: list[str]) -> str:

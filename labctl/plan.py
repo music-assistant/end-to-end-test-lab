@@ -22,6 +22,8 @@ class RunSpec:
     areas: tuple[str, ...] = ()
     account_set: str | None = None
     devices: tuple[str, ...] = ()
+    # provider domain the run pins its devices' output to
+    protocol: str | None = None
     rerun: bool = False
     deep: bool = False
 
@@ -59,11 +61,13 @@ def plan(
         roles = areas.with_source(roles, gate_areas)
         marker = areas.gate_expression(gate_areas)
         specs.append(RunSpec("gate", purpose, roles, marker, gate_areas, rerun=True))
-    elif selected.devices:
-        purpose = areas.purpose("bench", ref, ",".join(selected.devices), keep=keep)
+    elif selected.passes:
         # without virtual roles only the bench scenarios have a player to run on
         marker = "smoke or bench" if listed else "bench"
-        specs.append(RunSpec("bench", purpose, listed, marker, devices=selected.devices))
+        for protocol, devices in _by_protocol(selected.passes).items():
+            purpose = areas.purpose("bench", ref, ",".join(devices), protocol, keep=keep)
+            spec = RunSpec("bench", purpose, listed, marker, devices=devices, protocol=protocol)
+            specs.append(spec)
     elif selected.account_sets:
         # the listed players are the stage of the music runs below, not a gate of their own
         pass
@@ -94,6 +98,8 @@ def _check(selected: areas.Providers, gate: bool, all_areas: bool, deep: bool, k
         raise ValueError("--all runs every provider, drop --providers")
     if keep and len(selected.account_sets) > 1:
         raise ValueError("--keep keeps one run, name one music provider")
+    if keep and len(_by_protocol(selected.passes)) > 1:
+        raise ValueError("--keep keeps one run, name one protocol: <id>:<domain>")
     if gate and selected.devices:
         raise ValueError("gates do not collect bench scenarios, run the devices without --areas")
     if selected.devices and any(kind != "sendspin" for kind in selected.kinds):
@@ -121,6 +127,14 @@ def _deep(
             for name in sorted(frozen_sets)
         ]
     return tuple(specs)
+
+
+def _by_protocol(passes: tuple[tuple[str, str], ...]) -> dict[str, tuple[str, ...]]:
+    """Return the device ids of `passes` per protocol, both in sorted order."""
+    devices: dict[str, list[str]] = {}
+    for device_id, protocol in sorted(passes, key=lambda p: (p[1], p[0])):
+        devices.setdefault(protocol, []).append(device_id)
+    return {protocol: tuple(ids) for protocol, ids in devices.items()}
 
 
 def _with_core(roles: tuple[str, ...]) -> tuple[str, ...]:

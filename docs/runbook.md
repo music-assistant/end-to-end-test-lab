@@ -43,7 +43,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
 - `--providers` is a comma-separated list. Each entry is one of:
   - a virtual player provider by its Music Assistant domain: `sendspin`, `airplay`, `dlna`, `squeezelite`, `snapcast`, `mpd` (`slim` and `snap` work too). Repeat one for more players of it: `squeezelite,squeezelite` gives `slim-1` and `slim-2`. Each role shows up in Music Assistant as `lab-<role>`. Without any, a run gets one of each.
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
-  - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one; see Hardware.
+  - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one, over every protocol the device speaks; `<id>:<domain>` (`wiim-1:airplay`) or `devices:<domain>` takes one protocol. See Hardware.
 - `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
@@ -54,11 +54,11 @@ The flags pick what runs:
 - Player providers without `--areas`, `--all` or `--deep`: a gate over `core` and each provider's journey, `-m "gate and (area_core or provider_<domain> ...)"`, on the listed players plus `slim-1` for `core`.
 - `--all`: a gate over everything, `-m gate`: every area and every journey, on every area's roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
-- Devices: one bench run, see Hardware.
+- Devices: one bench run per protocol, see Hardware.
 - `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
 - Nothing of the above: a smoke run, `-m smoke`, no rerun.
 
-With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, and devices go only with `sendspin` players. Several runs exit with the worst exit code; each prints its own id.
+With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, devices go only with `sendspin` players, and `--keep` with devices takes one protocol. Several runs exit with the worst exit code; each prints its own id.
 
 Every run has a purpose, which the lease, `run.json` and `summary.json` carry and `lab status` and `lab runs` show: `gate <ref> <areas> [<domains>]`, `all <ref>`, `deep <ref>` and `deep <ref> <set>` for its music runs, `music <ref> <set>`, `smoke <ref>` or `bench <ref> <ids>`, plus ` keep` with `--keep`. A gate's rerun has the same purpose.
 
@@ -95,7 +95,7 @@ ma.log            server log, written at teardown
 players.log       player and pacer container logs with timestamps, written at teardown; a snapclient or squeezelite that died or hung is diagnosed here
 captures/         <role>.pcm, .stamps and .json per role: the audio received, per-write timestamps (a Sendspin role adds how many ns after its play-at time a chunk arrived), format
 compose.yml       the rendered compose project, named lab-<run id>
-run.json          ref, sha (so gc keeps the worktree), purpose, areas, deep and devices; written first, before any slow step. Kept runs add the hold id
+run.json          ref, sha (so gc keeps the worktree), purpose, areas, deep, devices and protocol; written first, before any slow step. Kept runs add the hold id
 src/              copy of what the run mounts from the lab repo (labctl, scenarios, pyproject.toml, tone manifest, mpd and shairport configs)
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
@@ -107,7 +107,7 @@ When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role
 
 Reading a failed run:
 
-1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the library to hold the manifest's tracks, 60 s for all roles to register (`players missing after 60 s: [...]`) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
+1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the library to hold the manifest's tracks, 60 s for all roles and devices to register, a device once the server has linked all its providers into its player (`players missing after 60 s: [...]`, `<id> without <domain>` for a device still missing one) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
 2. `lab summary <run id>` names the failing tests per area with their checkpoint. Open `junit.xml` for the failing test and its message. When one role is missing, only that role's case errors at setup (`player not available after 60 s: <role>`).
 3. `lab logs <run id>` prints `ma.log`. Search it for the player's name (`lab-<role>`), provider errors and stream start and stop lines. A role that went unavailable: `players.log` starts with each player container's exit status and holds its log.
 4. For audio problems read the capture with the analyzer. Segment kinds are a tone id (`a1t1` and so on), `silence` (below -60 dB), `mixed` and `unknown`. Times are wall-clock epoch seconds, and -12 dB is the tone at full volume.
@@ -553,12 +553,12 @@ In `lab flakes`, `steady red` lists the checks that failed twice: a server regre
 
 ## Hardware
 
-Real speakers on the bench join a run with `--providers <device id>`, or `--providers devices` for all of them. Each run leases its devices exclusively, so a second run asking for a busy device queues while runs on other devices go ahead.
+Real speakers on the bench join a run with `--providers <device id>`, or `--providers devices` for all of them; a device runs once over each protocol it speaks, see below. Each run leases its devices exclusively, so a second run asking for a busy device queues while runs on other devices go ahead.
 
 Prerequisites:
 
 - The devices are on the lab network.
-- Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }`, see `config/lab.example.toml`. A player is the device when its name equals `name` and its provider is that domain, an instance of it (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
+- Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { providers = ["<MA provider domain>", ...], name = "<player name in MA>" }`, see `config/lab.example.toml`. `providers` lists every protocol the device speaks, its native one and the ones the server links into its player, such as `["wiim", "airplay", "dlna", "chromecast"]`; `provider = "<domain>"` is the one-provider form, and next to `providers` it must name one of them. A player is the device when its name equals `name` and its provider is one of those domains, an instance of one (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
 - `[hardware]` in `config/lab.toml` describes the macvlan network. The example's IP plan: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), outside the DHCP pool.
 - Optionally, devices on switchable power sockets, see Power below.
 
@@ -577,6 +577,8 @@ What a device run changes:
 - Virtual player providers other than `sendspin` are refused: AirPlay, DLNA and the others are discovered over the network, and two device runs would see each other's `lab-<role>` players. A music provider next to devices gets its own run after the device run, without the devices: the bench scenarios run on a fresh data dir, and bootstrap would otherwise write a device provider into the frozen account set.
 - The server publishes no port. The VM reaches it at its container address (`docker inspect` of the `ma` container), and the server discovers the devices on the LAN.
 - The tests container gets `LAB_DEVICES` (registry entries of the leased devices) and pytest runs `-m bench`, or `-m "smoke or bench"` when `sendspin` players are listed too: the play and stop test in `scenarios/bench/test_play_stop.py` (playing after play, idle after stop, on every leased device), the bench journeys and the state checks of [players.md](players.md#bench-devices). The state checks include one server restart, so a device run takes about 19 min for five devices.
+- One run per protocol: `--providers wiim-1,homepod-1` with the example registry starts the runs `bench <ref> homepod-1,wiim-1 airplay`, `bench <ref> wiim-1 dlna` and `bench <ref> wiim-1 wiim`, in protocol order, each under its own lease. Each run sets up every provider of its devices, waits until the server has linked them into each device's player, and then pins the player's output (`preferred_output_protocol`) to the run's protocol: `native` when that is the device's native protocol, else the output over it. `test_output_protocol` checks the device then plays over it (`active_output_protocol`). A device without audio over the run's protocol, such as a speaker its `wiim` provider only controls, skips its tests in that run. A `devices` marker selects a test by the run's protocol.
+- `test_bench` adds group skip to the lowest-named device that plays over the run's protocol, can group (`set_members`) and lists another leased device in `can_group_with`, with the first such device, and records the pair as `group_pair`.
 - Each device adds a `device:<id>` lease. Gates and `--deep` do not collect `bench` scenarios, so `--areas`, `--all` and `--deep` refuse devices.
 
 Without `sendspin` in `--providers` the device run has no virtual roles.

@@ -62,10 +62,12 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # boot_s = 90                       # a device counts as ready this long after its socket went on
 
 [devices]
-# Real players on the bench: id = { provider = MA provider domain, name = player name in MA }.
+# Real players on the bench: id = { providers = [MA provider domains], name = player name in MA }.
+# The server links every provider of a device into one player; a device run tests the device over
+# each of them. `provider = "<domain>"` is the one-provider form.
 # Ids follow <kind>-<n>; the kind must not be a virtual player kind (sendspin, airplay, ...).
 # With [power], `power = ["<socket>", ...]` lists the sockets a device needs; one without stays on.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod" }
 nestmini-1 = { provider = "chromecast", name = "Office Nest Mini" }
-wiim-1 = { provider = "wiim", name = "Office WiiM" }
+wiim-1 = { providers = ["wiim", "airplay", "dlna"], name = "Office WiiM" }

@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 
 from labctl import bootstrap
-from labctl.devices import DEVICE_VOLUME
+from labctl.devices import DEVICE_VOLUME, Device
 
 ROLE_ID = "slim1"
 HOMEPOD_ID = "pl5c611c209561"
@@ -71,6 +71,44 @@ class FlowServer:
         if command == "config/flows/abort":
             return None
         return next(self._steps)
+
+
+class PlayersServer:
+    """A server that lists a device's player and links one more protocol into it per read."""
+
+    def __init__(self, protocols: list[str]) -> None:
+        """Take the device's protocols in the order the server links them."""
+        self.saved: list[tuple[str, dict[str, Any]]] = []
+        self._protocols = protocols
+        self._reads = 0
+
+    async def send_command(self, command: str, **kwargs: Any) -> Any:
+        """Answer a player read, record a config save."""
+        if command == "config/players/save":
+            self.saved.append((kwargs["player_id"], kwargs["values"]))
+            return None
+        assert command == "players/all", command
+        self._reads += 1
+        linked = self._protocols[: self._reads]
+        outputs = [
+            {
+                "output_protocol_id": f"{d}1",
+                "protocol_domain": d,
+                "is_native": False,
+                "available": True,
+            }
+            for d in linked
+        ]
+        return [FRAME_PLAYER | {"output_protocols": outputs}]
+
+
+FRAME = Device(("airplay", "chromecast"), "Frame")
+FRAME_PLAYER: dict[str, Any] = {
+    "player_id": "pl1",
+    "name": "Frame",
+    "provider": "airplay--x1",
+    "available": True,
+}
 
 
 @pytest.fixture(autouse=True)
@@ -169,3 +207,42 @@ async def test_source_never_listed() -> None:
     server = FlowServer([], listed_at=10**9)
     with pytest.raises(RuntimeError, match=r"sources not listed after .*: \['lab-source-1'\]$"):
         await bootstrap._approve_sources(cast(Any, server), ("slim-1", "source-1"))
+
+
+async def test_device_waits_for_every_protocol() -> None:
+    """A device counts once the server has linked all its providers into its player."""
+    server = PlayersServer(["airplay", "chromecast"])
+    players = await bootstrap._wait_players(cast(Any, server), (), {"frame-1": FRAME})
+    assert [o["protocol_domain"] for o in players["frame-1"]["output_protocols"]] == [
+        "airplay",
+        "chromecast",
+    ]
+
+
+async def test_device_missing_a_protocol() -> None:
+    """A device whose player never links a provider fails bootstrap, naming the provider."""
+    server = PlayersServer(["airplay"])
+    with pytest.raises(RuntimeError, match=r"\['frame-1 without chromecast'\]$"):
+        await bootstrap._wait_players(cast(Any, server), (), {"frame-1": FRAME})
+
+
+async def test_pin_outputs() -> None:
+    """Each device player is pinned to its output of the protocol; one without it is left alone."""
+    server = PlayersServer([])
+
+    def player(player_id: str, output_id: str) -> dict[str, Any]:
+        native = output_id == "native"
+        output = {
+            "output_protocol_id": output_id,
+            "protocol_domain": "chromecast",
+            "is_native": native,
+        }
+        return {"player_id": player_id, "output_protocols": [output]}
+
+    control = {"player_id": "pl3", "output_protocols": []}
+    players = [player("pl1", "cc1"), player("pl2", "native"), control]
+    await bootstrap._pin_outputs(cast(Any, server), players, "chromecast")
+    assert server.saved == [
+        ("pl1", {"preferred_output_protocol": "cc1"}),
+        ("pl2", {"preferred_output_protocol": "native"}),
+    ]

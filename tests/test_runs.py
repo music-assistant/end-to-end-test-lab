@@ -55,7 +55,7 @@ def with_bench(config: LabConfig) -> LabConfig:
     hw = HardwareConfig(
         "lab-hw", "eth0", "10.50.0.0/24", "10.50.0.1", "10.50.0.32/27", "10.50.0.11"
     )
-    devices = {"sonos-1": Device("sonos", "Office"), "wiim-1": Device("wiim", "Desk")}
+    devices = {"sonos-1": Device(("sonos",), "Office"), "wiim-1": Device(("wiim",), "Desk")}
     return dataclasses.replace(config, hardware=hw, devices=devices)
 
 
@@ -389,12 +389,17 @@ def test_fresh_run_radio(config: LabConfig, tmp_path: Path) -> None:
 def test_hardware_profile(config: LabConfig) -> None:
     """A device run joins the shared macvlan network, publishes no port and lists its devices."""
     config = with_bench(config)
-    run = runs.Run("r1", config.runs_dir / "r1", ("sendspin-1",), devices=("sonos-1",))
+    run = runs.Run(
+        "r1", config.runs_dir / "r1", ("sendspin-1",), devices=("sonos-1",), protocol="sonos"
+    )
     project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)
     assert project["networks"] == {"default": {"name": "lab-hw", "external": True}}
     assert "ports" not in project["services"]["ma"]
     env = project["services"]["tests"]["environment"]
-    assert env["LAB_DEVICES"] == '{"sonos-1": {"name": "Office", "power": [], "provider": "sonos"}}'
+    assert (
+        env["LAB_DEVICES"] == '{"sonos-1": {"name": "Office", "power": [], "providers": ["sonos"]}}'
+    )
+    assert env["LAB_PROTOCOL"] == "sonos"
     # service names are shared with other runs on that network: containers use scoped aliases
     assert project["services"]["ma"]["networks"] == {"default": {"aliases": ["lab-r1-ma"]}}
     assert env["LAB_MA_URL"] == "http://lab-r1-ma:8095"
@@ -413,9 +418,10 @@ def test_load_devices(config: LabConfig) -> None:
     """Leased devices come back from run.json when a run is loaded."""
     config = with_bench(config)
     checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
-    run = runs.create(config, checkout, ("sendspin-1",), devices=("sonos-1",))
+    run = runs.create(config, checkout, ("sendspin-1",), devices=("sonos-1",), protocol="sonos")
     runs.write_compose(run, runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE))
-    assert runs.load(config, run.id).devices == ("sonos-1",)
+    loaded = runs.load(config, run.id)
+    assert (loaded.devices, loaded.protocol) == (("sonos-1",), "sonos")
 
 
 GB = 1_000_000_000

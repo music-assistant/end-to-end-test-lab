@@ -323,7 +323,7 @@ Real speakers join the lab Wi-Fi SSID on the lab segment. Each one gets an entry
 `config/lab.toml` (see `config/lab.example.toml`):
 
 ```
-<kind>-<n> = { provider = "<MA provider domain>", name = "<player name in MA>" }
+<kind>-<n> = { providers = ["<MA provider domain>", ...], name = "<player name in MA>" }
 ```
 
 `[hardware]` describes the macvlan network on the VM's lab NIC. Copy the config to the VM and

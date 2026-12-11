@@ -41,7 +41,10 @@ def cli(ctx: click.Context) -> None:
 @click.option(
     "--providers",
     "provider_csv",
-    help="Comma-separated player and music provider domains, bench device ids, or `devices`.",
+    help=(
+        "Comma-separated player and music provider domains, bench device ids or `devices`;"
+        " `<device>:<domain>` runs devices over one of their protocols."
+    ),
 )
 @click.option("--areas", "area_csv", help="Comma-separated gate areas; core always runs.")
 @click.option("--all", "all_areas", is_flag=True, help="Gate over every area and player journey.")
@@ -334,7 +337,7 @@ def hw_status(config: LabConfig) -> None:
         click.echo(line)
     for device_id, device in sorted(config.devices.items()):
         power = f"  power {','.join(device.power)}" if device.power else ""
-        click.echo(f"  {device_id}  {device.provider}  {device.name}{power}")
+        click.echo(f"  {device_id}  {','.join(device.providers)}  {device.name}{power}")
     if failed:
         sys.exit(1)
 
@@ -442,6 +445,7 @@ def _create_run(config: LabConfig, ref: str, spec: RunSpec) -> tuple[runs.Run, r
             spec.deep,
             spec.devices,
             spec.purpose,
+            spec.protocol,
         )
     return run, checkout
 
@@ -459,6 +463,7 @@ def _rerun(
         areas=first.areas,
         devices=first.devices,
         purpose=first.purpose,
+        protocol=first.protocol,
     )
     click.echo(f"run {first.id}: rerunning {len(failed)} failed tests as run {rerun.id}")
     selection = runs.Selection(marker, node_ids=failed)
@@ -489,6 +494,7 @@ def _test(
     """Prepare, boot, bootstrap and test a created run, then tear it down; return pytest's exit."""
     roles = ",".join(run.roles) or "-"
     on = f", devices {','.join(run.devices)}" if run.devices else ""
+    on += f" over {run.protocol}" if run.protocol else ""
     on += f", accounts {account_set}" if account_set else ""
     click.echo(f"run {run.id}: {checkout.ref} at {checkout.sha[:12]}, roles {roles}{on}")
     cliairplay = refs.fetch_cliairplay(checkout.worktree, config.cache_dir)
@@ -510,7 +516,7 @@ def _test(
         runs.up(run)
         devices = {device: config.devices[device] for device in run.devices}
         url = runs.ma_url(run, config)
-        asyncio.run(bootstrap.bootstrap(url, token, run.roles, tracks, devices))
+        asyncio.run(bootstrap.bootstrap(url, token, run.roles, tracks, devices, run.protocol))
         click.echo(f"run {run.id}: bootstrapped after {time.monotonic() - started:.0f} s")
         exit_code = runs.run_tests(run)
     finally:

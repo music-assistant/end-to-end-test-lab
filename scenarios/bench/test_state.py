@@ -65,7 +65,7 @@ async def test_radio_starts(device: str, ctx: CheckContext) -> None:
 @pytest.mark.devices("sonos")
 async def test_sonos_group(device: str, ctx: CheckContext, run: LabRun) -> None:
     """Two Sonos group, play on both, keep the group on next and ungroup back to the leader."""
-    sonos = sorted(d for d, dev in run.devices.items() if dev.provider == "sonos")
+    sonos = sorted(d for d, dev in run.devices.items() if "sonos" in dev.providers)
     if device != sonos[0]:
         pytest.skip("leader only")
     if len(sonos) < 2:

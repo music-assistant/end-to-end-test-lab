@@ -17,6 +17,7 @@ from music_assistant_client import MusicAssistantClient
 from labctl.analyze import Capture, Manifest
 from labctl.areas import SOURCE_ROLE, account_set_area
 from labctl.devices import Device, from_env, matches
+from labctl.protocols import output_option
 from scenarios.checks import known_red
 from scenarios.checks.context import CaptureLoader, CheckContext
 from scenarios.checks.known_red import KnownRed
@@ -45,6 +46,8 @@ class LabRun:
     tones_manifest: Path
     # leased real devices by registry id
     devices: dict[str, Device]
+    # provider domain the run pinned the devices' output to
+    protocol: str | None = None
 
 
 @dataclass(frozen=True)
@@ -206,6 +209,8 @@ async def players(
             for p in available
             if matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
         }
+        if subject in found:
+            _skip_without_output(run, client, subject, found[subject])
         if not subject or subject in found:
             return found
         if time.monotonic() > deadline:
@@ -299,6 +304,7 @@ def lab_run() -> LabRun:
         captures_dir=Path(os.environ["LAB_CAPTURES_DIR"]),
         tones_manifest=Path(os.environ["LAB_TONES_MANIFEST"]),
         devices=from_env(os.environ["LAB_DEVICES"]),
+        protocol=os.environ.get("LAB_PROTOCOL") or None,
     )
 
 
@@ -336,22 +342,41 @@ def _describe_event(recorded: RecordedEvent) -> str:
 
 
 def _parametrize_device(metafunc: pytest.Metafunc) -> None:
-    """Parametrize `device` over the leased devices of the marker's providers, else all leased."""
+    """Parametrize `device` over the leased devices of the marker's providers, else all leased.
+
+    In a run pinned to a protocol, the marker's providers must include that protocol.
+    """
     leased = from_env(os.environ["LAB_DEVICES"])
+    protocol = os.environ.get("LAB_PROTOCOL")
     marker = metafunc.definition.get_closest_marker("devices")
     providers = marker.args if marker is not None else None
-    devices = sorted(
-        device_id
-        for device_id, device in leased.items()
-        if providers is None or device.provider in providers
-    )
+
+    def marked(device: Device) -> bool:
+        if providers is None:
+            return True
+        # a device in a run pinned to a protocol takes part over that protocol only
+        return protocol in providers if protocol else any(p in providers for p in device.providers)
+
+    devices = sorted(device_id for device_id, device in leased.items() if marked(device))
     if devices:
         metafunc.parametrize("device", devices)
         return
     # nothing leased still shows up in the report, as skipped
     wanted = " or ".join(providers) if providers else "device"
-    skip = pytest.mark.skip(reason=f"no {wanted} leased")
+    reason = f"the run plays over {protocol}, not {wanted}" if protocol else f"no {wanted} leased"
+    skip = pytest.mark.skip(reason=reason)
     metafunc.parametrize("device", [pytest.param(None, marks=skip)])
+
+
+def _skip_without_output(
+    run: LabRun, client: MusicAssistantClient, subject: str, player_id: str
+) -> None:
+    """Skip a device's test in a run pinned to a protocol the device plays no audio over."""
+    player = client.players.get(player_id)
+    if run.protocol is None or subject not in run.devices or player is None:
+        return
+    if output_option(player.to_dict(), run.protocol) is None:
+        pytest.skip(f"{subject} plays no audio over {run.protocol}")
 
 
 def _subject(request: pytest.FixtureRequest) -> str:
