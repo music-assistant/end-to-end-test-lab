@@ -191,6 +191,20 @@ def test_music_tests_share_server_network(config: LabConfig, tmp_path: Path) -> 
     assert f"{fresh.data_dir}:/data:ro" in tests["volumes"]
 
 
+def test_music_server_can_be_traced(config: LabConfig, tmp_path: Path) -> None:
+    """Only a music run's server takes SYS_PTRACE, for the Spotify Web API token."""
+    app_vars = tmp_path / "app_vars.json"
+    app_vars.write_text("{}")
+    config = dataclasses.replace(config, app_vars_file=app_vars)
+    music = runs.Run("r1", config.runs_dir / "r1", ("sendspin-1",), tmp_path / "data")
+    services = runs.render_compose(music, config, Path("/wt"), "img", "tok", MUSIC)["services"]
+    caps = {name: service["cap_add"] for name, service in services.items() if "cap_add" in service}
+    assert caps == {"ma": ["SYS_PTRACE"]}
+    fresh = runs.Run("r2", config.runs_dir / "r2", ("sendspin-1",))
+    services = runs.render_compose(fresh, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+    assert not any("cap_add" in service for service in services.values())
+
+
 def test_music_player_identities_per_set(config: LabConfig, tmp_path: Path) -> None:
     """Music run player identities follow the account set, not the run id."""
     app_vars = tmp_path / "app_vars.json"
