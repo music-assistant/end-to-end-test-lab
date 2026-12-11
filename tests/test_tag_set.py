@@ -3,7 +3,7 @@
 import re
 from pathlib import PurePosixPath
 
-from scenarios.checks.tag_files import FORMATS
+from scenarios.checks.tag_files import ENCODERS
 from scenarios.checks.tag_set import CASES, CHANGES, CUE_TRACK, Audio, Text
 
 # steps of the check that are no case
@@ -46,7 +46,7 @@ def test_audio_formats_are_known() -> None:
             assert suffix == CUE_SHEET, file.path
         else:
             assert isinstance(file, Audio)
-            assert suffix.lower() in FORMATS, file.path
+            assert suffix.lower() in ENCODERS, file.path
 
 
 def test_expected_tracks_are_of_the_case() -> None:

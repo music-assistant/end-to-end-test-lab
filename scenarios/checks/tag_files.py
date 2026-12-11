@@ -15,14 +15,14 @@ from mutagen.wave import WAVE
 
 from scenarios.checks.tag_set import ID3V23, Audio, TagValue, Text
 
-# ffmpeg muxer and encoder per lowercase extension; named, since ffmpeg guesses neither from .Mp3
-FORMATS = {
-    ".flac": ("flac", "flac"),
-    ".mp3": ("mp3", "libmp3lame"),
-    ".m4a": ("ipod", "aac"),
-    ".ogg": ("ogg", "libvorbis"),
-    ".opus": ("opus", "libopus"),
-    ".wav": ("wav", "pcm_s16le"),
+# ffmpeg encoder per lowercase extension; named, as the Ogg muxer picks FLAC without libvorbis
+ENCODERS = {
+    ".flac": "flac",
+    ".mp3": "libmp3lame",
+    ".m4a": "aac",
+    ".ogg": "libvorbis",
+    ".opus": "libopus",
+    ".wav": "pcm_s16le",
 }
 ID3_EXTENSIONS = (".mp3", ".wav")
 RATE = 48000
@@ -69,12 +69,12 @@ def write(folder: Path, file: Audio | Text, cover: bytes) -> None:
 
 def _encode(dest: Path, seconds: float) -> None:
     """Encode a stereo tone of `seconds` into dest, without any tag."""
-    muxer, encoder = FORMATS[dest.suffix.lower()]
+    encoder = ENCODERS[dest.suffix.lower()]
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"]
     cmd += ["-i", f"sine=frequency={TONE_HZ}:sample_rate={RATE}:duration={seconds}"]
     # bitexact leaves out the encoder tag a muxer adds by itself
     cmd += ["-ac", "2", "-c:a", encoder, "-map_metadata", "-1", "-fflags", "+bitexact"]
-    cmd += ["-f", muxer, str(dest)]
+    cmd.append(str(dest))
     subprocess.run(cmd, check=True)
     audio = mutagen.File(dest)
     if audio is not None and audio.tags is not None:
