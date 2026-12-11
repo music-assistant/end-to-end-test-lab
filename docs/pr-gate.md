@@ -34,8 +34,8 @@ the provider has no device run for it.
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
-| `helpers/tags.py`, `providers/filesystem_local/**` | `library`, `tags` |
-| `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/images.py`, `helpers/lyrics.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
+| `helpers/tags.py`, `helpers/lyrics.py`, `providers/filesystem_local/**` | `library`, `tags` |
+| `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/images.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
 | `providers/sendspin/**` | `--providers sendspin`, plus the device run |
 | `providers/airplay/**` | `--providers airplay`, plus the device run |
 | `providers/dlna/**` | `--providers dlna`, plus the device run |
