@@ -730,7 +730,10 @@ async def _until_synced(ctx: CheckContext, member: str, leader: str, timeout: fl
 
 
 def _member_output(ctx: CheckContext, device: str, protocol: str) -> None:
-    """Fail unless a grouped device plays over its `protocol` output; records its active output."""
+    """Fail unless a grouped device plays over its `protocol` output; records its active output.
+
+    A device without an output over `protocol` passes unchecked and records why.
+    """
     player = _player(ctx, ctx.player_id(device))
     active = player.active_output_protocol
     ctx.record_property("member_active_output_protocol", str(active))

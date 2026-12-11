@@ -223,11 +223,11 @@ Real devices have no capture, so the checks in `scenarios/checks/bench.py` asser
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
-skips one. The lowest-named device that keeps a group on the run's protocol (its own protocol, or
-without an own protocol one that groups by itself, AirPlay) and can group with another leased
-device also runs group skip with it. The checks are provider agnostic; the issues they came from
-(#6839 on WiiM, server#7147 on Cast, server#6611 on Sonos, #6672 on AirPlay 2) are tagged on the
-steps.
+skips one. The lowest-named device that keeps a group on the run's protocol and can group with
+another leased device also runs group skip with it: a device whose own protocol is the run's, or
+one without an own protocol in an AirPlay run, since AirPlay groups by itself. The checks are
+provider agnostic; the issues they came from (#6839 on WiiM, server#7147 on Cast, server#6611 on
+Sonos, #6672 on AirPlay 2) are tagged on the steps.
 
 What each check asserts:
 
