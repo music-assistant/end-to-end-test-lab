@@ -25,6 +25,7 @@ from scenarios.checks.known_red import KnownRed
 if TYPE_CHECKING:
     from music_assistant_models.enums import EventType
     from music_assistant_models.event import MassEvent
+    from music_assistant_models.player import Player
 
 CONNECT_TIMEOUT_S = 30.0
 PLAYERS_TIMEOUT_S = 60.0
@@ -48,6 +49,10 @@ class LabRun:
     devices: dict[str, Device]
     # provider domain the run pinned the devices' output to
     protocol: str | None = None
+
+    def plays_over_protocol(self, player: Player) -> bool:
+        """Return whether a player has audio over the run's protocol; true in an unpinned run."""
+        return self.protocol is None or output_option(player.to_dict(), self.protocol) is not None
 
 
 @dataclass(frozen=True)
@@ -375,9 +380,7 @@ def _skip_without_output(
 ) -> None:
     """Skip a device's test in a run pinned to a protocol the device plays no audio over."""
     player = client.players.get(player_id)
-    if run.protocol is None or subject not in run.devices or player is None:
-        return
-    if output_option(player.to_dict(), run.protocol) is None:
+    if subject in run.devices and player is not None and not run.plays_over_protocol(player):
         pytest.skip(f"{subject} plays no audio over {run.protocol}")
 
 

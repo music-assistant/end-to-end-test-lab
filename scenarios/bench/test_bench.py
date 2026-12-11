@@ -51,7 +51,7 @@ async def test_bench(device: str, ctx: CheckContext, run: LabRun) -> None:
 
 
 def _group_pair(ctx: CheckContext, run: LabRun) -> tuple[str, str] | None:
-    """Return a leader that plays over the run's protocol and a device it groups with, if any."""
+    """Return a leader whose own protocol is the run's and a device it groups with, if any."""
     players = [
         (device, player)
         for device in sorted(run.devices)
@@ -60,8 +60,9 @@ def _group_pair(ctx: CheckContext, run: LabRun) -> tuple[str, str] | None:
     for leader, player in players:
         if PlayerFeature.SET_MEMBERS not in player.supported_features:
             continue
-        # a leader without audio over the protocol skips its journey in this run
-        if run.protocol and output_option(player.to_dict(), run.protocol) is None:
+        # speakers with their own multiroom (LinkPlay) group on it whatever output the run
+        # pinned; a leader on its own protocol keeps the group on the run's protocol
+        if run.protocol and output_option(player.to_dict(), run.protocol) != "native":
             continue
         for member, other in players:
             if member != leader and other.player_id in player.can_group_with:

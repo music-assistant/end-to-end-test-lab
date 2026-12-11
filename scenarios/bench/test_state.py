@@ -77,9 +77,9 @@ async def test_sonos_group(device: str, ctx: CheckContext, run: LabRun) -> None:
 async def test_restart_rediscovers(device: str, ctx: CheckContext, run: LabRun) -> None:
     """Every leased device is available again after a server restart and the first one plays."""
     # parametrized over the devices so the players fixture waits for one, but runs only once
-    if device != min(run.devices):
+    if device != _first_playing(ctx, run):
         pytest.skip("runs once")
-    await _timed(ctx, device, bench_restart_rediscovers(ctx, run.devices))
+    await _timed(ctx, device, bench_restart_rediscovers(ctx, device, run.devices))
 
 
 async def _timed(ctx: CheckContext, device: str, check: Awaitable[None]) -> None:
@@ -88,3 +88,17 @@ async def _timed(ctx: CheckContext, device: str, check: Awaitable[None]) -> None
     started = time.time()
     await check
     ctx.record_property("check_s", round(time.time() - started, 1))
+
+
+def _first_playing(ctx: CheckContext, run: LabRun) -> str | None:
+    """Return the lowest-named leased device with audio over the run's protocol, if known."""
+    return next(
+        (
+            device
+            for device in sorted(run.devices)
+            if device in ctx.players
+            and (player := ctx.client.players.get(ctx.players[device])) is not None
+            and run.plays_over_protocol(player)
+        ),
+        None,
+    )

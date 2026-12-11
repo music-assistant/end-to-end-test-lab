@@ -223,7 +223,7 @@ Real devices have no capture, so the checks in `scenarios/checks/bench.py` asser
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
-skips one. The lowest-named device that plays over the run's protocol and can group with another
+skips one. The lowest-named device whose own protocol is the run's and that can group with another
 leased device also runs group skip with it. The checks are provider agnostic; the issues they came from (#6839 on WiiM,
 server#7147 on Cast, server#6611 on Sonos, #6672 on AirPlay 2) are tagged on the steps.
 
@@ -273,7 +273,8 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_restart_rediscovers` (`test_restart_rediscovers`, once per run, needs the docker socket of
   the run): after a server restart every leased device is available within 90 s of the server
   answering again, with all its providers linked, recorded per device as `rediscovered_s_<id>`
-  counted from the restart command, and the first device plays `a1t4`.
+  counted from the restart command, and the first device with audio over the run's protocol plays
+  `a1t4`.
 - `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.

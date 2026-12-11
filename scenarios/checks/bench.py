@@ -524,8 +524,10 @@ async def bench_group_state(ctx: CheckContext, device: str, second: str) -> None
 
 
 @check
-async def bench_restart_rediscovers(ctx: CheckContext, devices: dict[str, Device]) -> None:
-    """Check every device is available again after a server restart and the first one plays."""
+async def bench_restart_rediscovers(
+    ctx: CheckContext, device: str, devices: dict[str, Device]
+) -> None:
+    """Check every one of `devices` is available again after a server restart and `device` plays."""
     with ctx.step("all_available"):
         missing = sorted(device_id for device_id in devices if device_id not in ctx.players)
         assert not missing, f"not available before the restart: {' '.join(missing)}"
@@ -545,7 +547,7 @@ async def bench_restart_rediscovers(ctx: CheckContext, devices: dict[str, Device
             ctx.record_property("player_ids_changed", " ".join(changed))
 
         restarted_ctx = dataclasses.replace(ctx, client=client, players=players)
-        queue_id = players[min(devices)]
+        queue_id = players[device]
         try:
             await _play(restarted_ctx, queue_id, (LONG_TONE,), (), step="plays_after_restart")
         finally:
