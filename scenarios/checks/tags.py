@@ -81,7 +81,7 @@ async def files_read_as_tagged(ctx: CheckContext) -> None:
                     f"{path}: in the library" for path in change.absent if _has(changed, path)
                 ]
                 assert not found, "; ".join(found)
-        assert not failed, f"{len(failed)} cases failed: {', '.join(failed)}"
+        assert not failed, f"{len(failed)} cases failed:\n" + "\n".join(failed)
     finally:
         with ctx.step("source_removed"):
             if instance_id:
@@ -95,8 +95,11 @@ def _going_on(failed: list[str], name: str, issues: tuple[str, ...]) -> Iterator
     """Note a failed case in `failed` instead of raising; a known red one ends just itself."""
     try:
         yield
-    except AssertionError:
-        failed.append(f"{name} ({' '.join(issues)})" if issues else name)
+    except AssertionError as err:
+        refs = f" ({' '.join(issues)})" if issues else ""
+        # the first line is the case's own message, pytest's explanation follows it
+        message = str(err).partition("\n")[0]
+        failed.append(f"{name}{refs}: {message}")
     except KnownRedError:
         pass
 
