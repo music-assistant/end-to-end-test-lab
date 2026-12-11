@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 from music_assistant_models.enums import PlayerFeature
 
-from labctl.protocols import output_option
+from labctl.protocols import keeps_group_on
 from scenarios.checks.bench import (
     bench_album,
     bench_group_skip,
@@ -41,7 +41,7 @@ async def test_bench(device: str, ctx: CheckContext, run: LabRun) -> None:
     """The device plays the album, pauses, seeks, stops at its end and skips; pairs group skip."""
     checks = list(JOURNEY)
     if (pair := _group_pair(ctx, run)) is not None and pair[0] == device:
-        checks.append(functools.partial(bench_group_skip, second=pair[1]))
+        checks.append(functools.partial(bench_group_skip, second=pair[1], protocol=run.protocol))
         ctx.record_property("group_pair", " ".join(pair))
     ctx.record_property("device", device)
     started = time.time()
@@ -51,7 +51,7 @@ async def test_bench(device: str, ctx: CheckContext, run: LabRun) -> None:
 
 
 def _group_pair(ctx: CheckContext, run: LabRun) -> tuple[str, str] | None:
-    """Return a leader whose own protocol is the run's and a device it groups with, if any."""
+    """Return a leader that keeps its group on the run's protocol and a member for it, if any."""
     players = [
         (device, player)
         for device in sorted(run.devices)
@@ -61,8 +61,8 @@ def _group_pair(ctx: CheckContext, run: LabRun) -> tuple[str, str] | None:
         if PlayerFeature.SET_MEMBERS not in player.supported_features:
             continue
         # speakers with their own multiroom (LinkPlay) group on it whatever output the run
-        # pinned; a leader on its own protocol keeps the group on the run's protocol
-        if run.protocol and output_option(player.to_dict(), run.protocol) != "native":
+        # pinned, so a pinned run needs a leader that keeps the group on the run's protocol
+        if run.protocol and not keeps_group_on(player.to_dict(), run.protocol):
             continue
         for member, other in players:
             if member != leader and other.player_id in player.can_group_with:

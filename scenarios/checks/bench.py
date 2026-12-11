@@ -341,8 +341,13 @@ async def bench_next_skips_one(ctx: CheckContext, device: str) -> None:
 
 
 @check
-async def bench_group_skip(ctx: CheckContext, device: str, second: str) -> None:
-    """Check next on a group of two devices skips one track on both and keeps them grouped."""
+async def bench_group_skip(
+    ctx: CheckContext, device: str, second: str, protocol: str | None = None
+) -> None:
+    """Check next on a group of two devices skips one track on both and keeps them grouped.
+
+    In a run pinned to `protocol`, the member also has to play over its output of that protocol.
+    """
     leader, member = ctx.player_id(device), ctx.player_id(second)
     try:
         with ctx.step("groups", GROUP_SKIP_ISSUES):
@@ -362,6 +367,9 @@ async def bench_group_skip(ctx: CheckContext, device: str, second: str) -> None:
             follower = ctx.client.players.get(member)
             synced_to = follower.synced_to if follower is not None else None
             assert synced_to == leader, f"member synced to {synced_to}"
+
+        if protocol is not None:
+            _member_output(ctx, second, protocol)
     finally:
         await _stop(ctx, leader)
         await ctx.client.players.ungroup(member)
@@ -719,6 +727,21 @@ async def _until_synced(ctx: CheckContext, member: str, leader: str, timeout: fl
 
     synced.__name__ = f"{member} synced to {leader}"
     await until(synced, timeout, POLL_S)
+
+
+def _member_output(ctx: CheckContext, device: str, protocol: str) -> None:
+    """Fail unless a grouped device plays over its `protocol` output; records its active output."""
+    player = _player(ctx, ctx.player_id(device))
+    active = player.active_output_protocol
+    ctx.record_property("member_active_output_protocol", str(active))
+    expected = output_option(player.to_dict(), protocol)
+    if expected is None:
+        ctx.record_property("member_output_skipped", f"{device} has no output over {protocol}")
+        return
+    with ctx.step("member_plays_over_protocol"):
+        # a member that follows its leader natively has no active output of its own
+        accepted = (expected, None) if expected == "native" else (expected,)
+        assert active in accepted, f"{device} plays over {active}, expected {expected}"
 
 
 def _current_name(ctx: CheckContext, queue_id: str) -> str | None:

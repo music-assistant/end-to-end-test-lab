@@ -12,8 +12,14 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from music_assistant_models.enums import ProtocolRole
+
 # a player's config holds the settings of its protocols as `<protocol id>||protocol||<key>`
 PROTOCOL_KEY_SPLITTER = "||protocol||"
+# roles in which a protocol is a player's own; only players with one can group natively
+OWN_PROTOCOL_ROLES = frozenset({ProtocolRole.NATIVE, ProtocolRole.CONTROL, ProtocolRole.VIRTUAL})
+# audio protocols that group by themselves, so a leader without an own protocol stays on them
+SELF_GROUPING_DOMAINS = frozenset({"airplay"})
 
 
 def protocol_ids(player: dict[str, Any]) -> list[str]:
@@ -66,3 +72,19 @@ def output_option(player: dict[str, Any], domain: str) -> str | None:
         if output["protocol_domain"] == domain and not output.get("derived_from"):
             return "native" if output["is_native"] else str(output["output_protocol_id"])
     return None
+
+
+def keeps_group_on(player: dict[str, Any], domain: str) -> bool:
+    """Return whether a group the player leads stays on `domain` once its output is pinned there.
+
+    That holds when `domain` is the player's own protocol, and when the player has no own protocol
+    and `domain` groups by itself. Servers before the player split list no protocols, so there
+    only the first holds.
+    """
+    option = output_option(player, domain)
+    if option == "native":
+        return True
+    protocols = player.get("protocols")
+    if option is None or not protocols or domain not in SELF_GROUPING_DOMAINS:
+        return False
+    return not any(protocol["role"] in OWN_PROTOCOL_ROLES for protocol in protocols)

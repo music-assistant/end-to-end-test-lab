@@ -181,11 +181,11 @@ gate.
 # Bench devices
 
 Real speakers on the bench, leased per run. The bench journeys in `scenarios/bench/test_bench.py`
-run only with `lab run --providers <id>,<id>` or `--providers devices`, one run per protocol a device speaks: the registry is `[devices]`
-in `config/lab.toml`, `lab hw init` sets the devices up, and the run leases them and adds a macvlan
-network so MA reaches them on the LAN. Entry format and the network setup are in the runbook's
-[Hardware](runbook.md#hardware) section. The journey runs once per leased device; with none leased
-it is skipped.
+run only with `lab run --providers <id>,<id>` or `--providers devices`, one run per protocol a
+device speaks: the registry is `[devices]` in `config/lab.toml`, `lab hw init` sets the devices
+up, and the run leases them and adds a macvlan network so MA reaches them on the LAN. Entry format
+and the network setup are in the runbook's [Hardware](runbook.md#hardware) section. The journey
+runs once per leased device; with none leased it is skipped.
 
 The measurements below come from one bench. Any registered device works; the registry decides what
 runs.
@@ -223,9 +223,11 @@ Real devices have no capture, so the checks in `scenarios/checks/bench.py` asser
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
-skips one. The lowest-named device whose own protocol is the run's and that can group with another
-leased device also runs group skip with it. The checks are provider agnostic; the issues they came from (#6839 on WiiM,
-server#7147 on Cast, server#6611 on Sonos, #6672 on AirPlay 2) are tagged on the steps.
+skips one. The lowest-named device that keeps a group on the run's protocol (its own protocol, or
+without an own protocol one that groups by itself, AirPlay) and can group with another leased
+device also runs group skip with it. The checks are provider agnostic; the issues they came from
+(#6839 on WiiM, server#7147 on Cast, server#6611 on Sonos, #6672 on AirPlay 2) are tagged on the
+steps.
 
 What each check asserts:
 
@@ -239,7 +241,10 @@ What each check asserts:
   position over 1 s past its length, and a replay reports under 5 s elapsed 2 s after it plays.
 - `bench_next_skips_one`: next 3 s into the album reaches index 1 and not index 2 within 5 s.
 - `bench_group_skip`: with the second device grouped, next reaches index 1, both players report
-  playing and the member stays synced to the leader.
+  playing and the member stays synced to the leader. In a run pinned to a protocol, the member
+  then reports its output of that protocol as its active output (`member_active_output_protocol`;
+  none for a member that follows its leader natively). A member without such an output is not
+  checked and records why (`member_output_skipped`).
 
 `scenarios/bench/test_state.py` runs the state checks below, one test per check, on every leased
 device; the group check only on Sonos and the restart check once. They carry the same `bench`
@@ -279,6 +284,6 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
 
-To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the registry, matched against the run's protocol) to
-`scenarios/bench/test_bench.py` that takes `device` and `ctx` and passes the `bench_*` checks that
-fit the device to `_journey`.
+To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
+registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes
+`device` and `ctx` and passes the `bench_*` checks that fit the device to `_journey`.
