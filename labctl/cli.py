@@ -21,12 +21,15 @@ from labctl import accounts, areas, bootstrap, canary, flakes, haos, hardware, r
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import LabConfig, config_path, load_config, session_lease
+from labctl.devices import wait_answer
 from labctl.leases import account_resource, device_resource
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines
 
 # pytest's exit code when it collected nothing
 NO_TESTS_COLLECTED = 5
+# how long a power-cycled device may take after its boot time to answer its probe again
+BACK_TIMEOUT_S = 60.0
 
 
 @click.group()
@@ -353,6 +356,13 @@ def hw_power_cycle(config: LabConfig, device: str) -> None:
     booting = _run(_client(config).power_cycle(session, device))
     click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
     time.sleep(booting)
+    address = config.devices[device].probe
+    if address and not asyncio.run(wait_answer(address, answering=True, timeout_s=BACK_TIMEOUT_S)):
+        msg = (
+            f"{device} did not come back after its socket went on:"
+            f" no answer on {address} within {booting + BACK_TIMEOUT_S:.0f} s"
+        )
+        raise click.ClickException(msg)
 
 
 @cli.group("haos")

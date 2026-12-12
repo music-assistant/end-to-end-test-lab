@@ -153,6 +153,33 @@ def test_device_providers_refused(tmp_path: Path, entry: str, error: str) -> Non
         load_config(_with_wiim(tmp_path, entry))
 
 
+def test_device_probe(tmp_path: Path) -> None:
+    """`probe` is the host:port a device answers on while it has power; a device may have none."""
+    cfg = load_config(_with_wiim(tmp_path, 'provider = "wiim", probe = "192.0.2.10:1400"'))
+    assert cfg.devices["wiim-1"].probe == "192.0.2.10:1400"
+    assert cfg.devices["sonos-1"].probe == ""
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        '""',
+        '"192.0.2.10"',
+        '":1400"',
+        '"192.0.2..10:1400"',
+        '"192.0.2.10:0"',
+        '"192.0.2.10:65536"',
+        '"192.0.2.10:http"',
+        '"192.0.2.10:+1400"',
+        "1400",
+    ],
+)
+def test_device_probe_refused(tmp_path: Path, probe: str) -> None:
+    """A probe that is not a host and a port 1-65535 fails to load, naming the device."""
+    with pytest.raises(ValueError, match="probe of device 'wiim-1' must be a host:port address"):
+        load_config(_with_wiim(tmp_path, f'provider = "wiim", probe = {probe}'))
+
+
 def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:
     """The tone library directory is named after the generator and manifest it comes from."""
     (tmp_path / "tones").mkdir()
