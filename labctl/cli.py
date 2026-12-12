@@ -519,6 +519,7 @@ def _test(
     else:
         seed.refresh_default_providers(run.data_dir, checkout.worktree)
         token = accounts.token(config, account_set)
+    seed.store_autoplay_off(run.data_dir)
     project = runs.render_compose(run, config, checkout.worktree, ma_image, token, selection)
     runs.write_compose(run, project)
     exit_code: int | None = None

@@ -83,6 +83,7 @@ Examples:
 The checks are provider agnostic on purpose: a player that behaves differently is fixed in its
 provider, never in a check. They assert behaviour, not labels: a pause leaves `playing`, goes
 silent and resumes near where it paused, whether the player pauses in place or stops and restarts.
+Every run stores Autoplay off, so a queue ends after the last item a check put in it.
 
 - `core`: `boot_clean` (providers loaded, roles registered, no error at boot) and `album_plays_through` on `slim-1`.
 - `queue`: `album_plays_through`, `resume_advances`, `now_playing_follows` on airplay, dlna, slim, snap and sendspin.
