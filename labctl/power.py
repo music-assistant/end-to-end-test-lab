@@ -150,10 +150,13 @@ class Power:
             self._off.discard(socket)
             self._switching.add(socket)
         failed = await asyncio.gather(*(self._switch("off", socket) for socket in sockets))
-        if not any(failed):
-            failed.append(await self._confirm_off(name, sockets))
-        await asyncio.sleep(CYCLE_PAUSE_S)
-        failed += await asyncio.gather(*(self._switch("on", socket) for socket in sockets))
+        try:
+            if not any(failed):
+                failed.append(await self._confirm_off(name, sockets))
+            await asyncio.sleep(CYCLE_PAUSE_S)
+        finally:
+            # whatever stopped the wait, the sockets go on again
+            failed += await asyncio.gather(*(self._switch("on", socket) for socket in sockets))
         return [failure for failure in failed if failure is not None]
 
     async def drain(self) -> None:

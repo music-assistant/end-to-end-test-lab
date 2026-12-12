@@ -154,7 +154,7 @@ def test_device_providers_refused(tmp_path: Path, entry: str, error: str) -> Non
 
 
 def test_device_probe(tmp_path: Path) -> None:
-    """`probe` is the host:port a device answers on while it has power; a device may have none."""
+    """`probe` is the ip:port a device answers on while it has power; a device may have none."""
     cfg = load_config(_with_wiim(tmp_path, 'provider = "wiim", probe = "192.0.2.10:1400"'))
     assert cfg.devices["wiim-1"].probe == "192.0.2.10:1400"
     assert cfg.devices["sonos-1"].probe == ""
@@ -167,6 +167,11 @@ def test_device_probe(tmp_path: Path) -> None:
         '"192.0.2.10"',
         '":1400"',
         '"192.0.2..10:1400"',
+        '"192.0.2.300:1400"',
+        '"192.0.2.10\\u0000:1400"',
+        '" 192.0.2.10:1400"',
+        '"http://192.0.2.10:1400"',
+        '"speaker.example:1400"',
         '"192.0.2.10:0"',
         '"192.0.2.10:65536"',
         '"192.0.2.10:http"',
@@ -175,8 +180,8 @@ def test_device_probe(tmp_path: Path) -> None:
     ],
 )
 def test_device_probe_refused(tmp_path: Path, probe: str) -> None:
-    """A probe that is not a host and a port 1-65535 fails to load, naming the device."""
-    with pytest.raises(ValueError, match="probe of device 'wiim-1' must be a host:port address"):
+    """A probe that is not an IP address and a port 1-65535 fails to load, naming the device."""
+    with pytest.raises(ValueError, match="probe of device 'wiim-1' must be an ip:port address"):
         load_config(_with_wiim(tmp_path, f'provider = "wiim", probe = {probe}'))
 
 

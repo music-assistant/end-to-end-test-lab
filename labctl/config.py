@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -221,7 +222,7 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
     Ids must not look like virtual player roles. `providers` lists the provider domains that serve
     the device; `provider` alone is the one-provider form, and next to `providers` it must be one
     of them. `power` must be a list of socket ids, and needs a `[power]` table (`powered`).
-    `probe` must be a `host:port` address.
+    `probe` must be an `ip:port` address.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -270,11 +271,10 @@ def _probe(device_id: str, entry: dict[str, Any]) -> str:
         return ""
     host, _, port = str(probe).rpartition(":")
     try:
-        # the encoding a host name lookup uses, which refuses empty and too long labels
-        host.encode("idna")
-    except UnicodeError:
+        ipaddress.ip_address(host)
+    except ValueError:
         host = ""
     if not (isinstance(probe, str) and host and port.isdecimal() and 0 < int(port) < 65536):
-        msg = f"probe of device {device_id!r} must be a host:port address"
+        msg = f"probe of device {device_id!r} must be an ip:port address"
         raise ValueError(msg)
     return probe

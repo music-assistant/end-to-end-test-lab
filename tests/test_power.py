@@ -3,6 +3,7 @@
 import math
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -47,12 +48,17 @@ class FakeProbe:
         return self._tries[address] <= self._answering.get(address, 0)
 
 
-def bench(clock: FakeClock, answering: dict[str, float] | None = None) -> Power:
+def bench(
+    clock: FakeClock,
+    answering: dict[str, float] | None = None,
+    probe: Callable[[str], Awaitable[bool]] | None = None,
+) -> Power:
     """Return power for a WiiM on socket 4, a stereo pair on 1 and 2, two Voice PEs on 5.
 
-    The WiiM and the second Voice PE have a probe, which answers for the tries `answering` gives.
+    The WiiM and the second Voice PE have a probe, which answers for the tries `answering` gives,
+    or tries `probe` when given.
     """
-    power = Power(clock, FakeProbe(answering or {}))
+    power = Power(clock, probe or FakeProbe(answering or {}))
     devices = {
         "wiim-1": Device(("wiim",), "WiiM Pro", ("4",), WIIM_PROBE),
         "homepod-1": Device(("airplay",), "Pair", ("1", "2")),
@@ -302,6 +308,25 @@ async def test_power_cycle_waits_for_the_devices_sharing_a_socket(
         f"socket 5 did not switch off: {CHARGER_B} still answers on {CHARGER_B_PROBE} 0.05 s later"
     ]
     assert _calls(power_command, "5") == ["off 5", "on 5"]
+
+
+async def test_power_cycle_switches_on_when_the_wait_breaks(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cycle switches its sockets on again when waiting for the devices to go dark raises."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+
+    async def broken(address: str) -> bool:
+        raise RuntimeError(address)
+
+    clock = FakeClock()
+    power = bench(clock, probe=broken)
+    with pytest.raises(RuntimeError, match=WIIM_PROBE):
+        await power.cycle(WIIM)
+    assert _calls(power_command) == ["off 4", "on 4"]
+    # the on finished, so the socket is not left switching: the WiiM has booted after boot_s
+    clock.now += 90
+    assert power.booting([WIIM]) == 0
 
 
 async def test_power_cycle_without_probes_does_not_wait(

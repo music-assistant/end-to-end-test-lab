@@ -67,7 +67,7 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # each of them. `provider = "<domain>"` is the one-provider form.
 # Ids follow <kind>-<n>; the kind must not be a virtual player kind (sendspin, airplay, ...).
 # With [power], `power = ["<socket>", ...]` lists the sockets a device needs; one without stays on.
-# `probe = "<host>:<port>"` accepts TCP connections while the device has power, so a power cycle
+# `probe = "<ip>:<port>"` accepts TCP connections while the device has power, so a power cycle
 # can check that its sockets switched.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod" }

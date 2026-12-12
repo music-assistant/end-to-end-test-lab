@@ -26,7 +26,7 @@ class Device:
     name: str
     # the power sockets it needs, as ids for the `[power]` command; none for one that stays on
     power: tuple[str, ...] = ()
-    # `host:port` that accepts TCP connections while the device has power; empty for none
+    # `ip:port` that accepts TCP connections while the device has power; empty for none
     probe: str = ""
 
 
@@ -38,7 +38,7 @@ def matches(device: Device, name: str, provider: str, protocol_domains: Iterable
 
 
 async def answers(address: str) -> bool:
-    """Return whether a `host:port` probe address accepts a TCP connection."""
+    """Return whether an `ip:port` probe address accepts a TCP connection."""
     host, _, port = address.rpartition(":")
     try:
         async with asyncio.timeout(PROBE_TIMEOUT_S):
