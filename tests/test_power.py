@@ -1,10 +1,14 @@
 """Power sockets of bench devices, with a fake clock and a power command that logs its calls."""
 
+import math
 import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 
+from labctl import devices as devices_module
 from labctl import power as power_module
 from labctl.config import PowerConfig
 from labctl.devices import Device
@@ -13,6 +17,7 @@ from labctl.power import Power
 WIIM = "device:wiim-1"
 PAIR = "device:homepod-1"
 CHARGER_A, CHARGER_B = "device:voicepe-1", "device:voicepe-2"
+WIIM_PROBE, CHARGER_B_PROBE = "192.0.2.4:443", "192.0.2.52:6053"
 
 
 class FakeClock:
@@ -27,14 +32,38 @@ class FakeClock:
         return self.now
 
 
-def bench(clock: FakeClock) -> Power:
-    """Return power for a WiiM on socket 4, a stereo pair on 1 and 2, two Voice PEs on 5."""
-    power = Power(clock)
+class FakeProbe:
+    """Probe that logs its tries as `probe <address>` among the calls of the power command."""
+
+    def __init__(self, answering: dict[str, float]) -> None:
+        """Answer each address of `answering` for that many tries, and any other never."""
+        self._answering = answering
+        self._tries: Counter[str] = Counter()
+
+    async def __call__(self, address: str) -> bool:
+        """Log a try of `address` and return whether it answers."""
+        self._tries[address] += 1
+        with power_module.COMMAND.with_name("calls").open("a") as calls:
+            calls.write(f"probe {address}\n")
+        return self._tries[address] <= self._answering.get(address, 0)
+
+
+def bench(
+    clock: FakeClock,
+    answering: dict[str, float] | None = None,
+    probe: Callable[[str], Awaitable[bool]] | None = None,
+) -> Power:
+    """Return power for a WiiM on socket 4, a stereo pair on 1 and 2, two Voice PEs on 5.
+
+    The WiiM and the second Voice PE have a probe, which answers for the tries `answering` gives,
+    or tries `probe` when given.
+    """
+    power = Power(clock, probe or FakeProbe(answering or {}))
     devices = {
-        "wiim-1": Device(("wiim",), "WiiM Pro", ("4",)),
+        "wiim-1": Device(("wiim",), "WiiM Pro", ("4",), WIIM_PROBE),
         "homepod-1": Device(("airplay",), "Pair", ("1", "2")),
         "voicepe-1": Device(("esphome",), "Voice A", ("5",)),
-        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",), CHARGER_B_PROBE),
         "sonos-1": Device(("sonos",), "Office Sonos"),
     }
     power.configure(PowerConfig(idle_off_min=30, boot_s=90), devices)
@@ -241,13 +270,82 @@ async def test_power_cycle(power_command: Path, monkeypatch: pytest.MonkeyPatch)
         await power.cycle("device:sonos-1")
 
 
+async def test_power_cycle_waits_until_the_device_stops_answering(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pause of a cycle starts once the device stopped answering its probe."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    monkeypatch.setattr(devices_module, "PROBE_INTERVAL_S", 0)
+    power = bench(FakeClock(), {WIIM_PROBE: 2})
+    assert await power.cycle(WIIM) == []
+    assert _calls(power_command) == ["off 4", *[f"probe {WIIM_PROBE}"] * 3, "on 4"]
+
+
+async def test_power_cycle_fails_while_the_device_still_answers(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A device still answering its probe fails the cycle, which switches its socket on anyway."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    monkeypatch.setattr(power_module, "OFF_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(devices_module, "PROBE_INTERVAL_S", 0.01)
+    power = bench(FakeClock(), {WIIM_PROBE: math.inf})
+    failure = f"socket 4 did not switch off: {WIIM} still answers on {WIIM_PROBE} 0.05 s later"
+    assert await power.cycle(WIIM) == [failure]
+    assert _calls(power_command)[0] == "off 4"
+    assert _calls(power_command)[-1] == "on 4"
+    assert failure in caplog.text
+
+
+async def test_power_cycle_waits_for_the_devices_sharing_a_socket(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every device on a socket of the cycled one has to stop answering its probe."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    monkeypatch.setattr(power_module, "OFF_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(devices_module, "PROBE_INTERVAL_S", 0.01)
+    power = bench(FakeClock(), {CHARGER_B_PROBE: math.inf})
+    assert await power.cycle(CHARGER_A) == [
+        f"socket 5 did not switch off: {CHARGER_B} still answers on {CHARGER_B_PROBE} 0.05 s later"
+    ]
+    assert _calls(power_command, "5") == ["off 5", "on 5"]
+
+
+async def test_power_cycle_switches_on_when_the_wait_breaks(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cycle switches its sockets on again when waiting for the devices to go dark raises."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+
+    async def broken(address: str) -> bool:
+        raise RuntimeError(address)
+
+    clock = FakeClock()
+    power = bench(clock, probe=broken)
+    with pytest.raises(RuntimeError, match=WIIM_PROBE):
+        await power.cycle(WIIM)
+    assert _calls(power_command) == ["off 4", "on 4"]
+    # the on finished, so the socket is not left switching: the WiiM has booted after boot_s
+    clock.now += 90
+    assert power.booting([WIIM]) == 0
+
+
+async def test_power_cycle_without_probes_does_not_wait(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cycle of devices without a probe pauses right after the off."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = bench(FakeClock())
+    assert await power.cycle(PAIR) == []
+    assert sorted(_calls(power_command)) == ["off 1", "off 2", "on 1", "on 2"]
+
+
 async def test_failing_power_cycle_reports(
     power_command: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cycle still switches the device on after a failed off, and returns the failures."""
+    """A failed off skips the probe, and the cycle still switches the device on and reports it."""
     monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
     _script(power_command, '[ "$1" = off ] && { echo busy >&2; exit 1; }\nexit 0')
-    power = bench(FakeClock())
+    power = bench(FakeClock(), {WIIM_PROBE: math.inf})
     assert await power.cycle(WIIM) == ["switching socket 4 off failed: busy"]
     assert _calls(power_command) == ["off 4", "on 4"]
 

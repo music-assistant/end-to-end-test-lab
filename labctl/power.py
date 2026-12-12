@@ -3,7 +3,8 @@
 labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <socket>`, remembers
 what it switched, and sends a command that failed again while it is still wanted. After a restart
 it knows no socket to be on, so the sockets of granted leases go on again, and it counts every
-socket as just used, so one that stays unused goes off after `idle_off_min`.
+socket as just used, so one that stays unused goes off after `idle_off_min`. A power cycle checks
+its off at the devices: those on its sockets that have a `probe` address must stop answering it.
 """
 
 from __future__ import annotations
@@ -16,11 +17,11 @@ import os
 import signal
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 
 from labctl.config import PowerConfig
-from labctl.devices import Device
+from labctl.devices import Device, answers, wait_answer
 from labctl.leases import device_resource
 
 # on labd's own host: the lab config is on the volume every session can write
@@ -28,6 +29,8 @@ COMMAND = Path("/etc/lab/power")
 COMMAND_TIMEOUT_S = 30.0
 # how long a power cycle keeps a device off
 CYCLE_PAUSE_S = 5.0
+# how long a power cycle waits for the devices on its sockets to stop answering their probe
+OFF_TIMEOUT_S = 20.0
 # how long after a failed command a socket gets it again, while it is still wanted
 RETRY_S = 60.0
 LOGGER = logging.getLogger(__name__)
@@ -36,12 +39,19 @@ LOGGER = logging.getLogger(__name__)
 class Power:
     """Switch the sockets of leased devices on, and off once no lease needed them for a while."""
 
-    def __init__(self, clock: Callable[[], float] = time.time) -> None:
-        """Start without sockets; `configure` sets them."""
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.time,
+        probe: Callable[[str], Awaitable[bool]] = answers,
+    ) -> None:
+        """Start without sockets; `configure` sets them. `probe` tries a probe address once."""
         self._clock = clock
+        self._probe = probe
         self._config = PowerConfig()
         # socket ids by device lease name
         self._sockets: dict[str, tuple[str, ...]] = {}
+        # probe addresses by device lease name
+        self._addresses: dict[str, str] = {}
         # sockets labd switched on, with the time they went on
         self._on: dict[str, float] = {}
         self._off: set[str] = set()
@@ -56,12 +66,17 @@ class Power:
         self._tasks: set[asyncio.Task[str | None]] = set()
 
     def configure(self, config: PowerConfig, devices: Mapping[str, Device]) -> None:
-        """Set the power settings and the devices' sockets; a new socket counts as just used."""
+        """Set the power settings and the devices; a new socket counts as just used."""
         self._config = config
         self._sockets = {
             device_resource(device_id): device.power
             for device_id, device in devices.items()
             if device.power
+        }
+        self._addresses = {
+            device_resource(device_id): device.probe
+            for device_id, device in devices.items()
+            if device.probe
         }
         now = self._clock()
         sockets = {socket for held in self._sockets.values() for socket in held}
@@ -121,6 +136,8 @@ class Power:
     async def cycle(self, name: str) -> list[str]:
         """Switch a device's sockets off and, after a pause, on again; return the failures.
 
+        The devices on those sockets that have a probe must stop answering it within
+        `OFF_TIMEOUT_S`, and the pause starts once they did; one that still answers is a failure.
         Raises ValueError for a device without power sockets.
         """
         sockets = self._sockets.get(name)
@@ -133,8 +150,13 @@ class Power:
             self._off.discard(socket)
             self._switching.add(socket)
         failed = await asyncio.gather(*(self._switch("off", socket) for socket in sockets))
-        await asyncio.sleep(CYCLE_PAUSE_S)
-        failed += await asyncio.gather(*(self._switch("on", socket) for socket in sockets))
+        try:
+            if not any(failed):
+                failed.append(await self._confirm_off(name, sockets))
+            await asyncio.sleep(CYCLE_PAUSE_S)
+        finally:
+            # whatever stopped the wait, the sockets go on again
+            failed += await asyncio.gather(*(self._switch("on", socket) for socket in sockets))
         return [failure for failure in failed if failure is not None]
 
     async def drain(self) -> None:
@@ -170,6 +192,29 @@ class Power:
             LOGGER.info("switched socket %s %s", socket, action)
             return None
         failure = f"switching socket {socket} {action} failed: {failure}"
+        LOGGER.warning("%s", failure)
+        return failure
+
+    async def _confirm_off(self, name: str, sockets: tuple[str, ...]) -> str | None:
+        """Wait until no device on `sockets` answers its probe; return the failure, or None."""
+        probed = [
+            (other, self._addresses[other])
+            for other in (name, *sorted(self.sharing(name)))
+            if other in self._addresses
+        ]
+        dark = await asyncio.gather(
+            *(
+                wait_answer(address, answering=False, timeout_s=OFF_TIMEOUT_S, probe=self._probe)
+                for _, address in probed
+            )
+        )
+        if all(dark):
+            return None
+        other, address = probed[dark.index(False)]
+        failure = (
+            f"socket {' or '.join(sockets)} did not switch off: {other} still answers on"
+            f" {address} {OFF_TIMEOUT_S:g} s later"
+        )
         LOGGER.warning("%s", failure)
         return failure
 

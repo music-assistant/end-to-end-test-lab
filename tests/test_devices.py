@@ -1,10 +1,28 @@
-"""Device registry entries and how players resolve to them."""
+"""Device registry entries, how players resolve to them, and their probes."""
+
+import socket
+from collections.abc import Iterator
 
 import pytest
 
-from labctl.devices import Device, from_env, matches, to_env
+from labctl import devices as devices_module
+from labctl.devices import Device, answers, from_env, matches, to_env, wait_answer
 
 WIIM = Device(("wiim",), "WiiM Ultra")
+
+
+@pytest.fixture
+def listening() -> Iterator[str]:
+    """Return a local probe address that accepts connections."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        yield f"127.0.0.1:{server.getsockname()[1]}"
+
+
+@pytest.fixture
+def closed() -> str:
+    """Return a local probe address that refuses connections."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return f"127.0.0.1:{server.getsockname()[1]}"
 
 
 @pytest.mark.parametrize(
@@ -36,10 +54,34 @@ def test_matches_any_provider(provider: str, protocols: list[str], expected: boo
 
 
 def test_env_round_trip() -> None:
-    """LAB_DEVICES gives back the devices it was made of, power sockets included."""
+    """LAB_DEVICES gives back the devices it was made of, power sockets and probes included."""
     devices = {
         "wiim-1": Device(("wiim",), "WiiM Pro", ("4", "5")),
-        "sonos-1": Device(("sonos",), "Office"),
+        "sonos-1": Device(("sonos",), "Office", ("3",), "192.0.2.10:1400"),
         "frame-1": Device(("airplay", "chromecast"), "Frame"),
     }
     assert from_env(to_env(devices)) == devices
+
+
+async def test_answers(listening: str, closed: str) -> None:
+    """A probe address answers while it accepts TCP connections."""
+    assert await answers(listening) is True
+    assert await answers(closed) is False
+
+
+async def test_wait_answer(listening: str, closed: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting for an answer, or for none, returns whether the address gave it in time."""
+    monkeypatch.setattr(devices_module, "PROBE_INTERVAL_S", 0.01)
+    assert await wait_answer(listening, answering=True, timeout_s=1) is True
+    assert await wait_answer(closed, answering=False, timeout_s=1) is True
+    assert await wait_answer(closed, answering=True, timeout_s=0.1) is False
+
+    tries: list[str] = []
+
+    async def goes_dark(address: str) -> bool:
+        tries.append(address)
+        return len(tries) < 3
+
+    address = "192.0.2.10:1400"
+    assert await wait_answer(address, answering=False, timeout_s=1, probe=goes_dark) is True
+    assert tries == [address] * 3
