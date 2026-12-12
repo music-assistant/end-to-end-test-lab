@@ -10,6 +10,7 @@
 - `core/streams/values/bind_port`: 8097
 - `core/streams/values/volume_normalization_tracks`: "disabled"
 - `core/discovery/values/zeroconf_interfaces`: "default"
+- `core/player_queues/values/autoplay_enabled`: false per run, as the server's default is on
 """
 
 from __future__ import annotations
@@ -122,6 +123,15 @@ def refresh_default_providers(data_dir: Path, worktree: Path) -> None:
     settings = json.loads(path.read_text())
     known = settings.get("default_providers_setup", [])
     settings["default_providers_setup"] = sorted({*known, *default_providers(worktree)})
+    path.write_text(json.dumps(settings, indent=2))
+
+
+def store_autoplay_off(data_dir: Path) -> None:
+    """Store Autoplay off in a data dir's settings, so a queue plays only what a check put in it."""
+    path = data_dir / SETTINGS_FILE
+    settings = json.loads(path.read_text())
+    queues = settings["core"].setdefault("player_queues", {"domain": "player_queues"})
+    queues.setdefault("values", {})["autoplay_enabled"] = False
     path.write_text(json.dumps(settings, indent=2))
 
 
