@@ -1,6 +1,7 @@
 """Music checks on a real streaming account: track boundaries, last track, pause, long start.
 
-Plus the Spotify Connect plugin: a track a Spotify app starts on its device reaches the player.
+Plus the Spotify Connect plugin: a track a Spotify app starts on its device reaches the player,
+and a stop of the player gives the device up.
 """
 
 from __future__ import annotations
@@ -76,6 +77,10 @@ DEVICE_TIMEOUT_S = 30.0
 DEVICE_POLL_S = 3.0
 # Spotify starts the session on the device, the plugin waits out a debounce, then plays
 CONNECT_START_TIMEOUT_S = 20.0
+# the plugin gives the device up at the stop, or 1 s later while Spotify still plays
+MAX_CONNECT_RELEASE_S = 10.0
+# each poll is a Web API request
+RELEASE_POLL_S = 0.5
 
 
 @check
@@ -290,7 +295,10 @@ async def long_track_starts_fast(ctx: CheckContext, role: str) -> None:
 
 @check
 async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
-    """Check a track started through the Web API on the role's Spotify Connect device is heard."""
+    """Check a track started through the Web API on the role's Spotify Connect device is heard.
+
+    A stop of the player then gives the device up within 10 s, and a second start is heard too.
+    """
     plugin = next((p for p in ctx.client.providers if p.domain == "spotify_connect"), None)
     spotify = next((p for p in ctx.client.providers if p.domain == "spotify"), None)
     if plugin is None or spotify is None:
@@ -320,33 +328,61 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
         with ctx.step("device_listed"):
             device = await _connect_device(token, f"lab-{role}")
             ctx.record_property("device", device["name"])
-        started = time.time()
-        with ctx.step("starts"):
-            await spotify_web_api.play(token, device["id"], uri)
+        await _connect_heard(ctx, role, token, device["id"], uri, "")
 
-        with ctx.step("plays"):
-            # the plugin plays as a source of the player, so its queue stays idle
-            await ctx.events.wait_for(
-                EventType.PLAYER_UPDATED,
-                lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
-                CONNECT_START_TIMEOUT_S,
-                since=started,
-            )
+        stopped = time.time()
+        await ctx.client.players.stop(player_id)
+        with ctx.step("released"):
+            await _until_connect_released(token, device["id"], stopped + MAX_CONNECT_RELEASE_S)
+            ctx.record_property("released_s", f"{time.time() - stopped:.2f}")
 
-        with ctx.step("heard"):
-            first: float | None = None
-
-            def audio_written() -> bool:
-                nonlocal first
-                first = ctx.capture(role, started).first_sound(started)
-                return first is not None
-
-            await until(audio_written, CONNECT_START_TIMEOUT_S)
-            assert first is not None
-            ctx.record_property("start_s", f"{first - started:.2f}")
+        await _connect_heard(ctx, role, token, device["id"], uri, "_again")
     finally:
         # the plugin then releases the Spotify session, so no device stays active
         await ctx.client.players.stop(player_id)
+
+
+async def _connect_heard(
+    ctx: CheckContext, role: str, token: str, device_id: str, uri: str, suffix: str
+) -> None:
+    """Start the track on the device; wait in steps named with `suffix` until the role hears it."""
+    player_id = ctx.player_id(role)
+    started = time.time()
+    with ctx.step(f"starts{suffix}"):
+        await spotify_web_api.play(token, device_id, uri)
+
+    with ctx.step(f"plays{suffix}"):
+        # the plugin plays as a source of the player, so its queue stays idle
+        await ctx.events.wait_for(
+            EventType.PLAYER_UPDATED,
+            lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
+            CONNECT_START_TIMEOUT_S,
+            since=started,
+        )
+
+    with ctx.step(f"heard{suffix}"):
+        first: float | None = None
+
+        def audio_written() -> bool:
+            nonlocal first
+            first = ctx.capture(role, started).first_sound(started)
+            return first is not None
+
+        await until(audio_written, CONNECT_START_TIMEOUT_S)
+        assert first is not None
+        ctx.record_property(f"start{suffix}_s", f"{first - started:.2f}")
+
+
+async def _until_connect_released(token: str, device_id: str, deadline: float) -> None:
+    """Poll the account's devices until the device is no longer the active one."""
+    while True:
+        listed = await spotify_web_api.devices(token)
+        active = [device for device in listed if device["id"] == device_id and device["is_active"]]
+        # a release first seen after the deadline fails too
+        assert time.time() <= deadline, "the account still had the device active at the deadline"
+        if not active:
+            return
+        await asyncio.sleep(RELEASE_POLL_S)
 
 
 async def _connect_device(token: str, player_name: str) -> dict[str, Any]:

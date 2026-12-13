@@ -85,10 +85,15 @@ def test_music_on_player_stage() -> None:
 
 
 def test_devices() -> None:
-    """Devices alone run only the bench scenarios, pinned to their protocol."""
+    """Devices alone run only the bench scenarios, pinned to their protocol, with the source."""
     assert specs(Providers(passes=SONOS)) == (
         RunSpec(
-            "bench", "bench dev sonos-1 sonos", (), "bench", devices=("sonos-1",), protocol="sonos"
+            "bench",
+            "bench dev sonos-1 sonos",
+            ("source-1",),
+            "bench",
+            devices=("sonos-1",),
+            protocol="sonos",
         ),
     )
 
@@ -97,10 +102,11 @@ def test_device_protocols() -> None:
     """One run per protocol, each with every selected device that speaks it."""
     passes = (("frame-1", "airplay"), ("wiim-1", "airplay"), ("wiim-1", "wiim"))
     airplay, wiim = specs(Providers(passes=passes))
-    assert (airplay.purpose, airplay.devices, airplay.protocol) == (
+    assert (airplay.purpose, airplay.devices, airplay.protocol, airplay.roles) == (
         "bench dev frame-1,wiim-1 airplay",
         ("frame-1", "wiim-1"),
         "airplay",
+        (),
     )
     assert (wiim.purpose, wiim.devices, wiim.protocol) == (
         "bench dev wiim-1 wiim",
@@ -112,7 +118,7 @@ def test_device_protocols() -> None:
 def test_devices_with_sendspin() -> None:
     """Sendspin players join the device run, which then runs the smoke test too."""
     [spec] = specs(Providers(kinds=("sendspin",), passes=SONOS))
-    assert (spec.roles, spec.marker) == (("sendspin-1",), "smoke or bench")
+    assert (spec.roles, spec.marker) == (("sendspin-1", "source-1"), "smoke or bench")
 
 
 def test_keep_one_protocol() -> None:

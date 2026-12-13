@@ -146,7 +146,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         return
     marker = metafunc.definition.get_closest_marker("roles")
     if marker is None:
-        metafunc.parametrize("role", _roles())
+        # the audio source plays on players, it is no player a test runs on
+        metafunc.parametrize("role", [role for role in _roles() if role != SOURCE_ROLE])
         return
     run_roles = _roles()
     # roles the run did not boot still show up in the report, as skipped

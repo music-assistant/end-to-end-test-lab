@@ -43,6 +43,9 @@ MUSIC_AREAS = tuple(ACCOUNT_SET_PROVIDERS.values())
 # the Sendspin audio source; no player, so these areas boot it next to the roles they test on
 SOURCE_ROLE = "source-1"
 SOURCE_AREAS = ("streams",)
+# device runs over these protocols boot it too: their speakers take a live source in FLAC only
+# as a live HLS stream, a route no virtual player has
+SOURCE_PROTOCOLS = ("chromecast", "sonos")
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin
 DEEP_ROLES = (
     "sendspin-1",
