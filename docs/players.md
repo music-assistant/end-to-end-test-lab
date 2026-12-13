@@ -201,11 +201,11 @@ Not modelled: a display, Cast groups (`multizone` is empty), stream volume and m
 LOAD_FAILED: a fetch that fails ends the item idle with reason ERROR.
 
 Provider: `chromecast` (`config/providers/setup`, no values). MA discovers the receiver over mDNS
-and names it after `fn`. Verified on 2026-12-13 against `dev` at 668f9d5f: `--providers chromecast`
-(run 20261213-025938-3667) passes the journey in 126 s, volume 40 at -20.0 dB against -12.0 dB at
-100, and then `seek_resumes`, with a seek to 40 s reported at 40.2 s and the track ending 20.7 s
-later; `source_released` passes on `cast-1` (run 20261213-025724-0a4b). MA logged no error in
-either run.
+and names it after `fn`. Verified on 2026-12-13 against `dev` at 3107508b: `--providers chromecast`
+(run 20261213-034159-4336) passes the journey in 125 s, volume 40 at -20.0 dB against -12.0 dB at
+100, and then `seek_resumes`, with a seek to 40 s reported at 40.2 s and the track ending 20.6 s
+later; `source_released` passes on `cast-1` in the `streams` gate (run 20261213-034547-4bfb) and
+the deep run (20261213-035626-09d7). MA logged no error in the two gate runs.
 
 ## source
 
@@ -352,7 +352,7 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   stop, which came 0.3 s into playback, and played again after 0.3 s, in 16 s
   (run 20261213-010239-6af5). The `streams` gate runs it on `cast-1` as well: the source played
   0.26 s after the select, was released 0.02 s after the stop and played again 0.27 s after the
-  second select, in 16 s (run 20261213-025724-0a4b).
+  second select, in 16 s (run 20261213-034547-4bfb).
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes
