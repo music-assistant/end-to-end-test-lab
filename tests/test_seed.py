@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from labctl import seed
+from labctl.pairing import Pairing
 
 
 @pytest.mark.parametrize(
@@ -37,3 +38,27 @@ def test_store_autoplay_off_keeps_other_values(tmp_path: Path) -> None:
 
     queues = json.loads(path.read_text())["core"]["player_queues"]
     assert queues["values"] == {**values, "autoplay_enabled": False}
+
+
+def test_store_pairing(tmp_path: Path) -> None:
+    """A pairing replaces the server id and adds a protocol record per protocol id."""
+    path = tmp_path / seed.SETTINGS_FILE
+    other = {"sendspin-1": {"protocol_id": "sendspin-1", "values": {}}}
+    settings = {"server_id": "f" * 32, "onboard_done": True, "player_protocols": other}
+    path.write_text(json.dumps(settings))
+    setup_data = {"airplay_credentials": "c", "companion_credentials": "d"}
+
+    seed.store_pairing(tmp_path, Pairing("0" * 32, {"ap0123456789ab": setup_data}))
+
+    assert json.loads(path.read_text()) == {
+        "server_id": "0" * 32,
+        "onboard_done": True,
+        "player_protocols": {
+            **other,
+            "ap0123456789ab": {
+                "protocol_id": "ap0123456789ab",
+                "values": {},
+                "setup_data": setup_data,
+            },
+        },
+    }

@@ -75,6 +75,8 @@ class LabConfig:
     app_vars_file: Path | None = None
     host: str = "127.0.0.1"
     devices: dict[str, Device] = field(default_factory=dict)
+    # pairing file of each device that has one, by device id, see labctl/pairing.py
+    pairings: dict[str, Path] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
     bench: BenchConfig = field(default_factory=BenchConfig)
     power: PowerConfig = field(default_factory=PowerConfig)
@@ -159,6 +161,7 @@ def load_config(path: Path | None = None) -> LabConfig:
         # a session container's own address, which the host sets when it clones the session
         host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
         devices=_devices(raw.get("devices", {}), "power" in raw),
+        pairings=_pairings(raw.get("devices", {})),
         hardware=HardwareConfig(**hardware) if hardware else None,
         bench=BenchConfig(**raw.get("bench", {})),
         power=PowerConfig(
@@ -278,3 +281,15 @@ def _probe(device_id: str, entry: dict[str, Any]) -> str:
         msg = f"probe of device {device_id!r} must be an ip:port address"
         raise ValueError(msg)
     return probe
+
+
+def _pairings(raw: dict[str, dict[str, Any]]) -> dict[str, Path]:
+    """Return the pairing file of each [devices] entry that names one, by device id."""
+    for device_id, entry in raw.items():
+        path = entry.get("pairing")
+        if path is not None and not (isinstance(path, str) and Path(path).is_absolute()):
+            msg = f"pairing of device {device_id!r} must be an absolute path"
+            raise ValueError(msg)
+    return {
+        device_id: Path(entry["pairing"]) for device_id, entry in raw.items() if "pairing" in entry
+    }
