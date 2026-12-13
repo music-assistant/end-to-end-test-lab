@@ -40,6 +40,7 @@ PROVIDER_DOMAINS = {
     "slim": "squeezelite",
     "snap": "snapcast",
     "mpd": "mpd",
+    "cast": "chromecast",
 }
 # answers to the setup flow of an unpaired Sendspin source, by step: allow its input, no autostart
 SOURCE_SETUP_VALUES: dict[str, dict[str, Any]] = {

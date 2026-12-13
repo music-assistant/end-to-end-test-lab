@@ -14,6 +14,7 @@ from scenarios.checks.players import (
     volume_set_audible,
 )
 from scenarios.checks.queue import album_plays_through, next_drops_previous, resume_advances
+from scenarios.checks.streams import seek_resumes
 
 pytestmark = [pytest.mark.gate, pytest.mark.timeout(600)]
 
@@ -59,6 +60,14 @@ async def test_player_snap(role: str, ctx: CheckContext) -> None:
 async def test_player_mpd(role: str, ctx: CheckContext) -> None:
     """An MPD player plays an album, resumes, skips, sets volume and announces."""
     await _journey(ctx, role)
+
+
+@pytest.mark.provider_chromecast
+@pytest.mark.roles("cast-1")
+async def test_player_cast(role: str, ctx: CheckContext) -> None:
+    """A Cast player plays an album, resumes, skips, sets volume, announces and seeks."""
+    await _journey(ctx, role)
+    await seek_resumes(ctx, role)
 
 
 async def _journey(ctx: CheckContext, role: str) -> None:

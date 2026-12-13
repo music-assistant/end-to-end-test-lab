@@ -35,6 +35,7 @@ def test_all_roles() -> None:
         "dlna-1",
         "snap-1",
         "sendspin-1",
+        "cast-1",
         "slim-2",
         "source-1",
         "mpd-1",
@@ -43,7 +44,7 @@ def test_all_roles() -> None:
 
 def test_gate_roles_source() -> None:
     """Only an area that plays the audio source boots it, after the players."""
-    assert areas.gate_roles(("streams",)) == ("slim-1", "sendspin-1", "source-1")
+    assert areas.gate_roles(("streams",)) == ("slim-1", "sendspin-1", "cast-1", "source-1")
     assert areas.SOURCE_ROLE not in areas.gate_roles(("queue", "players", "bridge", "library"))
 
 
@@ -53,6 +54,7 @@ def test_gate_roles_source() -> None:
         ("squeezelite,slim,snapcast", areas.Providers(kinds=("slim", "slim", "snap"))),
         ("spotify,apple-a,spotify", areas.Providers(account_sets=("spotify-a", "apple-a"))),
         ("tidal-b,airplay", areas.Providers(kinds=("airplay",), account_sets=("tidal-b",))),
+        ("chromecast", areas.Providers(kinds=("cast",))),
         ("wiim-1,sonos-1,sendspin", areas.Providers(kinds=("sendspin",), passes=EVERY_PASS)),
         ("devices", areas.Providers(passes=EVERY_PASS)),
         ("wiim-1:airplay", areas.Providers(passes=(("wiim-1", "airplay"),))),
@@ -71,7 +73,8 @@ def test_parse_providers(value: str, expected: areas.Providers) -> None:
 @pytest.mark.parametrize(
     ("value", "error"),
     [
-        ("chromecast", "unknown provider 'chromecast'"),
+        # a protocol only devices speak
+        ("sonos", "unknown provider 'sonos'"),
         ("qobuz", "qobuz needs exactly one frozen account set, found none"),
         ("tidal", "found tidal-a, tidal-b"),
         ("devices:dlna", "no device speaks 'dlna'"),

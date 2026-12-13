@@ -1,4 +1,4 @@
-"""Bench checks for real devices: queue state, timing and live sources, no audio capture."""
+"""Bench checks for real devices: queue state and timing, no audio capture."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import pytest
 from music_assistant_models.enums import EventType, PlaybackState, PlayerFeature, QueueOption
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
-from labctl.protocols import linked_domains, output_option, protocol_key
-from scenarios.checks.containers import restart_role, role_log
+from labctl.protocols import linked_domains, output_option
+from scenarios.checks.containers import restart_role
 from scenarios.checks.context import check
 from scenarios.checks.library import RESTART_TIMEOUT_S, SERVER_SERVICE
 from scenarios.checks.queue import (
@@ -27,7 +27,6 @@ from scenarios.checks.queue import (
     title,
     tracks,
 )
-from scenarios.checks.sources import live_source_uri
 from scenarios.checks.streams import ICY_PATH, radio_url
 from scenarios.helpers import queue_field, queue_playing, until
 
@@ -49,7 +48,6 @@ LONG_PAUSE_ISSUES = ("#6672", "#6614", "#5276")
 STOP_PLAY_ISSUES = ("#6839", "#6614")
 RADIO_ISSUES = ("#6504", "#5103")
 GROUP_STATE_ISSUES = ("#6779", "server#6611")
-SOURCE_RELEASE_ISSUES = ("server#8677",)
 
 ALBUM = ("a3t1", "a3t2", "a3t3")
 LONG_TONE = "a1t4"
@@ -99,18 +97,6 @@ STOP_IDLE_TIMEOUT_S = 10.0
 RADIO_KEEPS_PLAYING_S = 10.0
 GROUP_PLAY_TIMEOUT_S = 15.0
 REDISCOVER_TIMEOUT_S = 90.0
-
-# a speaker that takes FLAC only as HLS, as Cast and Sonos do, gets a live source in it as live HLS
-LIVE_SOURCE_QUALITY_KEY = "live_source_playback_quality"
-LIVE_HLS_QUALITY = "lossless_compressed"
-# lab-source logs these when the server opens and closes its input stream
-SOURCE_STARTED_LOGGED = "streaming started"
-SOURCE_STOPPED_LOGGED = "streaming stopped"
-# measured 0.06 to 0.25 s on Cast devices and 2.0 s on Sonos speakers (2026-12-12 and 13); a
-# stream left to end by itself releases the source only after its idle timeout of 30 s
-MAX_SOURCE_RELEASE_S = 5.0
-RESELECT_AFTER_S = 10.0
-SOURCE_KEEPS_PLAYING_S = 5.0
 
 
 @check
@@ -599,49 +585,6 @@ async def bench_output_protocol(ctx: CheckContext, device: str, protocol: str) -
         await _stop(ctx, player_id)
 
 
-@check
-async def bench_source_released(ctx: CheckContext, device: str, source: str, protocol: str) -> None:
-    """Check a stop releases a source played as live HLS within 5 s, and it replays 10 s later."""
-    player_id = ctx.player_id(device)
-    key = _live_source_quality_key(ctx, player_id, protocol)
-    with ctx.step("listed"):
-        uri = await live_source_uri(ctx, f"lab-{source}")
-    with ctx.step("hls_quality"):
-        previous = await _player_setting(ctx, player_id, key)
-        await _save_player_setting(ctx, player_id, key, LIVE_HLS_QUALITY)
-    try:
-        await _select_source(ctx, player_id, source, uri, "plays")
-        stopped = time.time()
-        await ctx.client.players.stop(player_id)
-        with ctx.step("stops", SOURCE_RELEASE_ISSUES):
-            await _until_player(
-                ctx,
-                player_id,
-                "left playing",
-                lambda p: p.playback_state != PlaybackState.PLAYING,
-                COMMAND_TIMEOUT_S,
-            )
-        with ctx.step("released", SOURCE_RELEASE_ISSUES):
-            released = await _until_logged(
-                source, SOURCE_STOPPED_LOGGED, stopped, stopped + MAX_SOURCE_RELEASE_S
-            )
-            ctx.record_property("source_released_s", round(released - stopped, 2))
-
-        await _sleep_until(stopped + RESELECT_AFTER_S)
-        streaming = await _select_source(ctx, player_id, source, uri, "plays_again")
-        with ctx.step("keeps_playing", SOURCE_RELEASE_ISSUES):
-            await asyncio.sleep(SOURCE_KEEPS_PLAYING_S)
-            state = _player(ctx, player_id).playback_state
-            assert state == PlaybackState.PLAYING, f"player {state} {SOURCE_KEEPS_PLAYING_S} s on"
-            lines = await role_log(source, streaming)
-            cut = [stamp for stamp, line in lines if SOURCE_STOPPED_LOGGED in line]
-            assert not cut, f"{source} stopped streaming {cut[0] - streaming:.1f} s after its start"
-    finally:
-        # the test's teardown stops the queue, which leaves a selected source playing
-        await ctx.client.players.stop(player_id)
-        await _save_player_setting(ctx, player_id, key, previous)
-
-
 async def _play(
     ctx: CheckContext,
     queue_id: str,
@@ -759,63 +702,6 @@ def _player(ctx: CheckContext, player_id: str) -> Player:
     player = ctx.client.players.get(player_id)
     assert player is not None, f"player {player_id} unknown"
     return player
-
-
-async def _select_source(
-    ctx: CheckContext, player_id: str, source: str, uri: str, step: str
-) -> float:
-    """Select the source in step `step` until the player plays it; return when it streamed."""
-    selected = time.time()
-    with ctx.step(step, SOURCE_RELEASE_ISSUES):
-        await ctx.client.players.select_source(player_id, uri)
-        await _until_player(
-            ctx,
-            player_id,
-            "playing",
-            lambda p: p.playback_state == PlaybackState.PLAYING,
-            START_TIMEOUT_S,
-        )
-        # the server opens the source once the player asks for the stream
-        streaming = await _until_logged(
-            source, SOURCE_STARTED_LOGGED, selected, selected + START_TIMEOUT_S
-        )
-        ctx.record_property(f"source_{step}_s", round(time.time() - selected, 2))
-    return streaming
-
-
-async def _until_logged(role: str, text: str, since: float, until: float) -> float:
-    """Poll the role's log for a line with `text` from `since` to `until`; return its time."""
-    while True:
-        lines = await role_log(role, since)
-        if logged := [stamp for stamp, line in lines if text in line and stamp <= until]:
-            return logged[0]
-        assert time.time() <= until, f"{role} logged no {text!r} within {until - since:.1f} s"
-        await asyncio.sleep(POLL_S)
-
-
-def _live_source_quality_key(ctx: CheckContext, player_id: str, protocol: str) -> str:
-    """Return the key of the live source quality setting of the player's output over `protocol`."""
-    option = output_option(_player(ctx, player_id).to_dict(), protocol)
-    assert option is not None, f"{player_id} has no output over {protocol}"
-    # the settings of the native protocol are the player's own, another's carry its output id
-    if option == "native":
-        return LIVE_SOURCE_QUALITY_KEY
-    return protocol_key(option, LIVE_SOURCE_QUALITY_KEY)
-
-
-async def _player_setting(ctx: CheckContext, player_id: str, key: str) -> str:
-    """Return a player setting as the server holds it, its default while unset."""
-    config = await ctx.client.send_command("config/players/get", player_id=player_id)
-    entry = config["values"].get(key)
-    assert entry is not None, f"{player_id} has no setting {key}"
-    return str(entry["default_value"] if entry["value"] is None else entry["value"])
-
-
-async def _save_player_setting(ctx: CheckContext, player_id: str, key: str, value: str) -> None:
-    """Save a player setting; fail unless the server then holds `value`."""
-    await ctx.client.send_command("config/players/save", player_id=player_id, values={key: value})
-    stored = await _player_setting(ctx, player_id, key)
-    assert stored == value, f"{key} of {player_id} is {stored} after saving {value}"
 
 
 def _all_playing(ctx: CheckContext, *player_ids: str) -> Callable[[], bool]:

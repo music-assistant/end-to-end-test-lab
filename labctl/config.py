@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
 TONE_SOURCES = ("tones/generate.py", "tones/manifest.json")
 # virtual player kinds a run starts as `<kind>-<n>` roles
-PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd")
+PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd", "cast")
 
 
 @dataclass(frozen=True)

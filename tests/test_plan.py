@@ -6,7 +6,7 @@ from labctl.areas import Providers
 from labctl.plan import RunSpec, plan
 
 SETS = ("spotify-a", "tidal-a")
-ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1")
+ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1", "cast-1")
 NOTHING = Providers()
 SONOS = (("sonos-1", "sonos"),)
 
@@ -130,7 +130,7 @@ def test_keep_one_protocol() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 10)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 11)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )

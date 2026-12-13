@@ -16,7 +16,9 @@ Evidence: tone A (`a1t1`, 433.6 Hz, -12 dBFS) played on each role of one all-rol
 (20261027-095037-2c09), 8 s of play then stop. "After play" is the first tone sample after the
 play command; "after stop" is the last non-silent sample after the stop command. The level is the
 analyzer's peak for the tone segment. The mpd "after stop" is from 2026-10-29 with `lab-pipecopy`
-(run 20261029-083614-f57b, 0.14 to 0.16 s over four stops; `dd` measured 0.76 to 0.81 s).
+(run 20261029-083614-f57b, 0.14 to 0.16 s over four stops; `dd` measured 0.76 to 0.81 s). The
+cast row is from a smoke run on 2026-12-13 (20261213-024528-7a7a, `dev` at 668f9d5f), timed from
+MA's `User lab requested playback.` line and the receiver's `media STOP` line.
 
 | Role | Tone found | Level | After play | After stop |
 |---|---|---|---|---|
@@ -26,6 +28,7 @@ analyzer's peak for the tone segment. The mpd "after stop" is from 2026-10-29 wi
 | slim | a1t1 | -12.0 dB | 0.68 s | 0.42 s |
 | snap | a1t1 | -12.0 dB | 1.07 s | 0.03 s |
 | mpd | a1t1 | -12.0 dB | 0.12 s | 0.16 s |
+| cast | a1t1 | -12.0 dB | 0.56 s | 0.39 s |
 
 ## sendspin
 
@@ -157,6 +160,53 @@ Did not work as well:
   stop, but one of two plays had a 0.09 s `unknown` window inside the tone. That output drops data
   when the FIFO is full, so a capture can lose audio; kept the lossless pipe output.
 
+## cast
+
+`python3 -m labctl.cast_receiver --name lab-cast-1 --uuid <uuid5 of run id and role> --mac
+<locally administered MAC from run id and role> /fifo/pcm` (`labctl/cast_receiver.py`), run from
+the run's copy at `/src` like the lab radio, so an edit needs no image rebuild. A Google Cast
+speaker without a display: it announces `_googlecast._tcp` over mDNS under names made from its
+model and device id, as a Google device does, with its name in `fn` and a model pychromecast does
+not know (`Lab Cast Receiver`), so MA reads `/setup/eureka_info` (8008,
+and 8443 over TLS), which names manufacturer `Google Inc.`. To MA that makes Cast the player's
+native protocol, and a receiver that seeks in a file itself (`can_seek_in_file`). CASTV2 runs over
+TLS on 8009 with a self-signed certificate made at start.
+
+Two apps run on it, Music Assistant (`C35B0678`) and the Default Media Receiver (`CC1AD845`). A
+launch of any other app, such as MA's Sendspin Cast app (`938CBF87`, an output that is off by
+default), gets `LAUNCH_ERROR` `NOT_FOUND`. The receiver ignores the Music Assistant app's namespace
+`urn:x-cast:io.music-assistant.cast`, which MA uses only for dashboards on a display. It handles
+one message at a time, whichever sender sent it. A status goes to every connected sender, with
+the `requestId` of the request it answers to that request's sender and 0 to the others. The media
+status lists PAUSE, SEEK, and queue next and previous in `supportedMediaCommands`, and
+the queue in `items`, from which MA queues the next item after the current one (QUEUE_INSERT)
+unless the queue has it already. Metadata the sender sent as null stays out of the status, as on
+a real receiver: pychromecast fails on null images.
+
+One ffmpeg per queue item fetches the url and decodes it to 48 kHz 16-bit stereo. The receiver
+writes as fast as the FIFO drains, so the pacer runs with `--bytes-per-second 192000`. At its
+default quality (`compressed`) MA serves each item as an MP3 file (`fetches_files`): a pause ends
+the fetch and keeps the position, and a resume or a seek fetches the file again from there
+(`-fflags +fastseek -ss`, one Range request). The journey's `resume_advances` resumes with
+`player_queues/resume`, which sends a new LOAD, so the PLAY that `player_queues/play` sends to a
+paused receiver is only unit tested. A live HLS stream, such as the live
+source, starts at the start of its window (`-live_start_index 0`), as MA's `currentTime` 0 asks.
+Volume scales the samples linearly (level 0.4 plays 8 dB lower); mute writes silence.
+
+The next item starts fetching 5 s before the current one ends (`PRELOAD_S`), so MA sees that
+request early. That is this receiver's own choice, not a model of a real receiver: MA asks for no
+preload (`preloadTime` 0 in QUEUE_INSERT).
+
+Not modelled: a display, Cast groups (`multizone` is empty), stream volume and mute, and
+LOAD_FAILED: a fetch that fails ends the item idle with reason ERROR.
+
+Provider: `chromecast` (`config/providers/setup`, no values). MA discovers the receiver over mDNS
+and names it after `fn`. Verified on 2026-12-13 against `dev` at 3107508b: `--providers chromecast`
+(run 20261213-034159-4336) passes the journey in 125 s, volume 40 at -20.0 dB against -12.0 dB at
+100, and then `seek_resumes`, with a seek to 40 s reported at 40.2 s and the track ending 20.6 s
+later; `source_released` passes on `cast-1` in the `streams` gate (run 20261213-034547-4bfb) and
+the deep run (20261213-035626-09d7). MA logged no error in the two gate runs.
+
 ## source
 
 `lab-source --server ma --name lab-source-1 --frequency 1535.15625` (`images/players/lab-source`,
@@ -171,12 +221,12 @@ Bootstrap approves it through its setup flow (`config/players/setup`): `approve_
 `connect_method = unpaired_with_input`, then `source_autostart` off. A check plays it on a player
 with `players/cmd/select_source` and its uri from `music/live_sources`, and stops it with
 `players/cmd/stop`: a queue stop leaves a source playing. It has no capture or pacer and is never a
-test's `role`; the `source` fixture hands it to `source_plays` and `bench_source_released` and skips
+test's `role`; the `source` fixture hands it to `source_plays` and `source_released` and skips
 those tests in a run without it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it, also
 when `--providers` picks their players, and so do device runs over `chromecast` and `sonos`
-(`SOURCE_PROTOCOLS`): those speakers take a live source in FLAC only as live HLS, a route no virtual
-player has. It logs `streaming started` and `streaming stopped` when the server opens and closes its
-input, which tells when the server released it. Verified on 2026-12-10 against `dev` (runs
+(`SOURCE_PROTOCOLS`): those speakers take a live source in FLAC only as live HLS, and so does
+`cast-1`. It logs `streaming started` and `streaming stopped` when the server opens and closes
+its input, which tells when the server released it. Verified on 2026-12-10 against `dev` (runs
 20261210-143016-3cb8, 20261210-143156-3763 and 20261210-144529-923e): the tone is heard 1.0 s after
 the select on `sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays connected through a
 whole streams gate.
@@ -286,11 +336,11 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
-- `bench_source_released` (`test_source_released` in `test_sources.py`, devices in a run over
-  `chromecast` or `sonos`, needs the docker socket of the run): with the live source quality of
-  the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed, goes out as a WAV
-  stream), selecting `source-1` makes the player report playing and the source log
-  `streaming started` within 20 s. A stop leaves playing within 10 s and the source logs
+- `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,
+  devices in a run over `chromecast` or `sonos`, needs the docker socket of the run): with the live
+  source quality of the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed,
+  goes out as a WAV stream), selecting `source-1` makes the player report playing and the source
+  log `streaming started` within 20 s. A stop leaves playing within 10 s and the source logs
   `streaming stopped` within 5 s (`source_released_s`,
   server#8677: a live HLS stream has no connection that the stop ends). Selecting it again 10 s
   after the stop plays and streams within 20 s and still plays 5 s later, without a
@@ -300,7 +350,9 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   second select, in a test of 24 to 28 s (runs 20261212-201619-f081, 20261213-000702-c659 and
   20261213-005351-718e). On two Sonos speakers it played after 0.3 s, was released 2.0 s after the
   stop, which came 0.3 s into playback, and played again after 0.3 s, in 16 s
-  (run 20261213-010239-6af5).
+  (run 20261213-010239-6af5). The `streams` gate runs it on `cast-1` as well: the source played
+  0.26 s after the select, was released 0.02 s after the stop and played again 0.27 s after the
+  second select, in 16 s (run 20261213-034547-4bfb).
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes

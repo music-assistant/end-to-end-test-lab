@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from labctl.areas import SOURCE_PROTOCOLS
-from scenarios.checks.bench import bench_source_released
 from scenarios.checks.containers import PROJECT_ENV
 from scenarios.checks.context import CheckContext
+from scenarios.checks.sources import source_released
 
 if TYPE_CHECKING:
     from scenarios.conftest import LabRun
@@ -28,4 +28,4 @@ async def test_source_released(device: str, source: str, ctx: CheckContext, run:
     """A stop releases the audio source within 5 s, and selecting it 10 s later plays on."""
     if run.protocol is None:
         pytest.skip("the run pins no protocol")
-    await bench_source_released(ctx, device, source, run.protocol)
+    await source_released(ctx, device, source, run.protocol)

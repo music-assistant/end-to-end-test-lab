@@ -39,7 +39,7 @@ CLIAIRPLAY_DIR = "music_assistant/providers/airplay/bin"
 FIFO = "/fifo/pcm"
 PCM_BYTES_PER_SECOND = 48000 * 2 * 2
 # players that write as fast as the FIFO drains; their pacer drains it at the PCM rate
-UNPACED_KINDS = ("slim", "mpd")
+UNPACED_KINDS = ("slim", "mpd", "cast")
 MPD_PORT = 6600
 APP_VARS_PATH = "/secrets/app_vars.json"
 # where scenarios see the server's data dir
@@ -754,7 +754,6 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
                 "audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=2"
                 f" ! filesink location={FIFO} sync=true"
             )
-            device_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"ma-lab:{run.identity_scope}:{role}")
             return {
                 "image": PLAYERS_IMAGE,
                 "command": [
@@ -762,7 +761,7 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
                     "-f",
                     name,
                     "-u",
-                    str(device_uuid),
+                    str(_identity(run, role)),
                     "--logfile",
                     "stdout",
                     "--gstout-audiopipe",
@@ -796,6 +795,25 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
                 "command": ["mpd", "--no-daemon", "--stderr", "/etc/mpd.conf"],
                 "volumes": [f"{run.src_dir / 'images/players/mpd.conf'}:/etc/mpd.conf:ro"],
             }
+        case "cast":
+            return {
+                "image": PLAYERS_IMAGE,
+                # from the run's copy, so its edits need no image rebuild
+                "command": [
+                    "python3",
+                    "-m",
+                    "labctl.cast_receiver",
+                    "--name",
+                    name,
+                    "--uuid",
+                    str(_identity(run, role)),
+                    "--mac",
+                    _mac(run, role),
+                    FIFO,
+                ],
+                "working_dir": TESTS_SRC_DIR,
+                "volumes": [f"{run.src_dir}:{TESTS_SRC_DIR}:ro"],
+            }
     msg = f"no player service for role {role!r}"
     raise ValueError(msg)
 
@@ -806,9 +824,14 @@ def _node_id(testcase: ET.Element) -> str:
     return f"{TESTS_SRC_DIR}/{module}.py::{testcase.get('name')}"
 
 
+def _identity(run: Run, role: str) -> uuid.UUID:
+    """Device id unique to the run's identity scope and role."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"ma-lab:{run.identity_scope}:{role}")
+
+
 def _mac(run: Run, role: str) -> str:
     """Locally administered MAC unique to the run's identity scope and role."""
-    digest = uuid.uuid5(uuid.NAMESPACE_URL, f"ma-lab:{run.identity_scope}:{role}").bytes
+    digest = _identity(run, role).bytes
     return ":".join(f"{b:02x}" for b in (0x02, *digest[:5]))
 
 
