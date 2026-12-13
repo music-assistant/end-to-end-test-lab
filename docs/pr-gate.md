@@ -19,8 +19,8 @@ A lab without a device that speaks the provider has no device run for it
 The live source device run is a short one on one device that speaks `chromecast`:
 `lab run --ref pr/<n> --providers <device>:chromecast -k source_released`. It checks that a stop
 releases a live source that goes out as live HLS, and that selecting it again plays
-(`bench_source_released`). No virtual player takes HLS, so only a Cast or Sonos speaker reaches
-that route.
+(`source_released`). The `streams` area runs the same check on the virtual Cast receiver `cast-1`;
+a real Cast or Sonos speaker stays the reference for that route.
 
 ## Path to area
 
@@ -39,7 +39,7 @@ that route.
 | `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams`, plus the device run |
 | `providers/airplay/stream.py` | `--providers airplay`, plus the device run |
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
-| `controllers/players/playback.py` | `players`, plus the live source device run |
+| `controllers/players/playback.py` | `players`, `streams`, plus the live source device run |
 | `controllers/streams/controller.py`, `controllers/streams/live_sources.py`, `controllers/streams/live_hls_stream.py`, `controllers/streams/hls_stream.py`, `controllers/streams/kept_streams.py`, `controllers/streams/delivery.py` | `streams`, plus the live source device run |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
@@ -51,6 +51,7 @@ that route.
 | `providers/squeezelite/**` | `--providers squeezelite`, plus the device run |
 | `providers/snapcast/**` | `--providers snapcast`, plus the device run |
 | `providers/mpd/**` | `--providers mpd`, plus the device run |
+| `providers/chromecast/**` | `--providers chromecast`, plus the device run |
 | `providers/<name>/**` of type `player` | the device run; without a registered device of it, no lab coverage: write that in the PR |
 | `providers/<name>/**` of type `music` | music run on the matching frozen set: `lab run --ref pr/<n> --providers <domain>` with `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz` or `deezer`. Other music providers have no lab coverage. |
 | `providers/<name>/**` of type `plugin` | no lab area |
@@ -98,12 +99,12 @@ Every run stores Autoplay off, so a queue ends after the last item a check put i
 
 - `core`: `boot_clean` (providers loaded, roles registered, no error at boot) and `album_plays_through` on `slim-1`.
 - `queue`: `album_plays_through`, `resume_advances`, `now_playing_follows` on airplay, dlna, slim, snap and sendspin.
-- `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays` on slim and sendspin; `flow_crossfade_overlap`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` and `source_plays` (with the Sendspin audio source `source-1`) on slim only. Sendspin plays every queue as one flow stream, so its `crossfade_overlap` already is the flow crossfade.
+- `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays` on slim and sendspin; `flow_crossfade_overlap`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` and `source_plays` (with the Sendspin audio source `source-1`) on slim only; `source_released` (`source-1` as live HLS) on `cast-1`. Sendspin plays every queue as one flow stream, so its `crossfade_overlap` already is the flow crossfade.
 - `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`.
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.
 - `tags`: `files_read_as_tagged`, without a player: a Local files source of its own reads files the check generates with the tag shapes users have (formats, ID3 versions, multi-value tags, Unicode, CUE sheets, untagged files and support cases), one step per case in `scenarios/checks/tag_set.py`, then follows a retag and a delete. On a stable ref the cases whose fix is newer than that release fail.
-- `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`); AirPlay adds `stop_sends_teardown` (the receiver logs a TEARDOWN within 5 s of stop and ends the session).
+- `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`); AirPlay adds `stop_sends_teardown` (the receiver logs a TEARDOWN within 5 s of stop and ends the session), Cast adds `seek_resumes`.
 
 Every check records the support issue ids it covers as JUnit properties. `lab summary` prints them for
 failed tests.

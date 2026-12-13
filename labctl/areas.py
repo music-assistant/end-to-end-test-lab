@@ -13,7 +13,7 @@ CORE_AREA = "core"
 AREA_ROLES: dict[str, tuple[str, ...]] = {
     CORE_AREA: ("slim-1",),
     "queue": ("airplay-1", "dlna-1", "slim-1", "snap-1", "sendspin-1"),
-    "streams": ("slim-1", "sendspin-1"),
+    "streams": ("slim-1", "sendspin-1", "cast-1"),
     "players": ("slim-1", "slim-2"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
     "library": ("slim-1",),
@@ -28,6 +28,7 @@ PLAYER_DOMAINS = {
     "slim": "squeezelite",
     "snap": "snapcast",
     "mpd": "mpd",
+    "cast": "chromecast",
 }
 # provider domain per account set name prefix: set `apple-a` holds an `apple_music` provider
 ACCOUNT_SET_PROVIDERS = {
@@ -44,7 +45,7 @@ MUSIC_AREAS = tuple(ACCOUNT_SET_PROVIDERS.values())
 SOURCE_ROLE = "source-1"
 SOURCE_AREAS = ("streams",)
 # device runs over these protocols boot it too: their speakers take a live source in FLAC only
-# as a live HLS stream, a route no virtual player has
+# as a live HLS stream
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin
 DEEP_ROLES = (

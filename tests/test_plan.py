@@ -6,7 +6,7 @@ from labctl.areas import Providers
 from labctl.plan import RunSpec, plan
 
 SETS = ("spotify-a", "tidal-a")
-ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1")
+ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1", "cast-1")
 NOTHING = Providers()
 SONOS = (("sonos-1", "sonos"),)
 

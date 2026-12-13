@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-players = ["aiosendspin>=10.2"]
+players = ["aiosendspin>=10.2", "zeroconf>=0.149"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
 scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47"]
 # lab-control's keepalive of the bench's ESPHome devices
@@ -26,6 +26,7 @@ lab-pacer = "labctl.pacer:main"
 lab-pipecopy = "labctl.pipecopy:main"
 lab-sendspin = "labctl.sendspin_client:main"
 lab-radio = "labctl.radio:main"
+lab-cast-receiver = "labctl.cast_receiver:main"
 lab-esphome = "labctl.esphome:main"
 
 [build-system]
@@ -62,6 +63,7 @@ markers = [
     "provider_squeezelite: gate journey of the squeezelite player provider",
     "provider_snapcast: gate journey of the snapcast player provider",
     "provider_mpd: gate journey of the mpd player provider",
+    "provider_chromecast: gate journey of the chromecast player provider",
     "area_music_spotify: music area spotify",
     "area_music_apple_music: music area apple_music",
     "area_music_tidal: music area tidal",

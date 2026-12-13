@@ -122,6 +122,7 @@ def test_source(config: LabConfig) -> None:
         ("slim", ["sh", "-c"]),
         ("snap", ["snapclient", "--player", "file:filename=/fifo/pcm", "--hostID", "lab-snap-1"]),
         ("mpd", ["mpd", "--no-daemon"]),
+        ("cast", ["python3", "-m", "labctl.cast_receiver", "--name", "lab-cast-1"]),
     ],
 )
 def test_fifo_player(config: LabConfig, kind: str, command_head: list[str]) -> None:
@@ -139,7 +140,7 @@ def test_fifo_player(config: LabConfig, kind: str, command_head: list[str]) -> N
     assert f"{role}-fifo:/fifo" in pacer["volumes"]
     assert project["volumes"] == {f"{role}-fifo": {}}
     # only players that write as fast as the FIFO drains get a rate-limited pacer
-    assert ("--bytes-per-second" in pacer["command"]) == (kind in ("slim", "mpd"))
+    assert ("--bytes-per-second" in pacer["command"]) == (kind in ("slim", "mpd", "cast"))
 
 
 def test_load_roles_from_compose(config: LabConfig) -> None:

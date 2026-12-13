@@ -9,7 +9,7 @@ import pytest
 
 from labctl.areas import AREA_ROLES
 from scenarios.checks.context import CheckContext
-from scenarios.checks.sources import source_plays
+from scenarios.checks.sources import source_plays, source_released
 from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
@@ -57,6 +57,7 @@ JOURNEYS: dict[str, tuple[Check, ...]] = {
 }
 
 
+@pytest.mark.roles("slim-1", "sendspin-1")
 async def test_streams(role: str, ctx: CheckContext) -> None:
     """The role streams flow mode, crossfades, seeks and tracks elapsed time; slim plays radio."""
     started = time.time()
@@ -69,3 +70,9 @@ async def test_streams(role: str, ctx: CheckContext) -> None:
 async def test_source_plays(role: str, source: str, ctx: CheckContext) -> None:
     """The run's Sendspin audio source plays on slim and stops."""
     await source_plays(ctx, role, source)
+
+
+@pytest.mark.roles("cast-1")
+async def test_source_released(role: str, source: str, ctx: CheckContext) -> None:
+    """A stop releases the audio source Cast plays as live HLS, and it plays on 10 s later."""
+    await source_released(ctx, role, source, "chromecast")
