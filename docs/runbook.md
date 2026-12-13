@@ -456,17 +456,19 @@ commands in the run's containers.
 - `spotify_connect_plays` (sets with a `spotify` provider and the Spotify Connect plugin connected
   to the role's player, skipped elsewhere): waits up to 30 s for the plugin's device, named after
   `lab-<role>`, in the account's Connect devices, then plays a track of the set on it through the
-  Web API (`PUT /v1/me/player/play` with the device and the track), as picking a song in the
-  Spotify app with that device selected does. A transfer (`PUT /v1/me/player`) would move
-  whatever the account played last, and a Soloist single-track run leaves a context no other
-  device plays. The player must report playing and the capture must hear audio within 20 s. The plugin
-  runs the Soloist build the server downloads, so the Soloist canary covers it as well. The Web
-  API calls use the access token of the run's own Spotify provider, which the server keeps in
-  memory only: the test runs a few lines inside the server process with Python's
-  `sys.remote_exec` (a `docker exec` into the server container, which has `SYS_PTRACE` in music
-  runs, as a host's Yama `ptrace_scope=1` allows the attach only with it), and they hand the
-  token over an abstract unix socket in the network namespace the tests container shares with
-  the server. The token is never logged or written to disk.
+  Web API (`PUT /v1/me/player/play` with the device and the track), as picking a song in the Spotify
+  app with that device selected does. A transfer (`PUT /v1/me/player`) would move whatever the
+  account played last, and a Soloist single-track run leaves a context no other device plays. The
+  player must report playing and the capture must hear audio within 20 s. A stop of the player must
+  then end the device's turn as the account's active Connect device within 10 s
+  (`GET /v1/me/player/devices`, `is_active`; `released_s`), and a second start must be played and
+  heard as the first (`start_again_s`). The plugin runs the Soloist build the server downloads, so
+  the Soloist canary covers it as well. The Web API calls use the access token of the run's own
+  Spotify provider, which the server keeps in memory only: the test runs a few lines inside the
+  server process with Python's `sys.remote_exec` (a `docker exec` into the server container, which
+  has `SYS_PTRACE` in music runs, as a host's Yama `ptrace_scope=1` allows the attach only with it),
+  and they hand the token over an abstract unix socket in the network namespace the tests container
+  shares with the server. The token is never logged or written to disk.
 
 Music tests carry no area marker: their `area` property is `music_<provider>` of the account
 set (`ACCOUNT_SET_PROVIDERS` in `labctl/areas.py`), passed as `LAB_ACCOUNT_SET`.
@@ -569,19 +571,19 @@ lab hw status    # checks the shim link is up and the network has the configured
 
 `lab hw init` writes only files whose content changed and skips the network when it exists, so it is safe to repeat. To change the IP plan, remove the network first (`docker network rm lab-hw`, no run may be up) and run `lab hw init` again; `lab hw status` does not compare the network's addresses with `[hardware]`. A macvlan container cannot reach its host's parent address, so the VM gets the `lab-shim` interface with its own /32 and a route to the container range. A device run does the same checks before leasing and asks for `lab hw init` when one fails.
 
-In a lab v2 session, the host's `lab-session` helper sets up the shim and `lab-hw` when it creates the container, on the container's `eth0` in the session's own /29: session n gets the n-th block from `LAB_RUN_START` in the bench config, its first address is the shim and the rest go to run containers. It writes them to `/etc/environment` as `LAB_HW_<KEY>` for each `[hardware]` key, which override the table, so a session needs neither `[hardware]` nor `lab hw init`; the container's `lab-shim.service` sets the shim up again after a reboot (`sudo systemctl restart lab-shim` restores it). A session's /29 gives 7 run addresses (6 for a block that ends at .255, the broadcast address, such as session 16's in the example), and a device run takes 3 plus 1 per Sendspin role.
+In a lab v2 session, the host's `lab-session` helper sets up the shim and `lab-hw` when it creates the container, on the container's `eth0` in the session's own /29: session n gets the n-th block from `LAB_RUN_START` in the bench config, its first address is the shim and the rest go to run containers. It writes them to `/etc/environment` as `LAB_HW_<KEY>` for each `[hardware]` key, which override the table, so a session needs neither `[hardware]` nor `lab hw init`; the container's `lab-shim.service` sets the shim up again after a reboot (`sudo systemctl restart lab-shim` restores it). A session's /29 gives 7 run addresses (6 for a block that ends at .255, the broadcast address, such as session 16's in the example), and a device run takes 3 plus 1 per Sendspin role, plus 1 for the audio source in a run over `chromecast` or `sonos`.
 
 What a device run changes:
 
 - The whole compose project joins the shared macvlan network `lab-hw` (external, so `docker compose down` leaves it). Several runs share that network, and Docker's DNS would answer a plain service name such as `ma` with any run's container, so every service also answers to `<project>-<service>` (`lab-<run id>-ma`) and the run's own containers use those names (`LAB_MA_URL`, Sendspin's `--server`, `LAB_RADIO_URL`).
 - Virtual player providers other than `sendspin` are refused: AirPlay, DLNA and the others are discovered over the network, and two device runs would see each other's `lab-<role>` players. A music provider next to devices gets its own run after the device run, without the devices: the bench scenarios run on a fresh data dir, and bootstrap would otherwise write a device provider into the frozen account set.
 - The server publishes no port. The VM reaches it at its container address (`docker inspect` of the `ma` container), and the server discovers the devices on the LAN.
-- The tests container gets `LAB_DEVICES` (registry entries of the leased devices) and pytest runs `-m bench`, or `-m "smoke or bench"` when `sendspin` players are listed too: the play and stop test in `scenarios/bench/test_play_stop.py` (playing after play, idle after stop, on every leased device), the bench journeys and the state checks of [players.md](players.md#bench-devices). The state checks include one server restart, so a device run takes about 19 min for five devices.
+- The tests container gets `LAB_DEVICES` (registry entries of the leased devices) and pytest runs `-m bench`, or `-m "smoke or bench"` when `sendspin` players are listed too: the play and stop test in `scenarios/bench/test_play_stop.py` (playing after play, idle after stop, on every leased device), the bench journeys, the state checks and, in a run over `chromecast` or `sonos`, the live source check of [players.md](players.md#bench-devices). The state checks include one server restart, so a device run takes about 19 min for five devices.
 - One run per protocol: `--providers wiim-1,homepod-1` with the example registry starts the runs `bench <ref> homepod-1,wiim-1 airplay`, `bench <ref> wiim-1 dlna` and `bench <ref> wiim-1 wiim`, in protocol order, each under its own lease. Each run sets up every provider of its devices, waits until the server has linked them into each device's player, and then pins the player's output (`preferred_output_protocol`) to the run's protocol: `native` when that is the device's native protocol, else the output over it. `test_output_protocol` checks the device then plays over it (`active_output_protocol`). A device without audio over the run's protocol, such as a speaker its `wiim` provider only controls, skips its tests in that run. A `devices` marker selects a test by the run's protocol.
 - `test_bench` adds group skip to the lowest-named device that keeps a group on the run's protocol, can group (`set_members`) and lists another leased device in `can_group_with`, with the first such device, and records the pair as `group_pair`. A device keeps its group on the run's protocol when that is its own protocol (`native`), or when it has no own protocol and the run's protocol groups by itself: AirPlay does, Cast and DLNA do not, so a speaker with only AirPlay and Cast leads in an AirPlay run and not in a Cast run. Speakers with their own multiroom, such as LinkPlay, group on it whatever output the run pinned, so they lead no pair in a run over another protocol of theirs. While grouped, the member has to play over its pinned output (`active_output_protocol`, recorded as `member_active_output_protocol`; a member that follows its leader natively reports none). A member without an output over the run's protocol, such as a speaker its `wiim` provider only controls, is not checked and records why as `member_output_skipped`.
 - Each device adds a `device:<id>` lease. Gates and `--deep` do not collect `bench` scenarios, so `--areas`, `--all` and `--deep` refuse devices.
 
-Without `sendspin` in `--providers` the device run has no virtual roles.
+Without `sendspin` in `--providers` the device run has no virtual players. A run over `chromecast` or `sonos` boots the audio source `source-1` for the live source check: those speakers take a live source in FLAC only as live HLS.
 
 ### Power
 

@@ -171,12 +171,15 @@ Bootstrap approves it through its setup flow (`config/players/setup`): `approve_
 `connect_method = unpaired_with_input`, then `source_autostart` off. A check plays it on a player
 with `players/cmd/select_source` and its uri from `music/live_sources`, and stops it with
 `players/cmd/stop`: a queue stop leaves a source playing. It has no capture or pacer and is never a
-test's `role`; the `source` fixture hands it to `source_plays` and skips that test in a run without
-it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it, also when `--providers` picks
-their players. Verified on 2026-12-10 against `dev` (runs 20261210-143016-3cb8,
-20261210-143156-3763 and 20261210-144529-923e): the tone is heard 1.0 s after the select on
-`sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays connected through a whole streams
-gate.
+test's `role`; the `source` fixture hands it to `source_plays` and `bench_source_released` and skips
+those tests in a run without it. The `streams` area (`SOURCE_AREAS`) and the deep run boot it, also
+when `--providers` picks their players, and so do device runs over `chromecast` and `sonos`
+(`SOURCE_PROTOCOLS`): those speakers take a live source in FLAC only as live HLS, a route no virtual
+player has. It logs `streaming started` and `streaming stopped` when the server opens and closes its
+input, which tells when the server released it. Verified on 2026-12-10 against `dev` (runs
+20261210-143016-3cb8, 20261210-143156-3763 and 20261210-144529-923e): the tone is heard 1.0 s after
+the select on `sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays connected through a
+whole streams gate.
 
 # Bench devices
 
@@ -283,6 +286,21 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
+- `bench_source_released` (`test_source_released` in `test_sources.py`, devices in a run over
+  `chromecast` or `sonos`, needs the docker socket of the run): with the live source quality of
+  the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed, goes out as a WAV
+  stream), selecting `source-1` makes the player report playing and the source log
+  `streaming started` within 20 s. A stop leaves playing within 10 s and the source logs
+  `streaming stopped` within 5 s (`source_released_s`,
+  server#8677: a live HLS stream has no connection that the stop ends). Selecting it again 10 s
+  after the stop plays and streams within 20 s and still plays 5 s later, without a
+  `streaming stopped`. The setting is put back at the end. Against `dev` (2026-12-12 and 13) the
+  source played 5.3 to 9.4 s after the select on a Chromecast Audio, a Nest Hub, a Music Frame and
+  a WiiM Pro over Cast, was released 0.06 to 0.25 s after the stop and played again 3.5 s after the
+  second select, in a test of 24 to 28 s (runs 20261212-201619-f081, 20261213-000702-c659 and
+  20261213-005351-718e). On two Sonos speakers it played after 0.3 s, was released 2.0 s after the
+  stop, which came 0.3 s into playback, and played again after 0.3 s, in 16 s
+  (run 20261213-010239-6af5).
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes

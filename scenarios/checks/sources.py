@@ -41,7 +41,7 @@ async def source_plays(ctx: CheckContext, role: str, source: str) -> None:
         return player is not None and player.playback_state != PlaybackState.PLAYING
 
     with ctx.step("listed"):
-        uri = await _live_source_uri(ctx, f"lab-{source}")
+        uri = await live_source_uri(ctx, f"lab-{source}")
     try:
         selected = time.time()
         await ctx.client.players.select_source(player_id, uri)
@@ -67,7 +67,7 @@ async def source_plays(ctx: CheckContext, role: str, source: str) -> None:
         await ctx.client.players.stop(player_id)
 
 
-async def _live_source_uri(ctx: CheckContext, name: str) -> str:
+async def live_source_uri(ctx: CheckContext, name: str) -> str:
     """Return the uri of the live source called `name` once the server lists it."""
     deadline = time.monotonic() + LISTED_TIMEOUT_S
     while True:

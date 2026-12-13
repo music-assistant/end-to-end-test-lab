@@ -16,6 +16,12 @@ protocol and checks it plays over it, and two of them that can group also run th
 A lab without a device that speaks the provider has no device run for it
 (`no device speaks '<domain>'`).
 
+The live source device run is a short one on one device that speaks `chromecast`:
+`lab run --ref pr/<n> --providers <device>:chromecast -k source_released`. It checks that a stop
+releases a live source that goes out as live HLS, and that selecting it again plays
+(`bench_source_released`). No virtual player takes HLS, so only a Cast or Sonos speaker reaches
+that route.
+
 ## Path to area
 
 | Path | Area |
@@ -33,6 +39,8 @@ A lab without a device that speaks the provider has no device run for it
 | `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams`, plus the device run |
 | `providers/airplay/stream.py` | `--providers airplay`, plus the device run |
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
+| `controllers/players/playback.py` | `players`, plus the live source device run |
+| `controllers/streams/controller.py`, `controllers/streams/live_sources.py`, `controllers/streams/live_hls_stream.py`, `controllers/streams/hls_stream.py`, `controllers/streams/kept_streams.py`, `controllers/streams/delivery.py` | `streams`, plus the live source device run |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
 | `helpers/tags.py`, `helpers/lyrics.py`, `providers/filesystem_local/**` | `library`, `tags` |
@@ -77,6 +85,9 @@ Examples:
 - `controllers/players/announcements.py` changed: `lab run --ref pr/<n> --areas players,streams`
 - `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers devices:wiim`; when no
   device speaks `wiim`, the PR says the lab has no coverage for it
+- `controllers/streams/live_hls_stream.py` changed: `lab run --ref pr/<n> --areas streams` and
+  `lab run --ref pr/<n> --providers <device>:chromecast -k source_released` with one device that
+  speaks `chromecast`
 
 ## What each area checks
 

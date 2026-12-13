@@ -66,7 +66,10 @@ def plan(
         marker = "smoke or bench" if listed else "bench"
         for protocol, devices in _by_protocol(selected.passes).items():
             purpose = areas.purpose("bench", ref, ",".join(devices), protocol, keep=keep)
-            spec = RunSpec("bench", purpose, listed, marker, devices=devices, protocol=protocol)
+            source = (areas.SOURCE_ROLE,) if protocol in areas.SOURCE_PROTOCOLS else ()
+            spec = RunSpec(
+                "bench", purpose, (*listed, *source), marker, devices=devices, protocol=protocol
+            )
             specs.append(spec)
     elif selected.account_sets:
         # the listed players are the stage of the music runs below, not a gate of their own
