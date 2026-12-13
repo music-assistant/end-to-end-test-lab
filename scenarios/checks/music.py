@@ -378,9 +378,10 @@ async def _until_connect_released(token: str, device_id: str, deadline: float) -
     while True:
         listed = await spotify_web_api.devices(token)
         active = [device for device in listed if device["id"] == device_id and device["is_active"]]
+        # a release first seen after the deadline fails too
+        assert time.time() <= deadline, "the account still had the device active at the deadline"
         if not active:
             return
-        assert time.time() <= deadline, f"the device is still the account's active one: {active[0]}"
         await asyncio.sleep(RELEASE_POLL_S)
 
 
