@@ -165,8 +165,9 @@ Did not work as well:
 `python3 -m labctl.cast_receiver --name lab-cast-1 --uuid <uuid5 of run id and role> --mac
 <locally administered MAC from run id and role> /fifo/pcm` (`labctl/cast_receiver.py`), run from
 the run's copy at `/src` like the lab radio, so an edit needs no image rebuild. A Google Cast
-speaker without a display: it announces `_googlecast._tcp` over mDNS with its name in `fn` and a
-model pychromecast does not know (`Lab Cast Receiver`), so MA reads `/setup/eureka_info` (8008,
+speaker without a display: it announces `_googlecast._tcp` over mDNS under names made from its
+model and device id, as a Google device does, with its name in `fn` and a model pychromecast does
+not know (`Lab Cast Receiver`), so MA reads `/setup/eureka_info` (8008,
 and 8443 over TLS), which names manufacturer `Google Inc.`. To MA that makes Cast the player's
 native protocol, and a receiver that seeks in a file itself (`can_seek_in_file`). CASTV2 runs over
 TLS on 8009 with a self-signed certificate made at start.
@@ -174,9 +175,10 @@ TLS on 8009 with a self-signed certificate made at start.
 Two apps run on it, Music Assistant (`C35B0678`) and the Default Media Receiver (`CC1AD845`). A
 launch of any other app, such as MA's Sendspin Cast app (`938CBF87`, an output that is off by
 default), gets `LAUNCH_ERROR` `NOT_FOUND`. The receiver ignores the Music Assistant app's namespace
-`urn:x-cast:io.music-assistant.cast`, which MA uses only for dashboards on a display. Every answer
-carries the request's `requestId` and goes to every connected sender. The media status lists
-PAUSE, SEEK, stream volume and mute, and queue next and previous in `supportedMediaCommands`, and
+`urn:x-cast:io.music-assistant.cast`, which MA uses only for dashboards on a display. It handles
+one message at a time, whichever sender sent it. A status goes to every connected sender, with
+the `requestId` of the request it answers to that request's sender and 0 to the others. The media
+status lists PAUSE, SEEK, and queue next and previous in `supportedMediaCommands`, and
 the queue in `items`, from which MA queues the next item after the current one (QUEUE_INSERT)
 unless the queue has it already. Metadata the sender sent as null stays out of the status, as on
 a real receiver: pychromecast fails on null images.
@@ -195,8 +197,8 @@ The next item starts fetching 5 s before the current one ends (`PRELOAD_S`), so 
 request early. That is this receiver's own choice, not a model of a real receiver: MA asks for no
 preload (`preloadTime` 0 in QUEUE_INSERT).
 
-Not modelled: a display, Cast groups (`multizone` is empty) and LOAD_FAILED: a fetch that fails
-ends the item idle with reason ERROR.
+Not modelled: a display, Cast groups (`multizone` is empty), stream volume and mute, and
+LOAD_FAILED: a fetch that fails ends the item idle with reason ERROR.
 
 Provider: `chromecast` (`config/providers/setup`, no values). MA discovers the receiver over mDNS
 and names it after `fn`. Verified on 2026-12-13 against `dev` at 668f9d5f: `--providers chromecast`

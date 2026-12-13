@@ -45,8 +45,8 @@ APPS = {
     "C35B0678": ("Music Assistant", (NS_MEDIA, NS_MUSIC_ASSISTANT)),
     "CC1AD845": ("Default Media Receiver", (NS_MEDIA,)),
 }
-# PAUSE, SEEK, STREAM_VOLUME, STREAM_MUTE, QUEUE_NEXT and QUEUE_PREV
-SUPPORTED_MEDIA_COMMANDS = 1 | 2 | 4 | 8 | 64 | 128
+# PAUSE, SEEK, QUEUE_NEXT and QUEUE_PREV
+SUPPORTED_MEDIA_COMMANDS = 1 | 2 | 64 | 128
 HLS_CONTENT_TYPE = "application/vnd.apple.mpegurl"
 IDLE, BUFFERING, PLAYING, PAUSED = "IDLE", "BUFFERING", "PLAYING", "PAUSED"
 SAMPLE_RATE = 48000
@@ -101,6 +101,7 @@ class CastReceiver:
         self.muted = False
         self._app: dict[str, Any] | None = None
         self._writers: set[asyncio.StreamWriter] = set()
+        self._lock = asyncio.Lock()
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Answer one sender's messages until it disconnects."""
@@ -110,7 +111,9 @@ class CastReceiver:
                 (length,) = struct.unpack(">I", await reader.readexactly(4))
                 message = decode_message(await reader.readexactly(length))
                 try:
-                    await self._handle(writer, *message)
+                    # one message at a time over all senders, so commands cannot interleave
+                    async with self._lock:
+                        await self._handle(writer, *message)
                 except Exception:
                     LOGGER.exception("failed to handle %s", message)
         except (asyncio.IncompleteReadError, OSError):
@@ -133,7 +136,7 @@ class CastReceiver:
         namespace: str,
         payload: str,
     ) -> None:
-        """Act on a message; the status it answers with goes to every sender."""
+        """Act on a message from `writer`; the status it answers with goes to every sender."""
         data = json.loads(payload)
         kind = data.get("type")
         request_id = data.get("requestId", 0)
@@ -145,10 +148,10 @@ class CastReceiver:
                 self._send(writer, RECEIVER_ID, sender, NS_RECEIVER, error)
                 return
             await self._on_receiver(kind, data)
-            self._report_receiver(request_id)
+            self._report_receiver(writer, request_id)
         elif namespace == NS_MEDIA:
             await self._on_media(kind, data)
-            self._report_media(request_id)
+            self._report_media(writer, request_id)
 
     async def _on_receiver(self, kind: str, data: dict[str, Any]) -> None:
         """Launch or quit an app, or set the volume."""
@@ -200,8 +203,10 @@ class CastReceiver:
             case "QUEUE_UPDATE":
                 await self.player.jump(int(data.get("jump", 0)))
 
-    def _report_receiver(self, request_id: int) -> None:
-        """Send the receiver status to every sender."""
+    def _report_receiver(
+        self, requester: asyncio.StreamWriter | None = None, request_id: int = 0
+    ) -> None:
+        """Send the receiver status to every sender, with `request_id` to `requester` only."""
         status = {
             "applications": [self._app] if self._app is not None else [],
             "volume": {
@@ -211,19 +216,29 @@ class CastReceiver:
                 "stepInterval": 0.05,
             },
         }
-        payload = {"type": "RECEIVER_STATUS", "requestId": request_id, "status": status}
-        self._broadcast(RECEIVER_ID, NS_RECEIVER, payload)
+        payload = {"type": "RECEIVER_STATUS", "status": status}
+        self._broadcast(RECEIVER_ID, NS_RECEIVER, payload, requester, request_id)
 
-    def _report_media(self, request_id: int = 0) -> None:
-        """Send the media status to every sender, from the running app."""
+    def _report_media(
+        self, requester: asyncio.StreamWriter | None = None, request_id: int = 0
+    ) -> None:
+        """Send the app's media status to every sender, with `request_id` to `requester` only."""
         source = self._app["transportId"] if self._app is not None else RECEIVER_ID
-        payload = {"type": "MEDIA_STATUS", "requestId": request_id, "status": self.player.status()}
-        self._broadcast(source, NS_MEDIA, payload)
+        payload = {"type": "MEDIA_STATUS", "status": self.player.status()}
+        self._broadcast(source, NS_MEDIA, payload, requester, request_id)
 
-    def _broadcast(self, source: str, namespace: str, payload: dict[str, Any]) -> None:
-        """Send a message to every connected sender."""
+    def _broadcast(
+        self,
+        source: str,
+        namespace: str,
+        payload: dict[str, Any],
+        requester: asyncio.StreamWriter | None,
+        request_id: int,
+    ) -> None:
+        """Send a status to every connected sender; request ids belong to the sender that asked."""
         for writer in self._writers:
-            self._send(writer, source, "*", namespace, payload)
+            answer = request_id if writer is requester else 0
+            self._send(writer, source, "*", namespace, payload | {"requestId": answer})
 
     def _send(
         self,
@@ -478,12 +493,13 @@ async def _run(
     await web.TCPSite(runner, port=HTTP_PORT).start()
     await web.TCPSite(runner, port=HTTPS_PORT, ssl_context=tls).start()
     zeroconf = AsyncZeroconf()
+    # mDNS names from the model and device id, as on a Google device; senders show `fn`
     info = AsyncServiceInfo(
         SERVICE_TYPE,
-        f"{name}.{SERVICE_TYPE}",
+        f"{MODEL.replace(' ', '-')}-{device_id.hex}.{SERVICE_TYPE}",
         port=CAST_PORT,
         properties={"id": device_id.hex, "md": MODEL, "fn": name},
-        server=f"{name}.local.",
+        server=f"{device_id}.local.",
         parsed_addresses=[socket.gethostbyname(socket.gethostname())],
     )
     # the first await claims the name, the second sends the announcements

@@ -130,7 +130,7 @@ def test_keep_one_protocol() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 10)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 11)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )

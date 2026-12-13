@@ -10,8 +10,10 @@ from typing import Any
 
 import pytest
 
-from labctl import cast_receiver
-from labctl.cast_receiver import (
+pytest.importorskip("zeroconf")
+
+from labctl import cast_receiver  # noqa: E402
+from labctl.cast_receiver import (  # noqa: E402
     BUFFERING,
     CHUNK_BYTES,
     IDLE,
@@ -208,6 +210,40 @@ async def test_receiver_protocol(sender: tuple[CastReceiver, Sender]) -> None:
     assert status["status"]["applications"] == []
 
 
+async def test_request_id_goes_to_its_sender(sender: tuple[CastReceiver, Sender]) -> None:
+    """A status that answers a request carries its id to the sender that asked, 0 to another."""
+    _, cast = sender
+    other = await _second_sender(cast)
+    try:
+        cast.send(NS_RECEIVER, {"type": "GET_STATUS", "requestId": 5})
+        assert (await cast.receive())[3]["requestId"] == 5
+        assert (await other.receive())[3]["requestId"] == 0
+    finally:
+        other.writer.close()
+
+
+async def test_commands_run_one_at_a_time(
+    sender: tuple[CastReceiver, Sender], decoders: Decoders
+) -> None:
+    """Loads from two senders at once leave one playback running, which a stop ends."""
+    receiver, cast = sender
+    other = await _second_sender(cast)
+    decoders.chunks = 1_000_000
+    try:
+        cast.send(NS_MEDIA, {"type": "LOAD", "media": {"contentId": "a", "duration": 60.0}})
+        await _until(lambda: receiver.player.state == PLAYING)
+        # both loads stop the playback of a, and each starts its own
+        cast.send(NS_MEDIA, {"type": "LOAD", "media": {"contentId": "b", "duration": 60.0}})
+        other.send(NS_MEDIA, {"type": "LOAD", "media": {"contentId": "c", "duration": 60.0}})
+        await _until(lambda: len(decoders.starts()) == 3)
+        cast.send(NS_MEDIA, {"type": "STOP"})
+        await _until(lambda: receiver.player.state == IDLE)
+        closed = [url for kind, url, _ in decoders.events if kind == "close"]
+        assert sorted(closed) == ["a", "b", "c"]
+    finally:
+        other.writer.close()
+
+
 async def test_queue_plays_through(fifo: int, decoders: Decoders) -> None:
     """An inserted item starts ahead of the end of the current one and plays next to the end."""
     player = Player(fifo, lambda: None)
@@ -280,6 +316,16 @@ async def test_close_mid_item() -> None:
     await asyncio.sleep(0.2)
     async with asyncio.timeout(TIMEOUT_S):
         await decoder.close()
+
+
+async def _second_sender(cast: Sender) -> Sender:
+    """Connect another sender to the receiver `cast` talks to, once the receiver serves it."""
+    host, port = cast.writer.get_extra_info("peername")[:2]
+    other = Sender(*await asyncio.open_connection(host, port))
+    # the heartbeat answer shows the receiver reads the new connection
+    other.send(NS_HEARTBEAT, {"type": "PING"})
+    await other.receive()
+    return other
 
 
 async def _until(condition: Callable[[], bool]) -> None:

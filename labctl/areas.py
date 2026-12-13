@@ -47,7 +47,8 @@ SOURCE_AREAS = ("streams",)
 # device runs over these protocols boot it too: their speakers take a live source in FLAC only
 # as a live HLS stream
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
-# every role a deep run boots: the deep matrices want two of slim, snap and sendspin
+# every role a deep run boots: the deep matrices want two of slim, snap and sendspin, and
+# `source_released` wants cast-1
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
@@ -58,6 +59,7 @@ DEEP_ROLES = (
     "snap-1",
     "snap-2",
     "mpd-1",
+    "cast-1",
     SOURCE_ROLE,
 )
 # --providers word for every registered bench device

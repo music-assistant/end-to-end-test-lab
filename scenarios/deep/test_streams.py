@@ -1,12 +1,11 @@
-"""Deep area streams: each stream check on its own, on every streams role."""
+"""Deep area streams: each stream check on its own; the live HLS source release on cast-1."""
 
 from __future__ import annotations
 
 import pytest
 
-from labctl.areas import AREA_ROLES
 from scenarios.checks.context import CheckContext
-from scenarios.checks.sources import source_plays
+from scenarios.checks.sources import source_plays, source_released
 from scenarios.checks.streams import (
     crossfade_overlap,
     elapsed_tracks_pause,
@@ -29,7 +28,8 @@ from scenarios.checks.track_by_track import (
 pytestmark = [
     pytest.mark.deep,
     pytest.mark.area_streams,
-    pytest.mark.roles(*AREA_ROLES["streams"]),
+    # the stream checks; cast-1 is in the streams area for `source_released` only
+    pytest.mark.roles("slim-1", "sendspin-1"),
     pytest.mark.timeout(300),
 ]
 
@@ -60,13 +60,13 @@ async def test_seek_resumes(role: str, ctx: CheckContext) -> None:
 
 
 # pause and stop issues come mostly from real devices; Snapcast is the closest virtual stand-in
-@pytest.mark.roles(*AREA_ROLES["streams"], "snap-1")
+@pytest.mark.roles("slim-1", "sendspin-1", "snap-1")
 async def test_elapsed_tracks_pause(role: str, ctx: CheckContext) -> None:
     """Elapsed time stops while paused and resets for the next track."""
     await elapsed_tracks_pause(ctx, role)
 
 
-@pytest.mark.roles(*AREA_ROLES["streams"], "snap-1")
+@pytest.mark.roles("slim-1", "sendspin-1", "snap-1")
 async def test_stop_after_end_position(role: str, ctx: CheckContext) -> None:
     """A track played to its end replays from the start."""
     await stop_after_end_position(ctx, role)
@@ -112,3 +112,9 @@ async def test_track_by_track_holds_at_the_end(role: str, ctx: CheckContext) -> 
 async def test_source_plays(role: str, source: str, ctx: CheckContext) -> None:
     """The run's Sendspin audio source plays on the role and stops."""
     await source_plays(ctx, role, source)
+
+
+@pytest.mark.roles("cast-1")
+async def test_source_released(role: str, source: str, ctx: CheckContext) -> None:
+    """A stop releases the audio source Cast plays as live HLS, and it plays on 10 s later."""
+    await source_released(ctx, role, source, "chromecast")
