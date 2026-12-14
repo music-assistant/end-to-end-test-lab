@@ -17,7 +17,19 @@ from typing import Any
 
 import click
 
-from labctl import accounts, areas, bootstrap, canary, flakes, haos, hardware, refs, runs, seed
+from labctl import (
+    accounts,
+    areas,
+    bootstrap,
+    canary,
+    flakes,
+    haos,
+    hardware,
+    pairing,
+    refs,
+    runs,
+    seed,
+)
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import LabConfig, config_path, load_config, session_lease
@@ -73,6 +85,7 @@ def run(
     except ValueError as err:
         raise click.UsageError(str(err)) from err
     if selected.devices:
+        _check_pairings(config, specs)
         _check_hardware(config)
     try:
         exit_code = _run_all(config, ref, specs, test_expr, keep)
@@ -514,6 +527,8 @@ def _test(
     if account_set is None:
         golden = seed.ensure_golden(config, checkout.worktree, ma_image)
         token = seed.prepare_data(golden, checkout.worktree, run.data_dir)
+        if paired := pairing.of_devices(config.pairings, run.devices):
+            seed.store_pairing(run.data_dir, paired)
         run.tones_dir.symlink_to(seed.ensure_tones(config, run.src_dir))
         tracks = len(Manifest.load(run.src_dir / "tones" / "manifest.json").tracks)
     else:
@@ -640,6 +655,13 @@ def _parse_providers(config: LabConfig, provider_csv: str) -> areas.Providers:
         return areas.parse_providers(provider_csv, config.accounts, config.devices)
     except ValueError as err:
         raise click.BadParameter(str(err), param_hint="--providers") from err
+
+
+def _check_pairings(config: LabConfig, specs: tuple[RunSpec, ...]) -> None:
+    """Fail before leasing when the pairing files of a run's devices do not load or do not match."""
+    with _cli_errors():
+        for spec in specs:
+            pairing.of_devices(config.pairings, spec.devices)
 
 
 def _check_hardware(config: LabConfig) -> None:

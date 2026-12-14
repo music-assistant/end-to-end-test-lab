@@ -185,6 +185,21 @@ def test_device_probe_refused(tmp_path: Path, probe: str) -> None:
         load_config(_with_wiim(tmp_path, f'provider = "wiim", probe = {probe}'))
 
 
+def test_device_pairing(tmp_path: Path) -> None:
+    """A device's pairing file is kept by its id; a device without one has none."""
+    cfg = load_config(
+        _with_wiim(tmp_path, 'provider = "wiim", pairing = "/srv/lab/secrets/w.json"')
+    )
+    assert cfg.pairings == {"wiim-1": Path("/srv/lab/secrets/w.json")}
+
+
+@pytest.mark.parametrize("pairing", ['"w.json"', '""', "1"])
+def test_device_pairing_refused(tmp_path: Path, pairing: str) -> None:
+    """A pairing that is not an absolute path fails to load, naming the device."""
+    with pytest.raises(ValueError, match="pairing of device 'wiim-1' must be an absolute path"):
+        load_config(_with_wiim(tmp_path, f'provider = "wiim", pairing = {pairing}'))
+
+
 def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:
     """The tone library directory is named after the generator and manifest it comes from."""
     (tmp_path / "tones").mkdir()

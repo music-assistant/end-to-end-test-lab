@@ -3,7 +3,7 @@
 `golden/tier1/` holds `settings.json`, `auth.db` (lab admin user, JWT secret) and `token`
 (a long-lived token for that user). Settings keys the lab sets in `settings.json`:
 
-- `server_id`: fresh uuid4 hex per run
+- `server_id`: fresh uuid4 hex per run, or the one the run's devices were paired under
 - `onboard_done`: true
 - `default_providers_setup`: every DEFAULT_PROVIDERS domain of the ref, so none auto-create
 - `core/webserver/values/bind_port`: 8095
@@ -11,6 +11,7 @@
 - `core/streams/values/volume_normalization_tracks`: "disabled"
 - `core/discovery/values/zeroconf_interfaces`: "default"
 - `core/player_queues/values/autoplay_enabled`: false per run, as the server's default is on
+- `player_protocols/<protocol id>/setup_data`: the pairing of a run's devices, see labctl/pairing.py
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from music_assistant_client import MusicAssistantClient
 
 from labctl import bootstrap, runs
 from labctl.config import LabConfig
+from labctl.pairing import Pairing
 
 TOKEN_FILE = "token"
 SETTINGS_FILE = "settings.json"
@@ -132,6 +134,22 @@ def store_autoplay_off(data_dir: Path) -> None:
     settings = json.loads(path.read_text())
     queues = settings["core"].setdefault("player_queues", {"domain": "player_queues"})
     queues.setdefault("values", {})["autoplay_enabled"] = False
+    path.write_text(json.dumps(settings, indent=2))
+
+
+def store_pairing(data_dir: Path, pairing: Pairing) -> None:
+    """Store a pairing in a data dir's settings, so the server boots with its devices paired."""
+    path = data_dir / SETTINGS_FILE
+    settings = json.loads(path.read_text())
+    settings["server_id"] = pairing.server_id
+    protocols = settings.setdefault("player_protocols", {})
+    for protocol_id, setup_data in pairing.setup_data.items():
+        # the server adds its player, provider and role once the protocol shows up
+        protocols[protocol_id] = {
+            "protocol_id": protocol_id,
+            "values": {},
+            "setup_data": setup_data,
+        }
     path.write_text(json.dumps(settings, indent=2))
 
 

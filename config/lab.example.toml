@@ -69,6 +69,8 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # With [power], `power = ["<socket>", ...]` lists the sockets a device needs; one without stays on.
 # `probe = "<ip>:<port>"` accepts TCP connections while the device has power, so a power cycle
 # can check that its sockets switched.
+# `pairing = "/srv/lab/secrets/<file>.json"` is the stored pairing of a device that plays only once
+# paired; every run of the device starts its server with it, see Pairings in docs/runbook.md.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod" }
 nestmini-1 = { provider = "chromecast", name = "Office Nest Mini" }

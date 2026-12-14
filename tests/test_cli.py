@@ -1,7 +1,9 @@
 """The lab command line."""
 
+import json
 import socket
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
@@ -50,3 +52,28 @@ def test_power_cycle_fails_when_the_device_does_not_come_back(
         f"Error: sonos-2 did not come back after its socket went on: no answer on {refused}"
         in result.output
     )
+
+
+def test_run_refuses_devices_paired_under_different_server_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A device run fails before it leases when its devices were paired under different ids."""
+
+    def leased(*args: object) -> int:
+        raise AssertionError("the run went ahead")
+
+    monkeypatch.setattr(cli, "_run_all", leased)
+    pairings = {f"tv-{n}": tmp_path / f"tv-{n}.json" for n in (1, 2)}
+    for n, path in enumerate(pairings.values(), start=1):
+        setup_data = {f"ap{n}": {"airplay_credentials": "c"}}
+        path.write_text(json.dumps({"server_id": str(n) * 32, "setup_data": setup_data}))
+    config = replace(
+        load_config(REPO_ROOT / "config" / "lab.example.toml"),
+        devices={device: Device(("airplay",), device.upper()) for device in pairings},
+        pairings=pairings,
+    )
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev", "--providers", "tv-1,tv-2"], obj=config)
+
+    assert result.exit_code == 1
+    assert "Error: devices tv-1, tv-2 were paired under different server ids" in result.output

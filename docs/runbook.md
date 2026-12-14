@@ -563,6 +563,7 @@ Prerequisites:
 - Each device has an entry in `[devices]` in `config/lab.toml`: `<kind>-<n> = { providers = ["<MA provider domain>", ...], name = "<player name in MA>" }`, see `config/lab.example.toml`. `providers` lists every protocol the device speaks, its native one and the ones the server links into its player, such as `["wiim", "airplay", "dlna", "chromecast"]`; `provider = "<domain>"` is the one-provider form, and next to `providers` it must name one of them. A player is the device when its name equals `name` and its provider is one of those domains, an instance of one (`<domain>--<id>`), or one of its output protocols. The kind is free text but not a virtual player kind. Run `lab reload` after a change, so labd knows the device's lease name.
 - `[hardware]` in `config/lab.toml` describes the macvlan network. The example's IP plan: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), outside the DHCP pool.
 - Optionally, devices on switchable power sockets, see Power below.
+- A device that plays only once paired, such as an AirPlay device that asks for a PIN, needs a stored pairing, see Pairings below.
 
 ```
 lab hw init      # once per VM: shim files under /etc/systemd/network, networkctl reload, docker network lab-hw
@@ -620,6 +621,32 @@ exec curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' \
 ```
 
 A webhook only tells labd that the request arrived: Home Assistant answers one before its automation runs, also while that automation is not loaded yet because Home Assistant is starting, and the automation skips a switch that is unavailable without an error. A socket that did not switch then goes unnoticed, except in a power cycle that probes a device on it, which then fails; `lab hw power-cycle <device>` switches it again.
+
+### Pairings
+
+A device that plays only for a server it is paired with, such as an AirPlay device that asks for a PIN, stays unavailable in a run's fresh server. The bench owner pairs it once and stores the result in a pairing file; `pairing` in the device's entry names that file, and every run that leases the device starts its server with the pairing:
+
+```toml
+[devices]
+tv-1 = { provider = "airplay", name = "Office TV", pairing = "/srv/lab/secrets/tv-1.json" }
+```
+
+The file holds what the server itself stores for a paired device, in its own terms:
+
+```json
+{
+  "server_id": "<32 lowercase hex characters>",
+  "setup_data": {
+    "<protocol id>": { "<setup data key>": "<value>" }
+  }
+}
+```
+
+- `server_id` is the server id the device was paired under; the run's server takes it instead of a fresh one, because AirPlay pairs a device with an identity the server derives from its server id. Make one with `python3 -c 'import uuid; print(uuid.uuid4().hex)'` before pairing.
+- `setup_data` holds, by protocol id, what the server stores under `player_protocols/<protocol id>/setup_data` in `settings.json`, such as `airplay_credentials`. The lab writes it there before the server boots, and the server completes the protocol's record once it discovers the device. An AirPlay protocol id is `ap` and the device id the device announces, lowercased and without colons.
+- An AirPlay device pairs the way the server's own setup flow does it, with the cliairplay the lab caches under `cache/cliairplay/<version>/` in the lab root: `cliairplay --pair-setup --client-name "Music Assistant" --port 7000 --dacp <first 16 characters of server_id, uppercased> <device address>` asks for the PIN the device shows and prints `CREDENTIALS: <hex>`, its `airplay_credentials`. 7000 is the usual AirPlay port; a device that announces another one for `_airplay._tcp` pairs on that.
+- Devices paired under different server ids cannot share a run: `lab run` refuses them before leasing, as it does a pairing file that does not load.
+- The file holds credentials: keep it in the secrets dir, mode 600. The lab names the file and its keys in errors, never a value, and writes the values only into the run's data dir (`runs/<run id>/data/settings.json`), which `lab gc` deletes with the run.
 
 ## Maintenance
 
