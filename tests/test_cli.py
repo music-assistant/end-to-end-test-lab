@@ -271,3 +271,39 @@ def test_couple_refused(
     assert result.exit_code == 1
     assert f"Error: {error}" in result.output
     assert sets.calls == []
+
+
+@pytest.mark.parametrize(
+    ("leases", "calls"),
+    [([{"id": "hold-1", "names": []}], ["uncoupled hometheater-1"]), ([], [])],
+)
+def test_release_uncouples_only_while_the_hold_lasts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    leases: list[dict[str, object]],
+    calls: list[str],
+) -> None:
+    """`release` uncouples a kept run's set while its hold lasts, and leaves it once it expired."""
+    sets = FakeSets(State.COUPLED, monkeypatch)
+    released: list[str] = []
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": leases}
+
+    async def release(self: BrokerClient, lease_id: str) -> None:
+        released.append(lease_id)
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setattr(BrokerClient, "release", release)
+    monkeypatch.setattr(runs, "load", lambda config, run_id: example_run(tmp_path, "hometheater-1"))
+    monkeypatch.setattr(runs, "hold_id", lambda run: "hold-1")
+    monkeypatch.setattr(runs, "is_up", lambda run: False)
+    config = replace(load_config(REPO_ROOT / "config" / "lab.example.toml"), root=tmp_path)
+    (config.runs_dir / "run-1").mkdir(parents=True)
+    (config.runs_dir / "run-1" / "compose.yml").touch()
+
+    result = CliRunner().invoke(cli.release, ["run-1"], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert sets.calls == calls
+    assert released == ["hold-1"]

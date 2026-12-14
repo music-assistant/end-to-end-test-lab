@@ -168,7 +168,10 @@ def reload(config: LabConfig) -> None:
 @click.argument("run_id")
 @click.pass_obj
 def release(config: LabConfig, run_id: str) -> None:
-    """Tear down a run kept with --keep, uncouple its home theater set and release its hold."""
+    """Tear down a run kept with --keep, uncouple its home theater set and release its hold.
+
+    A run whose hold expired leaves its set as it is, since a later run may hold the members.
+    """
     if not (config.runs_dir / run_id / "compose.yml").exists():
         raise click.ClickException(f"no run {run_id}")
     kept = runs.load(config, run_id)
@@ -178,7 +181,10 @@ def release(config: LabConfig, run_id: str) -> None:
         click.echo(f"tore down run {kept.id}")
     elif hold is None:
         raise click.ClickException(f"run {kept.id} is not up")
-    failure = _uncouple_sets(config, kept)
+    failure = None
+    # the set's members are the run's only while its hold lasts; a later run may use them by now
+    if hold is not None and _lease_names(config, hold) is not None:
+        failure = _uncouple_sets(config, kept)
     if hold is not None:
         # the hold may have expired already
         with contextlib.suppress(BrokerError):
@@ -780,11 +786,16 @@ def _session_holds(config: LabConfig, names: Iterable[str]) -> bool:
     session = session_lease()
     if session is None:
         return False
+    return set(names) <= set(_lease_names(config, session) or ())
+
+
+def _lease_names(config: LabConfig, lease_id: str) -> list[str] | None:
+    """Return the names labd holds for the lease or hold `lease_id`, or None without one."""
     state = _run(_client(config).status())
-    held: list[str] = next(
-        (lease["names"] for lease in state["leases"] if lease["id"] == session), []
+    names: list[str] | None = next(
+        (lease["names"] for lease in state["leases"] if lease["id"] == lease_id), None
     )
-    return set(names) <= set(held)
+    return names
 
 
 def _print_login(name: str, ref: str, login: accounts.LoginInstance) -> None:
