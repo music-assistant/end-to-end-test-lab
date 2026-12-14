@@ -115,12 +115,10 @@ def of(config: LabConfig, set_id: str) -> HomeTheater:
 def state(records: Mapping[str, Mapping[str, str]], tv: str, speakers: Sequence[str]) -> State:
     """Return the state that TXT records by AirPlay device id show for a set's TV and speakers.
 
-    Coupled needs the records of all of them. A speaker without a record, such as one whose power
-    socket is off, does not count against uncoupled.
+    Coupled needs the records of all of them. A device without a record, such as one whose power
+    socket is off, does not count against uncoupled while another one has a record.
     """
-    tv_record = records.get(tv)
-    if tv_record is None:
-        return State.UNKNOWN
+    tv_record = records.get(tv, {})
     found = [records[speaker] for speaker in speakers if speaker in records]
     group = tv_record.get("psgid")
     if (
@@ -134,9 +132,12 @@ def state(records: Mapping[str, Mapping[str, str]], tv: str, speakers: Sequence[
         )
     ):
         return State.COUPLED
+    present = [record for record in (tv_record, *found) if record]
     # a stereo pair keeps its own group, named after its tsid, while it is no TV's output
-    if all("psgid" not in r and "psgtp" not in r for r in (tv_record, *found)) and all(
-        r.get("tsid") and r.get("gid", "").startswith(r["tsid"]) for r in found
+    if (
+        present
+        and all("psgid" not in r and "psgtp" not in r for r in present)
+        and all(r.get("tsid") and r.get("gid", "").startswith(r["tsid"]) for r in found)
     ):
         return State.UNCOUPLED
     return State.UNKNOWN

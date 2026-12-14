@@ -226,6 +226,8 @@ def test_home_theater_set(tmp_path: Path) -> None:
         ('members = ["wiim-1"]', "members of device 'wiim-1' must be other devices"),
         ('members = ["hometheater-1"]', "members of device 'wiim-1' must be other devices"),
         ('members = "sonos-1"', "members of device 'wiim-1' must be other devices"),
+        ('members = ["appletv-1"]', "set 'wiim-1' needs a TV and at least one speaker"),
+        ('members = ["appletv-1", "appletv-1"]', "set 'wiim-1' needs a TV and at least one"),
         ('deviceids = "02:00:00:00:00:04"', "deviceids of device 'wiim-1' must be a list"),
         ('remote = "remote.json"', "remote of device 'wiim-1' must be an absolute path"),
         ('members = ["sonos-1", "homepods-1"]', "members of set 'wiim-1' need deviceids"),
@@ -233,7 +235,7 @@ def test_home_theater_set(tmp_path: Path) -> None:
     ],
 )
 def test_home_theater_set_refused(tmp_path: Path, entry: str, error: str) -> None:
-    """Members are other devices of the registry, no sets, with device ids, the TV a remote."""
+    """Members are two or more distinct devices, no sets, with device ids; the TV has a remote."""
     with pytest.raises(ValueError, match=error):
         load_config(_with_wiim(tmp_path, f'provider = "wiim", {entry}'))
 

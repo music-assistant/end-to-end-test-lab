@@ -60,13 +60,15 @@ def config() -> LabConfig:
         # a HomePod whose socket is off
         ({TV: UNCOUPLED[TV], HP2: UNCOUPLED[HP2]}, State.UNCOUPLED),
         ({TV: COUPLED[TV], HP2: COUPLED[HP2]}, State.UNKNOWN),
-        ({HP1: UNCOUPLED[HP1], HP2: UNCOUPLED[HP2]}, State.UNKNOWN),
+        # a TV whose socket is off
+        ({HP1: UNCOUPLED[HP1], HP2: UNCOUPLED[HP2]}, State.UNCOUPLED),
+        ({HP1: COUPLED[HP1], HP2: COUPLED[HP2]}, State.UNKNOWN),
         ({**COUPLED, HP2: UNCOUPLED[HP2]}, State.UNKNOWN),
         ({**UNCOUPLED, HP1: {**UNCOUPLED[HP1], "tsid": ""}}, State.UNKNOWN),
     ],
 )
 def test_state(records: dict[str, dict[str, str]], expected: State) -> None:
-    """Coupled needs every record in one group; uncoupled judges the records found, the TV's too."""
+    """Coupled needs every record in one group; uncoupled judges the records found, one at least."""
     assert hometheater.state(records, TV, (HP1, HP2)) is expected
 
 

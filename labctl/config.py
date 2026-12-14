@@ -229,8 +229,8 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
     the device; `provider` alone is the one-provider form, and next to `providers` it must be one
     of them. `power` must be a list of socket ids, and needs a `[power]` table (`powered`).
     `probe` must be an `ip:port` address. `deviceids` must be a list of AirPlay device ids.
-    `members` makes the entry a home theater set: other devices of the table that are no sets and
-    have `deviceids`, the first a TV with a `remote` pairing file.
+    `members` makes the entry a home theater set: two or more other devices of the table, each once,
+    that are no sets and have `deviceids`, the first a TV with a `remote` pairing file.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -253,6 +253,9 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
             for m in members
         ):
             msg = f"members of device {device_id!r} must be other devices of the table, no sets"
+            raise ValueError(msg)
+        if len(members) == 1 or len(set(members)) != len(members):
+            msg = f"set {device_id!r} needs a TV and at least one speaker device, each listed once"
             raise ValueError(msg)
         if members and not (
             all(raw[m].get("deviceids") for m in members) and "remote" in raw[members[0]]
