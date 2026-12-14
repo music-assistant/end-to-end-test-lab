@@ -177,7 +177,9 @@ def _passes(target: str, protocol: str, devices: Mapping[str, Device]) -> list[t
     """Return the passes `<target>[:<protocol>]` selects; `target` is a device id or `devices`."""
     if not devices:
         raise ValueError("the [devices] registry is empty")
-    selected = sorted(devices) if target == ALL_DEVICES else [target]
+    # a home theater set couples devices that `devices` runs on their own
+    every = sorted(device_id for device_id, device in devices.items() if not device.members)
+    selected = every if target == ALL_DEVICES else [target]
     passes = [
         (device_id, domain)
         for device_id in selected

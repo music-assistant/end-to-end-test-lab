@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from labctl import areas
 from labctl.config import PLAYER_KINDS
+from labctl.devices import Device
 from labctl.runs import parse_roles, role_kind
 
 
@@ -37,12 +38,14 @@ def plan(
     keep: bool,
     test_expr: str | None,
     frozen_sets: Iterable[str],
+    registry: Mapping[str, Device],
 ) -> tuple[RunSpec, ...]:
     """Return the runs to start, in order; raise ValueError for flags that contradict each other.
 
-    `frozen_sets` are the account sets a deep run covers after the virtual players.
+    `frozen_sets` are the account sets a deep run covers after the virtual players, `registry` the
+    bench devices by id.
     """
-    _check(selected, bool(gate_areas), all_areas, deep, keep)
+    _check(selected, bool(gate_areas), all_areas, deep, keep, registry)
     listed = parse_roles(",".join(selected.kinds)) if selected.kinds else ()
     if deep:
         # a deep run covers every area, so it keeps the audio source when --providers picks players
@@ -89,7 +92,14 @@ def plan(
     return tuple(specs)
 
 
-def _check(selected: areas.Providers, gate: bool, all_areas: bool, deep: bool, keep: bool) -> None:
+def _check(
+    selected: areas.Providers,
+    gate: bool,
+    all_areas: bool,
+    deep: bool,
+    keep: bool,
+    registry: Mapping[str, Device],
+) -> None:
     """Raise ValueError for flag combinations `lab run` refuses."""
     if sum((gate, all_areas, deep)) > 1:
         raise ValueError("--areas, --all and --deep exclude each other")
@@ -109,6 +119,11 @@ def _check(selected: areas.Providers, gate: bool, all_areas: bool, deep: bool, k
         # the other kinds are discovered over the network device runs share, so two runs
         # would see each other's players under the same names
         raise ValueError("devices combine with sendspin players only")
+    chosen = set(selected.devices)
+    for set_id in chosen & set(registry):
+        if members := chosen.intersection(registry[set_id].members):
+            msg = f"{set_id} couples {', '.join(sorted(members))}, list the set or its members"
+            raise ValueError(msg)
 
 
 def _deep(

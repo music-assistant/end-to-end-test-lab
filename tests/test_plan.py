@@ -3,12 +3,19 @@
 import pytest
 
 from labctl.areas import Providers
+from labctl.devices import Device
 from labctl.plan import RunSpec, plan
 
 SETS = ("spotify-a", "tidal-a")
 ALL_KINDS = ("sendspin-1", "airplay-1", "dlna-1", "slim-1", "snap-1", "mpd-1", "cast-1")
 NOTHING = Providers()
 SONOS = (("sonos-1", "sonos"),)
+REGISTRY = {
+    "tv-1": Device(("airplay",), "Office TV"),
+    "homepods-1": Device(("airplay",), "HomePods"),
+    "hometheater-1": Device(("airplay",), "Home Cinema", members=("tv-1", "homepods-1")),
+}
+HOME_THEATER = (("hometheater-1", "airplay"),)
 
 
 def specs(
@@ -19,8 +26,8 @@ def specs(
     keep: bool = False,
     test_expr: str | None = None,
 ) -> tuple[RunSpec, ...]:
-    """Plan a run of `dev` against the two frozen sets."""
-    return plan("dev", selected, gate_areas, all_areas, deep, keep, test_expr, SETS)
+    """Plan a run of `dev` against the two frozen sets and a registry with a home theater set."""
+    return plan("dev", selected, gate_areas, all_areas, deep, keep, test_expr, SETS, REGISTRY)
 
 
 def test_areas() -> None:
@@ -115,6 +122,16 @@ def test_device_protocols() -> None:
     )
 
 
+def test_home_theater() -> None:
+    """A home theater set runs like a device, over its own protocol."""
+    [spec] = specs(Providers(passes=HOME_THEATER))
+    assert (spec.purpose, spec.devices, spec.protocol) == (
+        "bench dev hometheater-1 airplay",
+        ("hometheater-1",),
+        "airplay",
+    )
+
+
 def test_devices_with_sendspin() -> None:
     """Sendspin players join the device run, which then runs the smoke test too."""
     [spec] = specs(Providers(kinds=("sendspin",), passes=SONOS))
@@ -167,6 +184,10 @@ def test_nothing_listed() -> None:
         (
             {"selected": Providers(passes=(*SONOS, ("sonos-1", "airplay"))), "keep": True},
             "one protocol",
+        ),
+        (
+            {"selected": Providers(passes=(*HOME_THEATER, ("tv-1", "airplay")))},
+            "hometheater-1 couples tv-1, list the set or its members",
         ),
     ],
 )

@@ -92,6 +92,19 @@ def test_devices_of_passes() -> None:
     assert areas.Providers(passes=EVERY_PASS).devices == ("sonos-1", "wiim-1")
 
 
+def test_devices_leave_out_sets() -> None:
+    """`devices` runs the members of a home theater set on their own; its id runs the set."""
+    registry = {
+        **DEVICES,
+        "hometheater-1": Device(("airplay",), "Home Cinema", members=("wiim-1", "sonos-1")),
+    }
+    assert areas.parse_providers("devices", SETS, registry).devices == ("sonos-1", "wiim-1")
+    assert areas.parse_providers("devices:airplay", SETS, registry).devices == ("wiim-1",)
+    assert areas.parse_providers("hometheater-1", SETS, registry) == areas.Providers(
+        passes=(("hometheater-1", "airplay"),)
+    )
+
+
 def test_empty_registry() -> None:
     """`devices` needs a registry."""
     with pytest.raises(ValueError, match="registry is empty"):

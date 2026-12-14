@@ -58,7 +58,7 @@ set -e
 git -C /opt/lab fetch -q origin "$2"
 git -C /opt/lab checkout -q --detach FETCH_HEAD
 [ -x /opt/lab/.venv/bin/python ] || python3 -m venv /opt/lab/.venv
-/opt/lab/.venv/bin/pip install -q -e "/opt/lab[scenarios,esphome]"
+/opt/lab/.venv/bin/pip install -q -e "/opt/lab[scenarios,esphome,apple]"
 EOF
 pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/labd.service' <<'EOF'
 [Unit]

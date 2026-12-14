@@ -33,7 +33,7 @@ Everything else runs on the VM. Python 3.12 or newer is only needed to run the l
 `tests/`, not to use the lab:
 
 ```
-pip install -e '.[test,scenarios,players,esphome]'
+pip install -e '.[test,scenarios,players,esphome,apple]'
 python -m pytest tests
 ```
 
@@ -216,7 +216,7 @@ docker.com (Debian's docker.io lags), git, rsync, python3, avahi-utils, ffmpeg a
 agent (enabled only under QEMU or KVM); installs `deploy/daemon.json` (run bridges come from 10.200.0.0/16 in /24 slices, json-file
 logs capped); adds `lab` to the docker group; creates the `/srv/lab` tree (`runs refs golden
 accounts music cache secrets`, secrets mode 0700); builds the labctl venv at
-`/srv/lab/src/.venv` with the `test` and `scenarios` extras; installs and enables `labd.service`
+`/srv/lab/src/.venv` with the `test`, `scenarios` and `apple` extras; installs and enables `labd.service`
 (lease broker), `lab-gc.timer` (hourly cleanup) and `lab-soloist-canary.timer` (twice daily
 check for a new Soloist build, see the runbook). `labd` restart-loops until the config exists,
 which the next step fixes.

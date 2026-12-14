@@ -17,6 +17,8 @@ test = ["pytest>=8.0", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
 scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47"]
 # lab-control's keepalive of the bench's ESPHome devices
 esphome = ["aioesphomeapi>=46.30"]
+# home theater sets: the bench's Apple TV and the AirPlay TXT records of the set's devices
+apple = ["pyatv>=0.18"]
 
 [project.scripts]
 labctl = "labctl.cli:main"
