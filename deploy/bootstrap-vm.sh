@@ -45,7 +45,7 @@ chmod 0700 "$LAB_ROOT/secrets"
 # labctl venv lives next to the synced source so bin/lab can call it directly
 if [ -f "$SRC/pyproject.toml" ]; then
   sudo -u "$LAB_USER" bash -c "cd '$SRC' && [ -x .venv/bin/python ] || python3 -m venv .venv"
-  sudo -u "$LAB_USER" bash -c "cd '$SRC' && .venv/bin/pip install -q -e '.[test,scenarios]'"
+  sudo -u "$LAB_USER" bash -c "cd '$SRC' && .venv/bin/pip install -q -e '.[test,scenarios,apple]'"
 fi
 
 if [ "${LAB_SERVICES:-1}" = 1 ]; then

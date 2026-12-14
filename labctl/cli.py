@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Coroutine, Iterator
+from collections.abc import Coroutine, Iterable, Iterator
 from dataclasses import replace
 from http.client import HTTPException
 from typing import Any
@@ -25,6 +25,7 @@ from labctl import (
     flakes,
     haos,
     hardware,
+    hometheater,
     pairing,
     refs,
     runs,
@@ -33,7 +34,7 @@ from labctl import (
 from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import LabConfig, config_path, load_config, session_lease
-from labctl.devices import wait_answer
+from labctl.devices import leased, wait_answer
 from labctl.leases import account_resource, device_resource
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines
@@ -81,7 +82,17 @@ def run(
     selected = _parse_providers(config, provider_csv) if provider_csv else areas.Providers()
     gate_areas = _parse_areas(area_csv) if area_csv is not None else ()
     try:
-        specs = plan(ref, selected, gate_areas, all_areas, deep, keep, test_expr, config.accounts)
+        specs = plan(
+            ref,
+            selected,
+            gate_areas,
+            all_areas,
+            deep,
+            keep,
+            test_expr,
+            config.accounts,
+            config.devices,
+        )
     except ValueError as err:
         raise click.UsageError(str(err)) from err
     if selected.devices:
@@ -157,7 +168,7 @@ def reload(config: LabConfig) -> None:
 @click.argument("run_id")
 @click.pass_obj
 def release(config: LabConfig, run_id: str) -> None:
-    """Tear down a run kept with --keep and release its hold."""
+    """Tear down a run kept with --keep, uncouple its home theater set and release its hold."""
     if not (config.runs_dir / run_id / "compose.yml").exists():
         raise click.ClickException(f"no run {run_id}")
     kept = runs.load(config, run_id)
@@ -167,11 +178,14 @@ def release(config: LabConfig, run_id: str) -> None:
         click.echo(f"tore down run {kept.id}")
     elif hold is None:
         raise click.ClickException(f"run {kept.id} is not up")
+    failure = _uncouple_sets(config, kept)
     if hold is not None:
         # the hold may have expired already
         with contextlib.suppress(BrokerError):
             asyncio.run(_client(config).release(hold))
         click.echo(f"released hold {hold}")
+    if failure is not None:
+        raise click.ClickException(failure)
 
 
 @cli.command()
@@ -330,7 +344,7 @@ def accounts_remove(config: LabConfig, name: str) -> None:
 
 @cli.group("hw")
 def hw_group() -> None:
-    """Real devices: the macvlan network and host shim device runs join, the registry, power."""
+    """Real devices: the network device runs join, the registry, power, home theater sets."""
 
 
 @hw_group.command("init")
@@ -346,14 +360,19 @@ def hw_init(config: LabConfig) -> None:
 @hw_group.command("status")
 @click.pass_obj
 def hw_status(config: LabConfig) -> None:
-    """Check the shim and the macvlan network and list the device registry."""
+    """Check the shim and the macvlan network; list the device registry and each set's state."""
     with _cli_errors():
         failed = hardware.check(config)
     for line in failed or ["shim and network ready"]:
         click.echo(line)
     for device_id, device in sorted(config.devices.items()):
         power = f"  power {','.join(device.power)}" if device.power else ""
-        click.echo(f"  {device_id}  {','.join(device.providers)}  {device.name}{power}")
+        members = ""
+        if device.members:
+            with _cli_errors():
+                state = asyncio.run(hometheater.read(config, device_id))
+            members = f"  members {','.join(device.members)}  {state}"
+        click.echo(f"  {device_id}  {','.join(device.providers)}  {device.name}{power}{members}")
     if failed:
         sys.exit(1)
 
@@ -376,6 +395,22 @@ def hw_power_cycle(config: LabConfig, device: str) -> None:
             f" no answer on {address} within {booting + BACK_TIMEOUT_S:.0f} s"
         )
         raise click.ClickException(msg)
+
+
+@hw_group.command("couple")
+@click.argument("set_id")
+@click.pass_obj
+def hw_couple(config: LabConfig, set_id: str) -> None:
+    """Couple a home theater set of this session: its speakers become the TV's audio output."""
+    _ensure_set(config, set_id, coupled=True)
+
+
+@hw_group.command("uncouple")
+@click.argument("set_id")
+@click.pass_obj
+def hw_uncouple(config: LabConfig, set_id: str) -> None:
+    """Uncouple a home theater set of this session: the TV plays on its own speakers again."""
+    _ensure_set(config, set_id, coupled=False)
 
 
 @cli.group("haos")
@@ -420,7 +455,7 @@ def _run_all(
 def _one_run(config: LabConfig, ref: str, spec: RunSpec, test_expr: str | None, keep: bool) -> int:
     """Lease and run one planned run, with one rerun of its failures for a gate."""
     names = [account_resource(spec.account_set)] if spec.account_set else []
-    names += [device_resource(device) for device in spec.devices]
+    names += [device_resource(device) for device in leased(config.devices, spec.devices)]
     # synchronous, so Ctrl-C lands in _test and tears the run down before the release
     with _client(config).lease_sync(
         spec.purpose, ref, names, on_queued=_print_position, on_booting=_print_booting
@@ -527,7 +562,7 @@ def _test(
     if account_set is None:
         golden = seed.ensure_golden(config, checkout.worktree, ma_image)
         token = seed.prepare_data(golden, checkout.worktree, run.data_dir)
-        if paired := pairing.of_devices(config.pairings, run.devices):
+        if paired := pairing.of_devices(config.pairings, leased(config.devices, run.devices)):
             seed.store_pairing(run.data_dir, paired)
         run.tones_dir.symlink_to(seed.ensure_tones(config, run.src_dir))
         tracks = len(Manifest.load(run.src_dir / "tones" / "manifest.json").tracks)
@@ -538,20 +573,25 @@ def _test(
     project = runs.render_compose(run, config, checkout.worktree, ma_image, token, selection)
     runs.write_compose(run, project)
     exit_code: int | None = None
+    completed = False
     try:
+        _prepare_sets(config, run)
         runs.up(run)
         devices = {device: config.devices[device] for device in run.devices}
         url = runs.ma_url(run, config)
         asyncio.run(bootstrap.bootstrap(url, token, run.roles, tracks, devices, run.protocol))
         click.echo(f"run {run.id}: bootstrapped after {time.monotonic() - started:.0f} s")
         exit_code = runs.run_tests(run)
+        completed = True
     finally:
+        failure: str | None = None
         if keep:
             # the lease turns into a hold on exit, so the run keeps its slot until `lab release`
             lease.keep_ttl = config.broker.keep_ttl_s
             runs.record_hold(run, lease.id)
         else:
             runs.teardown(run)
+            failure = _uncouple_sets(config, run)
         summary = runs.write_summary(
             run, checkout, base_digest, time.monotonic() - started, exit_code
         )
@@ -565,6 +605,11 @@ def _test(
         junit = run.dir / "junit.xml"
         if junit.exists() and (lines := known_red_lines(runs.testcases(junit))):
             click.echo("\n".join(lines))
+        if failure is not None and completed:
+            raise RuntimeError(failure)
+        if failure is not None:
+            # the run's own error goes up, so this one is only reported
+            click.echo(f"run {run.id}: {failure}", err=True)
     return exit_code
 
 
@@ -599,7 +644,7 @@ def _canary_gate(
 ) -> canary.Gate:
     """Run the music scenarios of `account_set` on `ref`, first deleting its Soloist if asked."""
     selected = areas.Providers(account_sets=(account_set,))
-    (spec,) = plan(ref, selected, (), False, False, False, None, config.accounts)
+    (spec,) = plan(ref, selected, (), False, False, False, None, config.accounts, config.devices)
     spec = replace(spec, purpose=f"{spec.purpose} canary")
     names = [account_resource(account_set)]
     run: runs.Run | None = None
@@ -661,7 +706,7 @@ def _check_pairings(config: LabConfig, specs: tuple[RunSpec, ...]) -> None:
     """Fail before leasing when the pairing files of a run's devices do not load or do not match."""
     with _cli_errors():
         for spec in specs:
-            pairing.of_devices(config.pairings, spec.devices)
+            pairing.of_devices(config.pairings, leased(config.devices, spec.devices))
 
 
 def _check_hardware(config: LabConfig) -> None:
@@ -672,6 +717,74 @@ def _check_hardware(config: LabConfig) -> None:
         # a session's host sets up its shim and network, and its lab-shim unit the shim at boot
         fix = "sudo systemctl restart lab-shim" if session_lease() else "lab hw init"
         raise click.ClickException(f"{'; '.join(failed)}; run `{fix}`")
+
+
+def _prepare_sets(config: LabConfig, run: runs.Run) -> None:
+    """Couple the home theater sets a run tests, and check the sets of its other devices.
+
+    Those must be uncoupled: one that is not gets uncoupled when the run leases all its members,
+    else the run fails before it boots.
+    """
+    held = set(leased(config.devices, run.devices))
+    sets = {set_id: device.members for set_id, device in config.devices.items() if device.members}
+    for set_id, members in sorted(sets.items()):
+        if set_id in run.devices:
+            click.echo(f"run {run.id}: coupling {set_id}")
+            asyncio.run(hometheater.ensure(config, set_id, coupled=True))
+        elif held.intersection(members):
+            state = asyncio.run(hometheater.read(config, set_id))
+            if state is hometheater.State.UNCOUPLED:
+                continue
+            if not held.issuperset(members):
+                names = " and ".join(device_resource(member) for member in members)
+                msg = (
+                    f"{set_id} is {state} and this run needs it uncoupled:"
+                    f" run `lab hw uncouple {set_id}` in a session that holds {names}"
+                )
+                raise RuntimeError(msg)
+            click.echo(f"run {run.id}: {set_id} is {state}, uncoupling it")
+            asyncio.run(hometheater.ensure(config, set_id, coupled=False))
+
+
+def _uncouple_sets(config: LabConfig, run: runs.Run) -> str | None:
+    """Uncouple the home theater sets a run tested; return what failed, or None."""
+    failures = []
+    sets = [d for d in run.devices if d in config.devices and config.devices[d].members]
+    for set_id in sets:
+        click.echo(f"run {run.id}: uncoupling {set_id}")
+        try:
+            asyncio.run(hometheater.ensure(config, set_id, coupled=False))
+        except (RuntimeError, OSError, ValueError) as err:
+            failures.append(f"uncoupling {set_id} failed: {err}; run `lab hw uncouple {set_id}`")
+    return "; ".join(failures) or None
+
+
+def _ensure_set(config: LabConfig, set_id: str, coupled: bool) -> None:
+    """Couple or uncouple a home theater set of which this session holds every member."""
+    members = config.devices[set_id].members if set_id in config.devices else ()
+    if not members:
+        raise click.ClickException(f"{set_id} is no home theater set")
+    names = [device_resource(member) for member in members]
+    if not _session_holds(config, names):
+        verb = "couple" if coupled else "uncouple"
+        msg = f"only a session that holds {' and '.join(names)} can {verb} {set_id}"
+        raise click.ClickException(msg)
+    with _cli_errors():
+        toggles = asyncio.run(hometheater.ensure(config, set_id, coupled))
+    wanted = hometheater.State.COUPLED if coupled else hometheater.State.UNCOUPLED
+    click.echo(f"{set_id} {wanted}" if toggles else f"{set_id} was {wanted} already")
+
+
+def _session_holds(config: LabConfig, names: Iterable[str]) -> bool:
+    """Return whether this lab runs in a session that holds all of `names`."""
+    session = session_lease()
+    if session is None:
+        return False
+    state = _run(_client(config).status())
+    held: list[str] = next(
+        (lease["names"] for lease in state["leases"] if lease["id"] == session), []
+    )
+    return set(names) <= set(held)
 
 
 def _print_login(name: str, ref: str, login: accounts.LoginInstance) -> None:

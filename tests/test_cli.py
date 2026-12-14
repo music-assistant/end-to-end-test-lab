@@ -2,17 +2,19 @@
 
 import json
 import socket
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
 
-from labctl import cli
+from labctl import accounts, bootstrap, cli, hometheater, refs, runs, seed
 from labctl import devices as devices_module
-from labctl.broker_client import BrokerClient
-from labctl.config import REPO_ROOT, load_config
+from labctl.broker_client import BrokerClient, HeldLease
+from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
+from labctl.hometheater import State
 
 
 def power_cycle(monkeypatch: pytest.MonkeyPatch, probe: str) -> Result:
@@ -77,3 +79,195 @@ def test_run_refuses_devices_paired_under_different_server_ids(
 
     assert result.exit_code == 1
     assert "Error: devices tv-1, tv-2 were paired under different server ids" in result.output
+
+
+class FakeSets:
+    """Home theater sets in a given state, logging what the lab reads and ensures."""
+
+    def __init__(self, state: State, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make `hometheater` read `state` and log its calls instead of driving a TV."""
+        self.state = state
+        self.calls: list[str] = []
+        monkeypatch.setattr(hometheater, "read", self.read)
+        monkeypatch.setattr(hometheater, "ensure", self.ensure)
+
+    async def read(self, config: LabConfig, set_id: str) -> State:
+        """Log the read and return the state."""
+        self.calls.append(f"read {set_id}")
+        return self.state
+
+    async def ensure(self, config: LabConfig, set_id: str, coupled: bool) -> int:
+        """Log the wanted state and take the set there."""
+        self.state = State.COUPLED if coupled else State.UNCOUPLED
+        self.calls.append(f"{self.state} {set_id}")
+        return 1
+
+
+def example_run(tmp_path: Path, *devices: str) -> runs.Run:
+    """Return a run on `devices` of the example registry."""
+    return runs.Run("run-1", tmp_path, (), devices=devices)
+
+
+@pytest.mark.parametrize(
+    ("state", "devices", "calls"),
+    [
+        (State.UNCOUPLED, ("hometheater-1",), ["coupled hometheater-1"]),
+        (State.UNCOUPLED, ("appletv-1",), ["read hometheater-1"]),
+        (
+            State.COUPLED,
+            ("appletv-1", "homepods-1"),
+            ["read hometheater-1", "uncoupled hometheater-1"],
+        ),
+        (
+            State.UNKNOWN,
+            ("homepods-1", "appletv-1"),
+            ["read hometheater-1", "uncoupled hometheater-1"],
+        ),
+        (State.COUPLED, ("sonos-1",), []),
+    ],
+)
+def test_run_prepares_the_sets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    state: State,
+    devices: tuple[str, ...],
+    calls: list[str],
+) -> None:
+    """A set's run couples it; a run with all its members uncouples it; others leave it alone."""
+    sets = FakeSets(state, monkeypatch)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    cli._prepare_sets(config, example_run(tmp_path, *devices))
+    assert sets.calls == calls
+
+
+def test_run_on_a_member_of_a_coupled_set_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A run that does not lease all members of a coupled set fails before it boots."""
+    sets = FakeSets(State.COUPLED, monkeypatch)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    with pytest.raises(RuntimeError) as failed:
+        cli._prepare_sets(config, example_run(tmp_path, "appletv-1"))
+    assert str(failed.value) == (
+        "hometheater-1 is coupled and this run needs it uncoupled: run `lab hw uncouple"
+        " hometheater-1` in a session that holds device:appletv-1 and device:homepods-1"
+    )
+    assert sets.calls == ["read hometheater-1"]
+
+
+def test_failed_uncouple_names_the_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A set that does not uncouple after its run names the command that uncouples it."""
+
+    async def stuck(config: LabConfig, set_id: str, coupled: bool) -> int:
+        raise RuntimeError("TV does not answer")
+
+    monkeypatch.setattr(hometheater, "ensure", stuck)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    assert cli._uncouple_sets(config, example_run(tmp_path, "sonos-1")) is None
+    assert cli._uncouple_sets(config, example_run(tmp_path, "hometheater-1")) == (
+        "uncoupling hometheater-1 failed: TV does not answer; run `lab hw uncouple hometheater-1`"
+    )
+
+
+def stub_run(monkeypatch: pytest.MonkeyPatch, run_tests: Callable[[runs.Run], int]) -> None:
+    """Stub the steps of an account run around its sets, with `run_tests` as its pytest."""
+    for module, name, value in [
+        (refs, "fetch_cliairplay", None),
+        (runs, "prepare_worktree", None),
+        (runs, "build_ma_image", ("ma", "digest")),
+        (seed, "refresh_default_providers", None),
+        (accounts, "token", "token"),
+        (seed, "store_autoplay_off", None),
+        (runs, "render_compose", {}),
+        (runs, "write_compose", None),
+        (runs, "up", None),
+        (runs, "ma_url", "http://ma"),
+        (runs, "teardown", None),
+        (runs, "write_summary", {"junit": "passed", "duration_s": 1.0}),
+        (runs, "prune_captures", None),
+    ]:
+        monkeypatch.setattr(module, name, lambda *args, value=value: value)
+
+    async def bootstrapped(*args: object) -> None:
+        return None
+
+    monkeypatch.setattr(bootstrap, "bootstrap", bootstrapped)
+    monkeypatch.setattr(runs, "run_tests", run_tests)
+
+
+@pytest.mark.parametrize("run_raises", [False, True])
+def test_failed_uncouple_keeps_the_run_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    run_raises: bool,
+) -> None:
+    """A failed uncouple fails a run that went through, and is only reported when the run raised."""
+
+    def run_tests(run: runs.Run) -> int:
+        if run_raises:
+            raise RuntimeError("pytest died")
+        return 0
+
+    async def stuck(config: LabConfig, set_id: str, coupled: bool) -> int:
+        if not coupled:
+            raise RuntimeError("TV does not answer")
+        return 1
+
+    stub_run(monkeypatch, run_tests)
+    monkeypatch.setattr(hometheater, "ensure", stuck)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    checkout = refs.Checkout("dev", "0" * 40, tmp_path, "base")
+    run = example_run(tmp_path, "hometheater-1")
+    with pytest.raises(RuntimeError) as failed:
+        cli._test(
+            config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("bench"), False, 0.0
+        )
+    uncouple = (
+        "uncoupling hometheater-1 failed: TV does not answer; run `lab hw uncouple hometheater-1`"
+    )
+    assert str(failed.value) == ("pytest died" if run_raises else uncouple)
+    assert (f"run run-1: {uncouple}" in capsys.readouterr().err) is run_raises
+
+
+def couple(monkeypatch: pytest.MonkeyPatch, held: list[str], *args: str) -> Result:
+    """Run `hw couple` with `args` in a session that holds the names `held`."""
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": [{"id": "session-1", "names": held}]}
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setenv("LAB_SESSION", "session-1")
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    return CliRunner().invoke(cli.hw_couple, list(args), obj=config)
+
+
+def test_couple_in_a_session_with_every_member(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`hw couple` couples a set the session holds all members of, once."""
+    sets = FakeSets(State.UNCOUPLED, monkeypatch)
+    result = couple(monkeypatch, ["device:appletv-1", "device:homepods-1"], "hometheater-1")
+    assert result.exit_code == 0, result.output
+    assert result.output == "hometheater-1 coupled\n"
+    assert sets.calls == ["coupled hometheater-1"]
+
+
+@pytest.mark.parametrize(
+    ("held", "set_id", "error"),
+    [
+        (
+            ["device:appletv-1"],
+            "hometheater-1",
+            "only a session that holds device:appletv-1 and device:homepods-1 can couple",
+        ),
+        (["device:sonos-1"], "sonos-1", "sonos-1 is no home theater set"),
+    ],
+)
+def test_couple_refused(
+    monkeypatch: pytest.MonkeyPatch, held: list[str], set_id: str, error: str
+) -> None:
+    """`hw couple` needs a set, and a session that holds all its members."""
+    sets = FakeSets(State.UNCOUPLED, monkeypatch)
+    result = couple(monkeypatch, held, set_id)
+    assert result.exit_code == 1
+    assert f"Error: {error}" in result.output
+    assert sets.calls == []

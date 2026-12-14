@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from labctl import power as power_module
-from labctl.broker import Broker
+from labctl.broker import Broker, lease_names
 from labctl.broker_client import BrokerClient, BrokerError
-from labctl.config import BrokerConfig, PowerConfig
+from labctl.config import REPO_ROOT, BrokerConfig, PowerConfig
 from labctl.devices import Device
 
 
@@ -305,3 +305,11 @@ async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -
 def _calls(command: Path) -> list[str]:
     """Return the calls the power command got, oldest first."""
     return command.with_name("calls").read_text().splitlines()
+
+
+def test_home_theater_set_has_no_lease_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run leases a home theater set's members, so the set itself is no lease name."""
+    monkeypatch.setenv("LAB_CONFIG", str(REPO_ROOT / "config" / "lab.example.toml"))
+    names = lease_names()
+    assert {"device:appletv-1", "device:homepods-1"} <= names
+    assert "device:hometheater-1" not in names

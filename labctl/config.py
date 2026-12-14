@@ -77,6 +77,8 @@ class LabConfig:
     devices: dict[str, Device] = field(default_factory=dict)
     # pairing file of each device that has one, by device id, see labctl/pairing.py
     pairings: dict[str, Path] = field(default_factory=dict)
+    # the lab's own remote pairing file of each TV that has one, see labctl/hometheater.py
+    remotes: dict[str, Path] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
     bench: BenchConfig = field(default_factory=BenchConfig)
     power: PowerConfig = field(default_factory=PowerConfig)
@@ -161,7 +163,8 @@ def load_config(path: Path | None = None) -> LabConfig:
         # a session container's own address, which the host sets when it clones the session
         host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
         devices=_devices(raw.get("devices", {}), "power" in raw),
-        pairings=_pairings(raw.get("devices", {})),
+        pairings=_files(raw.get("devices", {}), "pairing"),
+        remotes=_files(raw.get("devices", {}), "remote"),
         hardware=HardwareConfig(**hardware) if hardware else None,
         bench=BenchConfig(**raw.get("bench", {})),
         power=PowerConfig(
@@ -225,7 +228,9 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
     Ids must not look like virtual player roles. `providers` lists the provider domains that serve
     the device; `provider` alone is the one-provider form, and next to `providers` it must be one
     of them. `power` must be a list of socket ids, and needs a `[power]` table (`powered`).
-    `probe` must be an `ip:port` address.
+    `probe` must be an `ip:port` address. `deviceids` must be a list of AirPlay device ids.
+    `members` makes the entry a home theater set: other devices of the table that are no sets and
+    have `deviceids`, the first a TV with a `remote` pairing file.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -238,6 +243,22 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
         if sockets and not powered:
             msg = f"device {device_id!r} has power sockets but there is no [power] table"
             raise ValueError(msg)
+        deviceids = entry.get("deviceids", [])
+        if not isinstance(deviceids, list) or not all(isinstance(d, str) and d for d in deviceids):
+            msg = f"deviceids of device {device_id!r} must be a list of AirPlay device ids"
+            raise ValueError(msg)
+        members = entry.get("members", [])
+        if not isinstance(members, list) or not all(
+            isinstance(m, str) and m in raw and m != device_id and "members" not in raw[m]
+            for m in members
+        ):
+            msg = f"members of device {device_id!r} must be other devices of the table, no sets"
+            raise ValueError(msg)
+        if members and not (
+            all(raw[m].get("deviceids") for m in members) and "remote" in raw[members[0]]
+        ):
+            msg = f"members of set {device_id!r} need deviceids, and its TV {members[0]!r} a remote"
+            raise ValueError(msg)
     # entries may carry more keys than the ones a Device needs
     return {
         device_id: Device(
@@ -245,6 +266,9 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
             entry["name"],
             tuple(entry.get("power", ())),
             _probe(device_id, entry),
+            tuple(entry.get("members", ())),
+            tuple(entry.get("deviceids", ())),
+            entry.get("capture", ""),
         )
         for device_id, entry in raw.items()
     }
@@ -283,13 +307,11 @@ def _probe(device_id: str, entry: dict[str, Any]) -> str:
     return probe
 
 
-def _pairings(raw: dict[str, dict[str, Any]]) -> dict[str, Path]:
-    """Return the pairing file of each [devices] entry that names one, by device id."""
+def _files(raw: dict[str, dict[str, Any]], key: str) -> dict[str, Path]:
+    """Return the file each [devices] entry that names one under `key` names, by device id."""
     for device_id, entry in raw.items():
-        path = entry.get("pairing")
+        path = entry.get(key)
         if path is not None and not (isinstance(path, str) and Path(path).is_absolute()):
-            msg = f"pairing of device {device_id!r} must be an absolute path"
+            msg = f"{key} of device {device_id!r} must be an absolute path"
             raise ValueError(msg)
-    return {
-        device_id: Path(entry["pairing"]) for device_id, entry in raw.items() if "pairing" in entry
-    }
+    return {device_id: Path(entry[key]) for device_id, entry in raw.items() if key in entry}

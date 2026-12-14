@@ -564,10 +564,11 @@ Prerequisites:
 - `[hardware]` in `config/lab.toml` describes the macvlan network. The example's IP plan: subnet `10.50.0.0/24`, gateway `.1`, VM `.10`, shim `.11`, containers `.32-.63` (`ip_range`), outside the DHCP pool.
 - Optionally, devices on switchable power sockets, see Power below.
 - A device that plays only once paired, such as an AirPlay device that asks for a PIN, needs a stored pairing, see Pairings below.
+- An Apple TV with AirPlay speakers as its audio output is a home theater set, an entry of its own, see Apple setups below.
 
 ```
 lab hw init      # once per VM: shim files under /etc/systemd/network, networkctl reload, docker network lab-hw
-lab hw status    # checks the shim link is up and the network has the configured parent; lists the registry
+lab hw status    # checks the shim link is up and the network has the configured parent; lists the registry and each set's state
 ```
 
 `lab hw init` writes only files whose content changed and skips the network when it exists, so it is safe to repeat. To change the IP plan, remove the network first (`docker network rm lab-hw`, no run may be up) and run `lab hw init` again; `lab hw status` does not compare the network's addresses with `[hardware]`. A macvlan container cannot reach its host's parent address, so the VM gets the `lab-shim` interface with its own /32 and a route to the container range. A device run does the same checks before leasing and asks for `lab hw init` when one fails.
@@ -647,6 +648,56 @@ The file holds what the server itself stores for a paired device, in its own ter
 - An AirPlay device pairs the way the server's own setup flow does it, with the cliairplay the lab caches under `cache/cliairplay/<version>/` in the lab root: `cliairplay --pair-setup --client-name "Music Assistant" --port 7000 --dacp <first 16 characters of server_id, uppercased> <device address>` asks for the PIN the device shows and prints `CREDENTIALS: <hex>`, its `airplay_credentials`. 7000 is the usual AirPlay port; a device that announces another one for `_airplay._tcp` pairs on that.
 - Devices paired under different server ids cannot share a run: `lab run` refuses them before leasing, as it does a pairing file that does not load.
 - The file holds credentials: keep it in the secrets dir, mode 600. The lab names the file and its keys in errors, never a value, and writes the values only into the run's data dir (`runs/<run id>/data/settings.json`), which `lab gc` deletes with the run.
+
+### Apple setups
+
+An Apple TV and a HomePod stereo pair give three setups to test, each with its own `--providers` value:
+
+| Setup | Run | Book |
+|---|---|---|
+| The Apple TV on its own speakers | `lab run --ref <ref> --providers appletv-1` | `device:appletv-1` |
+| The HomePod pair on its own | `lab run --ref <ref> --providers homepods-1` | `device:homepods-1` |
+| The HomePods as the TV's audio output, a home theater set | `lab run --ref <ref> --providers hometheater-1` | `device:appletv-1 device:homepods-1` |
+
+The set is a `[devices]` entry of its own, with `members`, the TV first, and `name`, the player name of the coupled set in MA:
+
+```toml
+[devices]
+appletv-1 = { provider = "airplay", name = "Office", pairing = "/srv/lab/secrets/appletv-1.json", deviceids = ["<TV device id>"], remote = "/srv/lab/secrets/<file>.json", capture = "hw:CARD=<card>,DEV=0" }
+homepods-1 = { provider = "airplay", name = "HomePods", deviceids = ["<HomePod 1 device id>", "<HomePod 2 device id>"] }
+hometheater-1 = { provider = "airplay", name = "Home Cinema", members = ["appletv-1", "homepods-1"] }
+```
+
+- `deviceids` are the AirPlay device ids a member announces as `deviceid` in its `_airplay._tcp` TXT records, one per speaker. The lab finds the members by them, not by address: a HomePod of a pair may change its address.
+- `remote` names the lab's own remote pairing with the TV, independent of the one MA uses: a JSON object with the pyatv credentials of the TV's Companion and AirPlay protocols under `companion` and `airplay`. Pair each once with pyatv, such as `atvremote --id <TV device id> --protocol companion pair`, and store the credentials it prints; pyatv's pair-setup needs `srptools` 1.0.1, connecting works with the current release. The file holds credentials: keep it in the secrets dir, mode 600. The lab names the file and its keys in errors, never a value.
+- `capture` is the ALSA capture device the TV's HDMI goes into. tvOS ignores `menu` and app launches while no HDMI sink is present, so the lab records the card's audio into nothing from a few seconds before it wakes the TV until the keys are done; without a recording the keys change nothing. A session that holds `device:appletv-1` gets the card's nodes through `/etc/lab/devices` (see Sessions). A TV on a display needs no `capture`.
+- The set has no lease name of its own. A run of the set leases its members, starts its server with their pairings and powers their sockets. It runs the bench scenarios once, over `airplay`, on the one player `name`. `devices` and `devices:<domain>` never select the set, and a run of the set next to one of its members is refused.
+
+Coupling. The lab couples and uncouples the set the way a person does: it wakes the TV over Companion and walks Settings > Video and Audio > Audio Output to the HomePods' row under HOME CINEMA. Selecting that row toggles the HomePods as the TV's output, so the same keys couple and uncouple. It verifies the result in the TXT records, which needs no credentials:
+
+- coupled: the TV has `psgtp=1`, `pgmid=0` and a `psgid`; each HomePod has the same `psgid`, `psgtp=1` and a `pgmid` above 0. The TV's `gpn` becomes "Home Cinema".
+- uncoupled: no record carries `psgid` or `psgtp`, and each HomePod's `gid` starts with its `tsid`, the pair's own group. A HomePod without a record, such as one whose socket is off, does not count against it.
+- anything else is unknown, such as TV Speakers picked by hand on a coupled set. One toggle takes that back to uncoupled.
+
+A toggle takes about a minute: 55 s of keys, and the records follow within 11 s. Coupling reads the state, toggles only when needed, waits up to 60 s for the records and reads again; after two toggles it gives up with an error that lists the TXT keys it saw. A run of the set couples it before the server boots and uncouples it after the teardown, also after Ctrl-C, so it costs about two minutes. If the uncouple fails, the run still writes `summary.json`, then fails and names `lab hw uncouple <set>`. With `--keep` the set stays coupled until `lab release <run id>`, which uncouples it after the teardown.
+
+Every other run with a member among its devices reads the state before the server boots. A set that is not uncoupled is uncoupled first when the run leases all its members, as `--providers devices` does; any other run fails before it boots with the command that fixes it.
+
+```
+lab hw status                    # the set's members and state: coupled, uncoupled or unknown
+lab hw couple hometheater-1      # in a session that holds all members
+lab hw uncouple hometheater-1
+```
+
+A lab left coupled: book all members, run `lab hw uncouple hometheater-1` and check `lab hw status`. A `recording hw:... failed` error means the session cannot record the capture card (`arecord -l` lists it); nothing toggles until it is back. The card can hang off USB: `lsusb` on the bench host then lacks `2b89:5854` and `dmesg` shows errors -71, -110 and -62 for its port. A port reset does not bring it back, a replug on the bench host does. A HomePod can drop off the network after an uncouple, with no ping and no TXT record, which `lab hw status` does not count against uncoupled. `lab hw power-cycle homepods-1` brings it back; on the bench that also cuts socket 4, and with it the TV and three other devices.
+
+A tvOS update can move the rows of Settings. Automatic updates are off on the bench TV, so this happens only when the bench owner updates it. The key path is `TOGGLE` in `labctl/hometheater.py`, recorded on `TVOS_VERSION`. Each step in Settings first presses `up` past the top of its list and then `down` to its row, so it does not depend on where the focus was left. After an update, count the rows again on a display, update the steps and `TVOS_VERSION`, and check both directions with `lab hw couple` and `lab hw uncouple`. The first step picks the leftmost profile on the profile picker the TV shows after a longer standby; on the Home screen it opens a splash that the next step covers. Never start with `menu` or `home`: on the picker they start a screensaver that nothing dismisses.
+
+To reproduce a user's setup:
+
+1. Ask which of the three it is (on the TV, Settings > Video and Audio > Audio Output shows the HomePods under HOME CINEMA when they are its output) and which tvOS version the TV runs.
+2. Book its devices from the table and run its `--providers` value on the user's ref, with `--keep` to poke at the server.
+3. `lab release <run id>`, and check that `lab hw status` shows the set uncoupled.
 
 ## Maintenance
 

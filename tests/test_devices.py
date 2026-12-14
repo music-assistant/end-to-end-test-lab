@@ -6,7 +6,7 @@ from collections.abc import Iterator
 import pytest
 
 from labctl import devices as devices_module
-from labctl.devices import Device, answers, from_env, matches, to_env, wait_answer
+from labctl.devices import Device, answers, from_env, leased, matches, to_env, wait_answer
 
 WIIM = Device(("wiim",), "WiiM Ultra")
 
@@ -54,13 +54,27 @@ def test_matches_any_provider(provider: str, protocols: list[str], expected: boo
 
 
 def test_env_round_trip() -> None:
-    """LAB_DEVICES gives back the devices it was made of, power sockets and probes included."""
+    """LAB_DEVICES gives back the devices it was made of, with all their registry fields."""
     devices = {
         "wiim-1": Device(("wiim",), "WiiM Pro", ("4", "5")),
         "sonos-1": Device(("sonos",), "Office", ("3",), "192.0.2.10:1400"),
         "frame-1": Device(("airplay", "chromecast"), "Frame"),
+        "tv-1": Device(("airplay",), "TV", deviceids=("02:00:00:00:00:01",), capture="hw:X"),
+        "hometheater-1": Device(("airplay",), "Home Cinema", members=("tv-1", "frame-1")),
     }
     assert from_env(to_env(devices)) == devices
+
+
+def test_leased() -> None:
+    """A run leases a home theater set's members instead of the set, and every device once."""
+    devices = {
+        "tv-1": Device(("airplay",), "TV"),
+        "homepods-1": Device(("airplay",), "HomePods"),
+        "sonos-1": Device(("sonos",), "Office"),
+        "hometheater-1": Device(("airplay",), "Home Cinema", members=("tv-1", "homepods-1")),
+    }
+    assert leased(devices, ["sonos-1", "hometheater-1"]) == ("homepods-1", "sonos-1", "tv-1")
+    assert leased(devices, ["tv-1"]) == ("tv-1",)
 
 
 async def test_answers(listening: str, closed: str) -> None:

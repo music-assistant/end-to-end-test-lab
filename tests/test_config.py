@@ -13,6 +13,7 @@ from labctl.config import (
     register_account,
     unregister_account,
 )
+from labctl.devices import Device
 
 
 def test_example_config_loads() -> None:
@@ -22,7 +23,15 @@ def test_example_config_loads() -> None:
     assert cfg.broker.capacity == 2
     assert cfg.runs_dir == Path("/srv/lab/runs")
     assert "nightly" in cfg.images
-    assert sorted(cfg.devices) == ["homepod-1", "nestmini-1", "sonos-1", "wiim-1"]
+    assert sorted(cfg.devices) == [
+        "appletv-1",
+        "homepod-1",
+        "homepods-1",
+        "hometheater-1",
+        "nestmini-1",
+        "sonos-1",
+        "wiim-1",
+    ]
     assert cfg.devices["sonos-1"].providers == ("sonos",)
     assert cfg.devices["wiim-1"].providers == ("wiim", "airplay", "dlna")
     assert cfg.hardware is not None
@@ -198,6 +207,35 @@ def test_device_pairing_refused(tmp_path: Path, pairing: str) -> None:
     """A pairing that is not an absolute path fails to load, naming the device."""
     with pytest.raises(ValueError, match="pairing of device 'wiim-1' must be an absolute path"):
         load_config(_with_wiim(tmp_path, f'provider = "wiim", pairing = {pairing}'))
+
+
+def test_home_theater_set(tmp_path: Path) -> None:
+    """A set lists its members; they carry device ids, the TV a remote pairing and a capture."""
+    cfg = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    assert cfg.devices["hometheater-1"].members == ("appletv-1", "homepods-1")
+    assert cfg.devices["homepods-1"].deviceids == ("02:00:00:00:00:02", "02:00:00:00:00:03")
+    assert cfg.devices["appletv-1"].capture == "hw:CARD=Capture,DEV=0"
+    assert cfg.devices["sonos-1"] == Device(("sonos",), "Office Sonos")
+    assert cfg.remotes == {"appletv-1": Path("/srv/lab/secrets/appletv-1-remote.json")}
+
+
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [
+        ('members = ["sonos-1", "tv-9"]', "members of device 'wiim-1' must be other devices"),
+        ('members = ["wiim-1"]', "members of device 'wiim-1' must be other devices"),
+        ('members = ["hometheater-1"]', "members of device 'wiim-1' must be other devices"),
+        ('members = "sonos-1"', "members of device 'wiim-1' must be other devices"),
+        ('deviceids = "02:00:00:00:00:04"', "deviceids of device 'wiim-1' must be a list"),
+        ('remote = "remote.json"', "remote of device 'wiim-1' must be an absolute path"),
+        ('members = ["sonos-1", "homepods-1"]', "members of set 'wiim-1' need deviceids"),
+        ('members = ["homepods-1", "appletv-1"]', "and its TV 'homepods-1' a remote"),
+    ],
+)
+def test_home_theater_set_refused(tmp_path: Path, entry: str, error: str) -> None:
+    """Members are other devices of the registry, no sets, with device ids, the TV a remote."""
+    with pytest.raises(ValueError, match=error):
+        load_config(_with_wiim(tmp_path, f'provider = "wiim", {entry}'))
 
 
 def test_music_dir_follows_the_tone_sources(tmp_path: Path) -> None:

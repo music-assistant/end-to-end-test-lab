@@ -222,7 +222,9 @@ def main() -> None:
 def lease_names() -> frozenset[str]:
     """Return the leasable names of the lab config as it is on disk now."""
     config = load_config()
-    return resource_names(config.accounts, config.devices, config.bench)
+    # a home theater set leases its members
+    devices = [device_id for device_id, device in config.devices.items() if not device.members]
+    return resource_names(config.accounts, devices, config.bench)
 
 
 def _power_wiring() -> tuple[PowerConfig, dict[str, Device]]:

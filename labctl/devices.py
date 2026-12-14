@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 
 # real speakers on the bench have no capture and sit in a room, so keep them quiet; not 1, as a
@@ -28,6 +28,17 @@ class Device:
     power: tuple[str, ...] = ()
     # `ip:port` that accepts TCP connections while the device has power; empty for none
     probe: str = ""
+    # a home theater set's registry devices, the TV first; a run of the set leases them instead
+    members: tuple[str, ...] = ()
+    # the AirPlay device ids it announces in its `_airplay._tcp` TXT records, one per speaker
+    deviceids: tuple[str, ...] = ()
+    # the ALSA capture device its HDMI goes into; empty for none
+    capture: str = ""
+
+
+def leased(devices: Mapping[str, Device], device_ids: Iterable[str]) -> tuple[str, ...]:
+    """Return the registry devices a run of `device_ids` leases, a set's members for the set."""
+    return tuple(sorted({m for d in device_ids for m in devices[d].members or (d,)}))
 
 
 def matches(device: Device, name: str, provider: str, protocol_domains: Iterable[str]) -> bool:
@@ -78,7 +89,13 @@ def from_env(text: str) -> dict[str, Device]:
     """Parse a LAB_DEVICES value back into devices by id."""
     return {
         device_id: Device(
-            tuple(entry["providers"]), entry["name"], tuple(entry["power"]), entry["probe"]
+            tuple(entry["providers"]),
+            entry["name"],
+            tuple(entry["power"]),
+            entry["probe"],
+            tuple(entry["members"]),
+            tuple(entry["deviceids"]),
+            entry["capture"],
         )
         for device_id, entry in json.loads(text).items()
     }

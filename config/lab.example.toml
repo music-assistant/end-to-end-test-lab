@@ -71,7 +71,15 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # can check that its sockets switched.
 # `pairing = "/srv/lab/secrets/<file>.json"` is the stored pairing of a device that plays only once
 # paired; every run of the device starts its server with it, see Pairings in docs/runbook.md.
+# A home theater set couples AirPlay speakers to an Apple TV as its audio output: `members` lists
+# its devices, the TV first, and `name` is the set's player name in MA. The members need
+# `deviceids`, the AirPlay device ids they announce; the TV `remote`, the lab's own remote pairing
+# file, and `capture`, the ALSA device its HDMI goes into when no display takes it. See Apple
+# setups in docs/runbook.md.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod" }
 nestmini-1 = { provider = "chromecast", name = "Office Nest Mini" }
 wiim-1 = { providers = ["wiim", "airplay", "dlna"], name = "Office WiiM" }
+appletv-1 = { provider = "airplay", name = "Office TV", deviceids = ["02:00:00:00:00:01"], remote = "/srv/lab/secrets/appletv-1-remote.json", capture = "hw:CARD=Capture,DEV=0" }
+homepods-1 = { provider = "airplay", name = "Office HomePods", deviceids = ["02:00:00:00:00:02", "02:00:00:00:00:03"] }
+hometheater-1 = { provider = "airplay", name = "Home Cinema", members = ["appletv-1", "homepods-1"] }
