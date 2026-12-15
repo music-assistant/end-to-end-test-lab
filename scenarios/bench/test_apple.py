@@ -70,8 +70,8 @@ async def test_speaker_power_loss(device: str, ctx: CheckContext, run: LabRun) -
     if found is None:
         pytest.skip(f"{device} is no stereo pair and has none")
     pair, pair_entry = found
-    if len(pair_entry.power) < 2:
-        pytest.skip(f"{pair} has no socket that feeds one of its HomePods alone")
+    if not _feeds_one_homepod(run, pair, pair_entry):
+        pytest.skip(f"{pair}'s first socket does not feed one of its HomePods alone")
     ctx.record_property("device", device)
     ctx.record_property("socket_cut", f"{pair} {pair_entry.power[0]}")
     cut = functools.partial(run.power_cycle, pair, pair_entry.power[:1])
@@ -85,6 +85,18 @@ def _stereo_pair(run: LabRun, device: str) -> tuple[str, Device] | None:
     return next(
         ((d, e) for d, e in candidates.items() if not e.members and len(e.deviceids) >= 2), None
     )
+
+
+def _feeds_one_homepod(run: LabRun, pair: str, entry: Device) -> bool:
+    """Return whether the pair has more sockets and its first feeds no other device of the run."""
+    first, *rest = entry.power or ("",)
+    elsewhere = {
+        socket
+        for device, other in (run.devices | run.members).items()
+        if device != pair
+        for socket in other.power
+    }
+    return bool(rest) and first not in rest and first not in elsewhere
 
 
 def _is_apple_tv(ctx: CheckContext, device: str) -> bool:

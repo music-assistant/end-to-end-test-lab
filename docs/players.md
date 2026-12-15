@@ -371,7 +371,8 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   `POWER` is back within 10 s and the queue does not leave playing for 10 s. The option goes off at
   the end.
 - `speaker_power_loss` (`test_speaker_power_loss` in `test_apple.py`, marked `on_demand`, so only
-  in `lab run --on-demand`; on a stereo pair on two or more sockets and on a set with such a pair):
+  in `lab run --on-demand`; on a stereo pair on two or more sockets whose first feeds no other
+  device of the run, and on a set with such a pair):
   5 s into `a1t4`, queued twice so the queue still plays when the stop is due, labd switches the
   pair's first socket, the one of the HomePod at its `probe`, off and on again (`socket_cut`,
   `power_off_s`); the queue leaves playing within 60 s of the cut (`stopped_s`). Once `boot_s` has

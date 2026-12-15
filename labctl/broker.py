@@ -18,7 +18,8 @@ Each request is one JSON object per line with an `op` field; each reply is one l
   devices' power sockets with `[power]`.
 - `power_cycle {id, device}` switches the power of a device that lease `id` holds off and on
   again, and replies `{booting_s}` once it is back on. Optional `sockets` cuts only those of the
-  device's sockets. A socket it cuts that also feeds a device another lease holds is refused.
+  device's sockets. A socket it cuts that also feeds a device another lease holds is refused; a
+  session and its runs share their devices, so a run minds only its sibling runs.
 
 State is written to `state_file` (temp file + rename) after every change and reloaded
 on start.
@@ -165,11 +166,12 @@ class Broker:
         if holder is None or name not in holder.names:
             msg = f"lease {lease_id} does not hold {name}"
             raise ValueError(msg)
-        # names held by leases other than this one and its runs, whose devices a socket may share
+        # names held by leases other than this one, its runs and its session, whose devices a
+        # socket may share
         others = {
             held
             for lease in self._manager.leases
-            if lease_id not in (lease.id, lease.parent)
+            if lease.id not in (lease_id, holder.parent) and lease.parent != lease_id
             for held in lease.names
         }
         if shared := sorted(self._power.sharing(name, sockets) & others):

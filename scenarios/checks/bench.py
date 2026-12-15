@@ -758,6 +758,8 @@ async def speaker_power_loss(
             )
             stopped = next(r.time for r in ctx.events.events if r.event is event)
             ctx.record_property("stopped_s", round(stopped - cut_at, 1))
+            # a slow cut leaves no time to wait, and the stop may already be recorded
+            assert stopped - cut_at <= LOSS_STOP_TIMEOUT_S, "the queue stopped too late"
 
         await _sleep_until(booted)
         with ctx.step("available_again", POWER_LOSS_ISSUES):

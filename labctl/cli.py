@@ -404,7 +404,9 @@ def hw_power_cycle(config: LabConfig, device: str, sockets: tuple[str, ...]) -> 
     booting = _run(_client(config).power_cycle(session, device, sockets))
     click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
     time.sleep(booting)
-    address = config.devices[device].probe
+    entry = config.devices[device]
+    # the probe answers through the first socket, so it says nothing when only others went off
+    address = entry.probe if not sockets or entry.power[0] in sockets else ""
     if address and not asyncio.run(wait_answer(address, answering=True, timeout_s=BACK_TIMEOUT_S)):
         msg = (
             f"{device} did not come back after its socket went on:"
@@ -498,9 +500,7 @@ def _execute(
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
     run, checkout = _create_run(config, ref, spec)
-    # in a session, under the session's lease: labd counts the session as another lease that
-    # holds the devices when the run's own lease asks
-    broker_lease = (session_lease() or lease.id) if spec.on_demand else None
+    broker_lease = lease.id if spec.on_demand else None
     exit_code = _test(
         config, lease, run, checkout, spec.account_set, selection, keep, started, broker_lease
     )
