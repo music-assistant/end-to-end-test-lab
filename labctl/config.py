@@ -41,6 +41,17 @@ class BenchConfig:
 
 
 @dataclass(frozen=True)
+class AudioInput:
+    """Where a bench microphone or line input comes in: a `channel` of an ALSA capture device."""
+
+    capture: str
+    # the device's channel count
+    channels: int = 1
+    # the input's own channel of it, 1-based
+    channel: int = 1
+
+
+@dataclass(frozen=True)
 class PowerConfig:
     """When labd switches the power sockets of bench devices, see labctl/power.py."""
 
@@ -81,6 +92,8 @@ class LabConfig:
     remotes: dict[str, Path] = field(default_factory=dict)
     hardware: HardwareConfig | None = None
     bench: BenchConfig = field(default_factory=BenchConfig)
+    # what a device run records of each microphone and line input, by lease name (`mic:1`)
+    inputs: dict[str, AudioInput] = field(default_factory=dict)
     power: PowerConfig = field(default_factory=PowerConfig)
     # webhook the lab POSTs its notifications to, as JSON with `title` and `message`
     notify_url: str | None = None
@@ -144,6 +157,7 @@ def load_config(path: Path | None = None) -> LabConfig:
     secrets = raw.get("secrets", {})
     # a session container's own run network, which the host sets when it clones the session
     hardware = {**raw.get("hardware", {}), **_session_hardware()}
+    bench = BenchConfig(**raw.get("bench", {}))
     power = raw.get("power", {})
     return LabConfig(
         root=Path(raw["vm"]["root"]),
@@ -162,11 +176,12 @@ def load_config(path: Path | None = None) -> LabConfig:
         app_vars_file=Path(secrets["app_vars_file"]) if "app_vars_file" in secrets else None,
         # a session container's own address, which the host sets when it clones the session
         host=os.environ.get("LAB_HOST") or raw["vm"]["host"],
-        devices=_devices(raw.get("devices", {}), "power" in raw),
+        devices=_devices(raw.get("devices", {}), "power" in raw, bench),
         pairings=_files(raw.get("devices", {}), "pairing"),
         remotes=_files(raw.get("devices", {}), "remote"),
         hardware=HardwareConfig(**hardware) if hardware else None,
-        bench=BenchConfig(**raw.get("bench", {})),
+        bench=bench,
+        inputs=_inputs(raw.get("inputs", {}), bench),
         power=PowerConfig(
             idle_off_min=float(power.get("idle_off_min", PowerConfig.idle_off_min)),
             boot_s=float(power.get("boot_s", PowerConfig.boot_s)),
@@ -222,7 +237,9 @@ def _session_hardware() -> dict[str, str]:
     }
 
 
-def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]:
+def _devices(
+    raw: dict[str, dict[str, Any]], powered: bool, bench: BenchConfig
+) -> dict[str, Device]:
     """Registry entries of the [devices] table.
 
     Ids must not look like virtual player roles. `providers` lists the provider domains that serve
@@ -231,7 +248,7 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
     `probe` must be an `ip:port` address. `deviceids` must be a list of AirPlay device ids.
     `members` makes the entry a home theater set: two or more other devices of the table, each once,
     that are no sets and have `deviceids`, the first a TV with a `remote` pairing file. A set gets
-    the `deviceids` of its members.
+    the `deviceids` of its members. `input` must be a microphone or line input of `bench`.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -263,6 +280,9 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
         ):
             msg = f"members of set {device_id!r} need deviceids, and its TV {members[0]!r} a remote"
             raise ValueError(msg)
+        if "input" in entry and not _is_input(entry["input"], bench):
+            msg = f"input of device {device_id!r} must be a microphone or line input of [bench]"
+            raise ValueError(msg)
     # entries may carry more keys than the ones a Device needs
     return {
         device_id: Device(
@@ -273,9 +293,54 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
             tuple(entry.get("members", ())),
             _deviceids(raw, entry),
             entry.get("capture", ""),
+            entry.get("input", ""),
         )
         for device_id, entry in raw.items()
     }
+
+
+def _inputs(raw: dict[str, dict[str, Any]], bench: BenchConfig) -> dict[str, AudioInput]:
+    """Entries of the [inputs] table.
+
+    Keys must be lease names of the bench's microphones and line inputs, `mic:<n>` and `line:<n>`.
+    `capture` must name an ALSA capture device, `channels` must be a positive integer, the same for
+    every input on that device, and `channel` one of them that no other input on it takes.
+    """
+    inputs: dict[str, AudioInput] = {}
+    for name, entry in raw.items():
+        if not _is_input(name, bench):
+            msg = f"input {name!r} is no microphone or line input of [bench]"
+            raise ValueError(msg)
+        capture = entry.get("capture")
+        channels = entry.get("channels", AudioInput.channels)
+        channel = entry.get("channel", AudioInput.channel)
+        if not (isinstance(capture, str) and capture):
+            msg = f"capture of input {name!r} must name an ALSA capture device"
+            raise ValueError(msg)
+        if not (isinstance(channels, int) and channels > 0):
+            msg = f"channels of input {name!r} must be a positive integer"
+            raise ValueError(msg)
+        if not (isinstance(channel, int) and 0 < channel <= channels):
+            msg = f"channel of input {name!r} must be one of its {channels} channels"
+            raise ValueError(msg)
+        for other, known in inputs.items():
+            if known.capture == capture and known.channels != channels:
+                msg = f"inputs {other!r} and {name!r} on {capture} differ in its channel count"
+                raise ValueError(msg)
+            if known.capture == capture and known.channel == channel:
+                msg = f"inputs {other!r} and {name!r} share channel {channel} of {capture}"
+                raise ValueError(msg)
+        inputs[name] = AudioInput(capture, channels, channel)
+    return inputs
+
+
+def _is_input(name: object, bench: BenchConfig) -> bool:
+    """Return whether `name` is the lease name of a microphone or line input of `bench`."""
+    if not isinstance(name, str):
+        return False
+    kind, _, number = name.partition(":")
+    counts = {"mic": bench.microphones, "line": bench.line_inputs}
+    return number.isdecimal() and 0 < int(number) <= counts.get(kind, 0)
 
 
 def _providers(device_id: str, entry: dict[str, Any]) -> tuple[str, ...]:

@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ import yaml
 from labctl import hardware
 from labctl.analyze import SOURCE_TONE_HZ
 from labctl.config import PLAYER_KINDS, REPO_ROOT, LabConfig
-from labctl.devices import to_env
+from labctl.devices import leased, to_env
 from labctl.refs import Checkout
 
 RUN_META = "run.json"
@@ -40,6 +40,10 @@ FIFO = "/fifo/pcm"
 PCM_BYTES_PER_SECOND = 48000 * 2 * 2
 # players that write as fast as the FIFO drains; their pacer drains it at the PCM rate
 UNPACED_KINDS = ("slim", "mpd", "cast")
+# a device's `capture` is an HDMI capture card, which records stereo
+DEVICE_CAPTURE_CHANNELS = 2
+# the sound cards of the hardware the session holds
+SOUND_DEVICES = "/dev/snd"
 MPD_PORT = 6600
 APP_VARS_PATH = "/secrets/app_vars.json"
 # where scenarios see the server's data dir
@@ -87,6 +91,17 @@ class Selection:
 
 
 @dataclass(frozen=True)
+class Recording:
+    """A capture `name` a run writes of an ALSA capture device of `channels` channels."""
+
+    name: str
+    capture: str
+    channels: int
+    # the one channel it takes (1-based); None for all of them
+    channel: int | None = None
+
+
+@dataclass(frozen=True)
 class Run:
     """One run: its id, directory on the VM, the player roles it starts and its data dir."""
 
@@ -104,6 +119,8 @@ class Run:
     purpose: str = ""
     # provider domain the run pins its devices' output to
     protocol: str | None = None
+    # what the run records of the bench, next to its players' captures
+    recordings: tuple[Recording, ...] = ()
 
     @property
     def hardware(self) -> bool:
@@ -180,11 +197,14 @@ def create(
     devices: tuple[str, ...] = (),
     purpose: str = "",
     protocol: str | None = None,
+    recordings: tuple[Recording, ...] = (),
 ) -> Run:
     """Create the run directory and record the sha so gc keeps its worktree."""
     run_id = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
     run_dir = config.runs_dir / run_id
-    run = Run(run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol)
+    run = Run(
+        run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol, recordings
+    )
     run.captures_dir.mkdir(parents=True)
     meta = {
         "sha": checkout.sha,
@@ -194,6 +214,7 @@ def create(
         "deep": deep,
         "devices": list(devices),
         "protocol": protocol,
+        "recordings": [asdict(recording) for recording in recordings],
     }
     (run.dir / RUN_META).write_text(json.dumps(meta) + "\n")
     if account_data is None:
@@ -229,13 +250,37 @@ def load(config: LabConfig, run_id: str) -> Run:
     roles = tuple(role for role in services["tests"]["environment"]["LAB_ROLES"].split(",") if role)
     [data] = [v.removesuffix(":/data") for v in services["ma"]["volumes"] if v.endswith(":/data")]
     account_data = None if Path(data) == run_dir / "data" else Path(data)
-    # run.json of runs older than gate areas, devices, purposes or protocols lacks those keys
+    # run.json of runs older than gate areas, devices, purposes, protocols or recordings lacks
+    # those keys
     meta = json.loads((run_dir / RUN_META).read_text())
     areas = tuple(meta.get("areas", ()))
     devices = tuple(meta.get("devices", ()))
     deep = meta.get("deep", False)
     purpose, protocol = meta.get("purpose", ""), meta.get("protocol")
-    return Run(run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol)
+    recordings = tuple(Recording(**recording) for recording in meta.get("recordings", ()))
+    return Run(
+        run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol, recordings
+    )
+
+
+def recordings(
+    config: LabConfig, devices: tuple[str, ...], inputs: tuple[str, ...]
+) -> tuple[Recording, ...]:
+    """Return what a run of `devices` records, with the bench `inputs` of [inputs] it holds.
+
+    Every leased device with a `capture` records all its channels under its device id, and every
+    input its channel under its lease name with `-` for `:`, such as `mic-1`.
+    """
+    captured = [
+        Recording(device, config.devices[device].capture, DEVICE_CAPTURE_CHANNELS)
+        for device in leased(config.devices, devices)
+        if config.devices[device].capture
+    ]
+    heard = {name.replace(":", "-"): config.inputs[name] for name in inputs}
+    return (
+        *captured,
+        *(Recording(name, i.capture, i.channels, i.channel) for name, i in heard.items()),
+    )
 
 
 def role_kind(role: str) -> str:
@@ -319,6 +364,8 @@ def render_compose(
         services[POTOKEN_SERVICE] = potoken_service(config)
     else:
         services[RADIO_SERVICE] = _radio_service(run)
+    for recorder, recordings in _recorders(run.recordings).items():
+        services[recorder] = _recorder_service(run, recordings)
     volumes: dict[str, Any] = {}
     for role in run.roles:
         if role_kind(role) == "sendspin":
@@ -356,6 +403,7 @@ def render_compose(
             "LAB_DEVICES": to_env({device: config.devices[device] for device in run.devices}),
             "LAB_MEMBERS": to_env({member: config.devices[member] for member in members}),
             "LAB_PROTOCOL": run.protocol or "",
+            "LAB_RECORDINGS": ",".join(recording.name for recording in run.recordings),
         },
         # scenarios from the lab repo at run creation, so their edits need no image rebuild
         "volumes": [
@@ -386,7 +434,8 @@ def render_compose(
         # several runs share the hardware network, so plain service names would resolve to
         # another run's containers; every service also answers to its project-scoped name
         for name, service in services.items():
-            service["networks"] = {"default": {"aliases": [service_host(run, name)]}}
+            if "network_mode" not in service:
+                service["networks"] = {"default": {"aliases": [service_host(run, name)]}}
     project: dict[str, Any] = {
         "name": run.project,
         "services": services,
@@ -529,13 +578,13 @@ def teardown(run: Run) -> None:
     # SIGTERM lets the capture sidecars finalize their files; stop waits for them to exit
     _compose(run, "stop", "-t", str(STOP_TIMEOUT_S))
     (run.dir / "ma.log").write_text(_compose(run, "logs", "--no-color", "--no-log-prefix", "ma"))
-    if run.roles:
+    pacers = [
+        f"{role}-pacer" for role in run.roles if role_kind(role) not in ("sendspin", "source")
+    ]
+    if players := [*run.roles, *pacers, *_recorders(run.recordings)]:
         # exit status first: a crashed player logs nothing about its death
-        pacers = [
-            f"{role}-pacer" for role in run.roles if role_kind(role) not in ("sendspin", "source")
-        ]
-        status = _compose(run, "ps", "-a", "--format", "{{.Name}} {{.Status}}", *run.roles, *pacers)
-        logs = _compose(run, "logs", "--no-color", "-t", *run.roles, *pacers)
+        status = _compose(run, "ps", "-a", "--format", "{{.Name}} {{.Status}}", *players)
+        logs = _compose(run, "logs", "--no-color", "-t", *players)
         (run.dir / "players.log").write_text(status + logs)
     _compose(run, "down", "-v", "--remove-orphans")
     chown_to_me(run.dir)
@@ -718,6 +767,26 @@ def _pacer_service(run: Run, role: str, fifo_volume: str) -> dict[str, Any]:
     }
 
 
+def _recorder_service(run: Run, recordings: list[Recording]) -> dict[str, Any]:
+    """Capture sidecar that records an ALSA capture device of the session into `recordings`."""
+    captures = [r.name if r.channel is None else f"{r.name}={r.channel}" for r in recordings]
+    return {
+        "image": PLAYERS_IMAGE,
+        # from the run's copy, so its edits need no image rebuild
+        "command": [
+            *("python3", "-m", "labctl.pacer", "--dir", "/captures"),
+            *("--channels", str(recordings[0].channels), "--alsa", recordings[0].capture),
+            *(arg for capture in captures for arg in ("--capture", capture)),
+        ],
+        "working_dir": TESTS_SRC_DIR,
+        "volumes": [f"{run.src_dir}:{TESTS_SRC_DIR}:ro", f"{run.captures_dir}:/captures"],
+        "devices": [f"{SOUND_DEVICES}:{SOUND_DEVICES}"],
+        # it needs no network, and on the hardware network it would take an address of the run's
+        "network_mode": "none",
+        "stop_grace_period": f"{STOP_TIMEOUT_S}s",
+    }
+
+
 def _radio_service(run: Run) -> dict[str, Any]:
     """Mock internet radio the streams scenarios play ICY and HLS from."""
     health = (
@@ -829,6 +898,17 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
             }
     msg = f"no player service for role {role!r}"
     raise ValueError(msg)
+
+
+def _recorders(recordings: tuple[Recording, ...]) -> dict[str, list[Recording]]:
+    """Group recordings by their ALSA device, which one sidecar opens once, by its service name.
+
+    A sidecar is named after the first recording of its device.
+    """
+    by_capture: dict[str, list[Recording]] = {}
+    for recording in recordings:
+        by_capture.setdefault(recording.capture, []).append(recording)
+    return {f"{group[0].name}-recorder": group for group in by_capture.values()}
 
 
 def _node_id(testcase: ET.Element) -> str:

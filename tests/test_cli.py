@@ -1,8 +1,9 @@
 """The lab command line."""
 
+import contextlib
 import json
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from labctl.broker_client import BrokerClient, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
 from labctl.hometheater import State
+from labctl.plan import RunSpec
 
 
 def power_cycle(
@@ -331,3 +333,54 @@ def test_release_uncouples_only_while_the_hold_lasts(
     assert result.exit_code == 0, result.output
     assert sets.calls == calls
     assert released == ["hold-1"]
+
+
+@pytest.mark.parametrize(
+    ("session", "held", "inputs"),
+    [
+        ("session-1", ["device:sonos-1", "mic:1", "audio"], ("mic:1",)),
+        ("session-1", ["device:sonos-1", "mic:1"], ()),
+        ("session-1", ["device:sonos-1", "audio"], ()),
+        (None, [], ()),
+    ],
+)
+def test_device_run_records_the_microphone_of_its_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    session: str | None,
+    held: list[str],
+    inputs: tuple[str, ...],
+) -> None:
+    """A device run leases and records the inputs its session holds along with `audio`."""
+    leased: list[str] = []
+    recorded: list[object] = []
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": [{"id": "session-1", "names": held}]}
+
+    @contextlib.contextmanager
+    def lease_sync(
+        self: BrokerClient, owner: str, ref: str, names: Iterable[str] = (), **kwargs: object
+    ) -> Iterator[HeldLease]:
+        leased.extend(names)
+        yield HeldLease("lease-1")
+
+    def execute(*args: object) -> tuple[runs.Run, refs.Checkout, int]:
+        # the inputs it records, after config, lease, ref, spec, selection and keep
+        recorded.append(args[6])
+        return example_run(tmp_path, "sonos-1"), refs.Checkout("dev", "0" * 40, tmp_path, ""), 0
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setattr(BrokerClient, "lease_sync", lease_sync)
+    monkeypatch.setattr(cli, "_execute", execute)
+    if session is None:
+        monkeypatch.delenv("LAB_SESSION", raising=False)
+    else:
+        monkeypatch.setenv("LAB_SESSION", session)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    spec = RunSpec("bench", "bench dev sonos-1 sonos", (), "bench", devices=("sonos-1",))
+
+    assert cli._one_run(config, "dev", spec, None, False) == 0
+
+    assert leased == ["device:sonos-1", *(["mic:1", "audio"] if inputs else [])]
+    assert recorded == [inputs]

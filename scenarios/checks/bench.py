@@ -1,10 +1,11 @@
-"""Bench checks for real devices: queue and player state and timing, no audio capture."""
+"""Bench checks for real devices: queue and player state and timing, and what the bench hears."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import dataclasses
+import statistics
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -41,6 +42,7 @@ from scenarios.helpers import queue_field, queue_playing, until
 if TYPE_CHECKING:
     from music_assistant_models.player import Player
 
+    from labctl.analyze import Capture
     from scenarios.checks.context import CheckContext
 
 ALBUM_ISSUES = ("#6666", "#6562", "#6860")
@@ -125,6 +127,19 @@ PLAYED_BEFORE_CUT_S = 5.0
 LOSS_STOP_TIMEOUT_S = 60.0
 # from the end of the boot time; a HomePod is available once its `_airplay._tcp` record is current
 BACK_TIMEOUT_S = 180.0
+
+# clear of the harmonics of the mains hum the room microphone picks up
+HEARD_TONE = "a2t4"
+# at DEVICE_VOLUME the temporary USB room microphone heard a device as little as 1 dB above
+# HEARD_DB, at 5 over 6 dB; see docs/players.md
+HEARD_VOLUME = 5
+# a tone this far above the noise around its frequency is heard; noise alone stayed under 11 dB
+HEARD_DB = 15.0
+# listened to after the tone was first heard, for its level
+HEARD_HOLD_S = 3.0
+# a stopped device falls silent within SILENT_WITHIN_S and stays so for SILENT_MIN_S after
+SILENT_WITHIN_S = 5.0
+SILENT_MIN_S = 2.0
 
 
 @check
@@ -614,6 +629,47 @@ async def bench_output_protocol(ctx: CheckContext, device: str, protocol: str) -
 
 
 @check
+async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
+    """Check `recording` hears the device's tone once it plays, and nothing of it after stop.
+
+    Fails without the recording, or when it stopped, as when its sound card went away.
+    """
+    queue_id = ctx.player_id(device)
+    freq_hz = next(tone.freq_hz for tone in ctx.tones.tracks if tone.id == HEARD_TONE)
+    with ctx.step("recording"):
+        _recorded(ctx, recording, time.time())
+    try:
+        if PlayerFeature.VOLUME_SET in _player(ctx, queue_id).supported_features:
+            await _set_volume(ctx, queue_id, HEARD_VOLUME)
+        started = await _play(ctx, queue_id, (HEARD_TONE,), ())
+        with ctx.step("heard"):
+            heard = await _until_heard(ctx, recording, freq_hz, started)
+            ctx.record_property("heard_s", round(heard - started, 2))
+            await _sleep_until(heard + HEARD_HOLD_S)
+            windows = _recorded(ctx, recording, heard).narrowband(freq_hz)
+            prominence = statistics.median(w.prominence for w in windows)
+            ctx.record_property("heard_db", round(statistics.median(w.level for w in windows), 1))
+            ctx.record_property("prominence_db", round(prominence, 1))
+            assert prominence >= HEARD_DB, (
+                f"the tone stood {prominence:.1f} dB above the noise around it once heard,"
+                f" under {HEARD_DB:.0f} dB"
+            )
+    finally:
+        stopped = time.time()
+        await _stop(ctx, queue_id)
+        await _restore_volume(ctx, queue_id)
+
+    with ctx.step("silent_after_stop"):
+        await _sleep_until(stopped + SILENT_WITHIN_S + SILENT_MIN_S)
+        windows = _recorded(ctx, recording, stopped).narrowband(freq_hz)
+        last = max((w.t0 for w in windows if w.prominence >= HEARD_DB), default=stopped)
+        ctx.record_property("silent_s", round(max(last - stopped, 0.0), 2))
+        assert last < stopped + SILENT_WITHIN_S, (
+            f"{recording} still heard the tone {last - stopped:.1f} s after stop"
+        )
+
+
+@check
 async def pair_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str, ...]) -> None:
     """Check a stereo pair is one multi-channel player with a stereo layout.
 
@@ -776,6 +832,39 @@ async def speaker_power_loss(
             await _stop(ctx, player_id)
         # so the next test finds the HomePod booted
         await _sleep_until(booted)
+
+
+async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since: float) -> float:
+    """Wait until `recording` hears `freq_hz` after `since`; return the time it was first heard."""
+    while True:
+        windows = [w for w in _recorded(ctx, recording, since).narrowband(freq_hz) if w.t0 >= since]
+        heard = next((w.t0 for w in windows if w.prominence >= HEARD_DB), None)
+        if heard is not None:
+            return heard
+        if time.time() > since + START_TIMEOUT_S:
+            loudest = max((w.prominence for w in windows), default=0.0)
+            msg = (
+                f"{recording} did not hear the tone within {START_TIMEOUT_S:.0f} s of the play:"
+                f" at most {loudest:.1f} dB above the noise around it, under {HEARD_DB:.0f} dB"
+            )
+            raise AssertionError(msg)
+        await asyncio.sleep(POLL_S)
+
+
+def _recorded(ctx: CheckContext, recording: str, since: float) -> Capture:
+    """Load a recording from `since`; fail without one or when it stopped, a fault of the bench."""
+    try:
+        capture = ctx.capture(recording, since)
+    except FileNotFoundError:
+        msg = f"no recording {recording}: its recorder did not start, see players.log"
+        raise AssertionError(msg) from None
+    if capture.ended is not None:
+        msg = (
+            f"no recording {recording} for the last {time.time() - capture.ended:.0f} s: its sound"
+            " card went away or another process holds it, see players.log"
+        )
+        raise AssertionError(msg)
+    return capture
 
 
 async def _play(

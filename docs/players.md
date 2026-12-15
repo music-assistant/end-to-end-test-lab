@@ -265,14 +265,15 @@ The WiiM Ultra (firmware Linkplay.5.2.829661) reported an elapsed time of 59.8 s
 `a3t1` ended, which is the length of the `a1t4` track the seek check played just before: the
 same stale-position shape as #6839.
 
-Real devices bootstrap at volume 2: nothing listens to them, so the level only matters for the
-people in the room. The server takes a device's own level when it connects to it, so bootstrap
+Real devices bootstrap at volume 2, quiet for the people in the room; `bench_heard` turns a
+device up to 5 while it listens. The server takes a device's own level when it connects to it, so bootstrap
 sets the level again until the server has reported nothing else for 5 s, and fails the run when
 that takes over 30 s. Not 1: a HomePod at 1 reports 10 at every session start and resume, and the
 server follows it on a resume.
 
-Real devices have no capture, so the checks in `scenarios/checks/bench.py` assert queue state,
-`elapsed_time` and position only. Margins are wider than on the virtual players: 20 s to start
+Real devices have no capture of what the server sends them, so the checks in
+`scenarios/checks/bench.py` assert queue state, `elapsed_time` and position; only `bench_heard`
+listens to what the bench records of a device. Margins are wider than on the virtual players: 20 s to start
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
@@ -336,6 +337,14 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
+- `bench_heard` (`test_heard` in `test_play_stop.py`, on every leased device the run records, by
+  its own `capture` or else by its `input`; see Listening in the runbook): at volume 5, the
+  recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
+  whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
+  the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
+  After the stop, nothing of it is heard later than 5 s on, over 7 s (`silent_s`), and the volume
+  goes back to 2. A device the run does not record skips the test; a recording that is missing or
+  stopped fails it (`no recording <name>`).
 - `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,
   devices in a run over `chromecast` or `sonos`, needs the docker socket of the run): with the live
   source quality of the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed,
@@ -396,6 +405,27 @@ after 12.8 s, without a restart. Both players stayed available with their id, an
 Uncoupled, HomePod 1 answered its probe 35 s after its socket went on. Cut while the set was
 coupled, it came back on another address, which its probe does not cover, and went back to its own
 when the set was uncoupled.
+
+The listening check against `dev` (2026-12-15), with the temporary USB microphone in the bench room,
+which the audio interface's microphone replaces (volume 5 and the 15 dB come from these numbers and
+get measured again with it): the noise around 1324 Hz was at -106 dBFS, under mains hum that put the
+whole band at -41 dBFS, and stood at most 10.6 dB above the median around it in some 1500 windows of
+noise. Median level and prominence of `a2t4` per volume (runs 20261215-175901-b373 and
+20261215-180410-2671):
+
+| Device | volume 2 | 3 | 5 | 10 |
+|---|---|---|---|---|
+| Nest Hub | -82.8 dBFS, 22.9 dB | -81.5 dBFS, 23.7 dB | -79.5 dBFS, 26.3 dB | -73.9 dBFS, 31.5 dB |
+| SYMFONISK Bookshelf | -84.1 dBFS, 21.9 dB | -82.6 dBFS, 23.3 dB | -79.2 dBFS, 26.7 dB | -70.9 dBFS, 35.0 dB |
+| Sonos Port | -90.0 dBFS, 16.3 dB | -87.8 dBFS, 18.0 dB | -84.5 dBFS, 21.5 dB | -75.1 dBFS, 30.8 dB |
+| Chromecast Audio | not heard | not heard | not heard | not heard |
+
+The Port's output reaches a speaker in the room; the Chromecast Audio's does not. The check itself
+heard the Port and the Bookshelf 0.37 and 0.42 s after the play, 21.1 and 26.6 dB out, and nothing
+after the stop, in 11 s each; that run took 900 s, against 876 s without the microphone (runs
+20261215-180959-0f2d and 20261215-182524-9b69). The Apple TV's HDMI capture heard the tone 2.27 s
+after the play at -40.5 dBFS, over digital silence, and nothing 0.67 s after the stop, in 13 s (run
+20261215-185135-c72e).
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes

@@ -35,7 +35,7 @@ from labctl.analyze import Manifest
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.devices import leased, wait_answer
-from labctl.leases import account_resource, device_resource
+from labctl.leases import AUDIO, account_resource, device_resource
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines
 
@@ -474,12 +474,15 @@ def _one_run(config: LabConfig, ref: str, spec: RunSpec, test_expr: str | None, 
     """Lease and run one planned run, with one rerun of its failures for a gate."""
     names = [account_resource(spec.account_set)] if spec.account_set else []
     names += [device_resource(device) for device in leased(config.devices, spec.devices)]
+    # a device run also records the microphones and line inputs its session holds
+    inputs = _recorded_inputs(config) if spec.devices else ()
+    names += [*inputs, AUDIO] if inputs else []
     # synchronous, so Ctrl-C lands in _test and tears the run down before the release
     with _client(config).lease_sync(
         spec.purpose, ref, names, on_queued=_print_position, on_booting=_print_booting
     ) as lease:
         selection = runs.Selection(spec.marker, test_expr)
-        run, checkout, exit_code = _execute(config, lease, ref, spec, selection, keep)
+        run, checkout, exit_code = _execute(config, lease, ref, spec, selection, keep, inputs)
         # a kept run stays up as it failed, for debugging
         if spec.rerun and exit_code == 1 and not keep:
             if (run.dir / "junit.xml").exists():
@@ -496,10 +499,11 @@ def _execute(
     spec: RunSpec,
     selection: runs.Selection,
     keep: bool,
+    inputs: tuple[str, ...] = (),
 ) -> tuple[runs.Run, refs.Checkout, int]:
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
-    run, checkout = _create_run(config, ref, spec)
+    run, checkout = _create_run(config, ref, spec, inputs)
     broker_lease = lease.id if spec.on_demand else None
     exit_code = _test(
         config, lease, run, checkout, spec.account_set, selection, keep, started, broker_lease
@@ -507,8 +511,10 @@ def _execute(
     return run, checkout, exit_code
 
 
-def _create_run(config: LabConfig, ref: str, spec: RunSpec) -> tuple[runs.Run, refs.Checkout]:
-    """Check out `ref` and create a run for `spec`."""
+def _create_run(
+    config: LabConfig, ref: str, spec: RunSpec, inputs: tuple[str, ...] = ()
+) -> tuple[runs.Run, refs.Checkout]:
+    """Check out `ref` and create a run for `spec` that records the bench `inputs`."""
     account_set = spec.account_set
     if account_set is not None and accounts.is_open(config, account_set):
         msg = f"account set {account_set} has a login instance, freeze it first"
@@ -525,6 +531,7 @@ def _create_run(config: LabConfig, ref: str, spec: RunSpec) -> tuple[runs.Run, r
             spec.devices,
             spec.purpose,
             spec.protocol,
+            runs.recordings(config, spec.devices, inputs),
         )
     return run, checkout
 
@@ -543,6 +550,7 @@ def _rerun(
         devices=first.devices,
         purpose=first.purpose,
         protocol=first.protocol,
+        recordings=first.recordings,
     )
     click.echo(f"run {first.id}: rerunning {len(failed)} failed tests as run {rerun.id}")
     selection = runs.Selection(marker, node_ids=failed)
@@ -800,6 +808,17 @@ def _ensure_set(config: LabConfig, set_id: str, coupled: bool) -> None:
         toggles = asyncio.run(hometheater.ensure(config, set_id, coupled))
     wanted = hometheater.State.COUPLED if coupled else hometheater.State.UNCOUPLED
     click.echo(f"{set_id} {wanted}" if toggles else f"{set_id} was {wanted} already")
+
+
+def _recorded_inputs(config: LabConfig) -> tuple[str, ...]:
+    """Return the bench inputs of [inputs] that this lab's session holds, with `audio`."""
+    session = session_lease()
+    if session is None or not config.inputs:
+        return ()
+    held = set(_lease_names(config, session) or ())
+    if AUDIO not in held:
+        return ()
+    return tuple(sorted(name for name in config.inputs if name in held))
 
 
 def _session_holds(config: LabConfig, names: Iterable[str]) -> bool:

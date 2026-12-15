@@ -40,6 +40,10 @@ STAMP_JITTER_S = 0.005
 STAMP_LATE_READ_S = 0.13
 STAMP_SETTLE_S = 0.04
 STAMP_CONFIRM_S = 0.5
+# a frequency's level is compared with the median of the spectrum this far around it, outside its
+# main lobe: two bins either side for the Hann window, one more for a frequency between bins
+NARROWBAND_HZ = 250.0
+MAIN_LOBE_BINS = 3
 
 Samples = npt.NDArray[np.float32]
 
@@ -101,6 +105,19 @@ class Segment(NamedTuple):
     def duration(self) -> float:
         """Length of the segment in seconds."""
         return self.t1 - self.t0
+
+
+class Narrowband(NamedTuple):
+    """One window's level at a frequency and the level of the spectrum around it, in dBFS."""
+
+    t0: float
+    level: float
+    floor: float
+
+    @property
+    def prominence(self) -> float:
+        """How far the frequency stands out of the spectrum around it, in dB."""
+        return self.level - self.floor
 
 
 class Overlap(NamedTuple):
@@ -269,6 +286,28 @@ class Capture:
         if not medians or max(medians) - min(medians) > MARKER_AGREE_S:
             return None
         return medians[0]
+
+    def narrowband(self, freq_hz: float) -> list[Narrowband]:
+        """Return the level at `freq_hz` of every window, against the spectrum around it.
+
+        A tone that `timeline` takes for silence, such as a speaker a room microphone hears, still
+        stands out of the noise around its frequency.
+        """
+        count = len(self.samples) // WINDOW
+        hann = sps.get_window("hann", WINDOW)
+        frames = self.samples[: count * WINDOW].reshape(count, WINDOW).astype(np.float64)
+        spectrum = np.abs(np.fft.rfft(frames * hann, axis=1)) * (2.0 / hann.sum())
+        bin_hz = self.rate / WINDOW
+        k = round(freq_hz / bin_hz)
+        # the bins either side catch a frequency a sample clock moved off its bin
+        level = spectrum[:, k - 1 : k + 2].max(axis=1)
+        width = round(NARROWBAND_HZ / bin_hz)
+        around = np.r_[k - width : k - MAIN_LOBE_BINS, k + MAIN_LOBE_BINS + 1 : k + width + 1]
+        floor = np.median(spectrum[:, around], axis=1)
+        return [
+            Narrowband(self._time(i * WINDOW), _db(float(level[i])), _db(float(floor[i])))
+            for i in range(count)
+        ]
 
     def level(self, t0: float, t1: float, kind: str | None = None) -> float | None:
         """Return the median level in dBFS of the windows inside [t0, t1], only `kind` if given.

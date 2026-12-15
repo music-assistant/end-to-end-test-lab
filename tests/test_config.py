@@ -6,6 +6,7 @@ import pytest
 
 from labctl.config import (
     REPO_ROOT,
+    AudioInput,
     BenchConfig,
     HardwareConfig,
     PowerConfig,
@@ -38,6 +39,10 @@ def test_example_config_loads() -> None:
     assert cfg.hardware.network == "lab-hw"
     assert cfg.notify_url is None
     assert cfg.bench == BenchConfig(microphones=1, line_inputs=5, haos_slots=1)
+    assert cfg.inputs == {
+        "mic:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 1),
+        "line:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 3),
+    }
     assert cfg.soloist_canary_dir == Path("/srv/lab/soloist-canary")
 
 
@@ -130,6 +135,66 @@ def test_power(tmp_path: Path) -> None:
     path.write_text(example.replace(wiim, powered.replace('["4", "pair 2"]', '"4"')) + "[power]\n")
     with pytest.raises(ValueError, match="power of device 'wiim-1' must be a list"):
         load_config(path)
+
+
+def test_inputs(tmp_path: Path) -> None:
+    """An input of [bench] names its ALSA capture device, that device's channels, and its own."""
+    path = tmp_path / "lab.toml"
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    line = '"line:5" = { capture = "hw:CARD=Line,DEV=0" }\n'
+    path.write_text(example.replace("[inputs]\n", f"[inputs]\n{line}"))
+    assert load_config(path).inputs == {
+        "line:5": AudioInput("hw:CARD=Line,DEV=0", 1, 1),
+        "mic:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 1),
+        "line:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 3),
+    }
+
+
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [
+        ('"mic:2" = { capture = "hw:1" }', "input 'mic:2' is no microphone or line input"),
+        ('"line:0" = { capture = "hw:1" }', "input 'line:0' is no microphone or line input"),
+        ('"audio" = { capture = "hw:1" }', "input 'audio' is no microphone or line input"),
+        ('"haos:1" = { capture = "hw:1" }', "input 'haos:1' is no microphone or line input"),
+        ('"line:2" = { channels = 2 }', "capture of input 'line:2' must name an ALSA capture"),
+        ('"line:2" = { capture = "" }', "capture of input 'line:2' must name an ALSA capture"),
+        ('"line:2" = { capture = "hw:1", channels = 0 }', "channels of input 'line:2' must be"),
+        ('"line:2" = { capture = "hw:1", channels = "2" }', "channels of input 'line:2' must be"),
+        ('"line:2" = { capture = "hw:1", channel = 2 }', "channel of input 'line:2' must be one"),
+        ('"line:2" = { capture = "hw:1", channels = 2, channel = 0 }', "channel of input 'line:2'"),
+        (
+            '"line:2" = { capture = "hw:CARD=Interface,DEV=0", channels = 6, channel = 2 }',
+            "inputs 'line:2' and 'mic:1' on hw:CARD=Interface,DEV=0 differ in its channel count",
+        ),
+        (
+            '"line:2" = { capture = "hw:CARD=Interface,DEV=0", channels = 8 }',
+            "inputs 'line:2' and 'mic:1' share channel 1 of hw:CARD=Interface,DEV=0",
+        ),
+    ],
+)
+def test_inputs_refused(tmp_path: Path, entry: str, error: str) -> None:
+    """An input that is no mic or line input of [bench], or has no channel of its own, fails."""
+    path = tmp_path / "lab.toml"
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    path.write_text(example.replace("[inputs]\n", f"[inputs]\n{entry}\n"))
+    with pytest.raises(ValueError, match=error):
+        load_config(path)
+
+
+def test_device_input(tmp_path: Path) -> None:
+    """A device names the input that hears it; a device without one has none."""
+    cfg = load_config(_with_wiim(tmp_path, 'provider = "wiim", input = "line:5"'))
+    assert cfg.devices["wiim-1"].input == "line:5"
+    assert cfg.devices["homepods-1"].input == "mic:1"
+    assert cfg.devices["sonos-1"].input == ""
+
+
+@pytest.mark.parametrize("name", ['"mic:2"', '"line:6"', '"audio"', '""', "1"])
+def test_device_input_refused(tmp_path: Path, name: str) -> None:
+    """An input that is no microphone or line input of [bench] fails to load, naming the device."""
+    with pytest.raises(ValueError, match="input of device 'wiim-1' must be a microphone or line"):
+        load_config(_with_wiim(tmp_path, f'provider = "wiim", input = {name}'))
 
 
 @pytest.mark.parametrize(

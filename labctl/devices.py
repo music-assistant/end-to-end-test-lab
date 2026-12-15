@@ -35,6 +35,9 @@ class Device:
     deviceids: tuple[str, ...] = ()
     # the ALSA capture device its HDMI goes into; empty for none
     capture: str = ""
+    # the bench input that hears it: `mic:<n>` in its room, or the `line:<n>` its output is wired
+    # to; empty for none
+    input: str = ""
 
 
 def leased(devices: Mapping[str, Device], device_ids: Iterable[str]) -> tuple[str, ...]:
@@ -97,6 +100,7 @@ def from_env(text: str) -> dict[str, Device]:
             tuple(entry["members"]),
             tuple(entry["deviceids"]),
             entry["capture"],
+            entry["input"],
         )
         for device_id, entry in json.loads(text).items()
     }

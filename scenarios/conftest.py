@@ -55,6 +55,19 @@ class LabRun:
     # labd's socket and the lease an on-demand run power-cycles its devices under
     broker_socket: Path | None = None
     broker_lease: str | None = None
+    # the captures of what the run records of the bench: a device's `capture` under its id, a
+    # microphone or line input under its lease name with `-` for `:`
+    recordings: tuple[str, ...] = ()
+
+    def heard_on(self, device: str) -> str | None:
+        """Return the recording that hears a leased device: its own capture, else its `input`'s.
+
+        None when the run records neither.
+        """
+        if device in self.recordings:
+            return device
+        heard = self.devices[device].input.replace(":", "-")
+        return heard if heard in self.recordings else None
 
     def plays_over_protocol(self, player: Player) -> bool:
         """Return whether a player has audio over the run's protocol; true in an unpinned run."""
@@ -332,6 +345,7 @@ def lab_run() -> LabRun:
         protocol=os.environ.get("LAB_PROTOCOL") or None,
         broker_socket=Path(socket) if (socket := os.environ.get("LAB_BROKER_SOCKET")) else None,
         broker_lease=os.environ.get("LAB_BROKER_LEASE"),
+        recordings=tuple(name for name in os.environ.get("LAB_RECORDINGS", "").split(",") if name),
     )
 
 

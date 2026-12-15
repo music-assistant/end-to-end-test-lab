@@ -55,6 +55,15 @@ microphones = 1                     # room microphones: mic:1, ...
 line_inputs = 5                     # line inputs of the audio interface: line:1 ... line:5
 haos_slots = 1                      # HAOS clones that fit next to the sessions: haos:1, ...
 
+[inputs]
+# What a device run in a session records of the microphones and line inputs of [bench] the session
+# holds along with `audio`: the ALSA capture device each comes in on (`capture`), that device's
+# channel count as `arecord -D <device> --dump-hw-params` reports it (`channels`, default 1), and
+# the input's own channel of it (`channel`, 1-based, default 1). Inputs on one device agree on its
+# channel count, each on a channel of its own. See Listening in docs/runbook.md.
+"mic:1" = { capture = "hw:CARD=Interface,DEV=0", channels = 8, channel = 1 }
+"line:1" = { capture = "hw:CARD=Interface,DEV=0", channels = 8, channel = 3 }
+
 # [power]
 # Optional switchable power for bench devices: labd switches a device's sockets on while a lease
 # needs it and off once idle, by running `/etc/lab/power on|off <socket>` on its own host.
@@ -76,10 +85,12 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # `deviceids`, the AirPlay device ids they announce; the TV `remote`, the lab's own remote pairing
 # file, and `capture`, the ALSA device its HDMI goes into when no display takes it. See Apple
 # setups in docs/runbook.md.
+# `input` is the input of [inputs] that hears the device: `mic:<n>` for a speaker in that
+# microphone's room, or the `line:<n>` its output is wired to. See Listening in docs/runbook.md.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
-homepod-1 = { provider = "airplay", name = "Office HomePod" }
-nestmini-1 = { provider = "chromecast", name = "Office Nest Mini" }
+homepod-1 = { provider = "airplay", name = "Office HomePod", input = "mic:1" }
+nestmini-1 = { provider = "chromecast", name = "Office Nest Mini", input = "mic:1" }
 wiim-1 = { providers = ["wiim", "airplay", "dlna"], name = "Office WiiM" }
 appletv-1 = { provider = "airplay", name = "Office TV", deviceids = ["02:00:00:00:00:01"], remote = "/srv/lab/secrets/appletv-1-remote.json", capture = "hw:CARD=Capture,DEV=0" }
-homepods-1 = { provider = "airplay", name = "Office HomePods", deviceids = ["02:00:00:00:00:02", "02:00:00:00:00:03"] }
-hometheater-1 = { provider = "airplay", name = "Home Cinema", members = ["appletv-1", "homepods-1"] }
+homepods-1 = { provider = "airplay", name = "Office HomePods", deviceids = ["02:00:00:00:00:02", "02:00:00:00:00:03"], input = "mic:1" }
+hometheater-1 = { provider = "airplay", name = "Home Cinema", members = ["appletv-1", "homepods-1"], input = "mic:1" }
