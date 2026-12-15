@@ -230,7 +230,8 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
     of them. `power` must be a list of socket ids, and needs a `[power]` table (`powered`).
     `probe` must be an `ip:port` address. `deviceids` must be a list of AirPlay device ids.
     `members` makes the entry a home theater set: two or more other devices of the table, each once,
-    that are no sets and have `deviceids`, the first a TV with a `remote` pairing file.
+    that are no sets and have `deviceids`, the first a TV with a `remote` pairing file. A set gets
+    the `deviceids` of its members.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -270,7 +271,7 @@ def _devices(raw: dict[str, dict[str, Any]], powered: bool) -> dict[str, Device]
             tuple(entry.get("power", ())),
             _probe(device_id, entry),
             tuple(entry.get("members", ())),
-            tuple(entry.get("deviceids", ())),
+            _deviceids(raw, entry),
             entry.get("capture", ""),
         )
         for device_id, entry in raw.items()
@@ -292,6 +293,13 @@ def _providers(device_id: str, entry: dict[str, Any]) -> tuple[str, ...]:
         msg = f"provider of device {device_id!r} must be one of its providers"
         raise ValueError(msg)
     return tuple(listed)
+
+
+def _deviceids(raw: dict[str, dict[str, Any]], entry: dict[str, Any]) -> tuple[str, ...]:
+    """Return the AirPlay device ids of a [devices] entry, those of its members for a set."""
+    if members := entry.get("members"):
+        return tuple(d for member in members for d in raw[member]["deviceids"])
+    return tuple(entry.get("deviceids", ()))
 
 
 def _probe(device_id: str, entry: dict[str, Any]) -> str:

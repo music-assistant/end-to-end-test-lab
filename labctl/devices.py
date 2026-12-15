@@ -30,7 +30,8 @@ class Device:
     probe: str = ""
     # a home theater set's registry devices, the TV first; a run of the set leases them instead
     members: tuple[str, ...] = ()
-    # the AirPlay device ids it announces in its `_airplay._tcp` TXT records, one per speaker
+    # the AirPlay device ids it announces in its `_airplay._tcp` TXT records, one per speaker; a
+    # set's are those of its members, the TV first
     deviceids: tuple[str, ...] = ()
     # the ALSA capture device its HDMI goes into; empty for none
     capture: str = ""

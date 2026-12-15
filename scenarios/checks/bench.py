@@ -1,4 +1,4 @@
-"""Bench checks for real devices: queue state and timing, no audio capture."""
+"""Bench checks for real devices: queue and player state and timing, no audio capture."""
 
 from __future__ import annotations
 
@@ -10,10 +10,17 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pytest
-from music_assistant_models.enums import EventType, PlaybackState, PlayerFeature, QueueOption
+from music_assistant_models.enums import (
+    ChannelLayout,
+    EventType,
+    PlaybackState,
+    PlayerFeature,
+    PlayerType,
+    QueueOption,
+)
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
-from labctl.protocols import linked_domains, output_option
+from labctl.protocols import linked_domains, output_option, protocol_ids
 from scenarios.checks.containers import restart_role
 from scenarios.checks.context import check
 from scenarios.checks.library import RESTART_TIMEOUT_S, SERVER_SERVICE
@@ -48,6 +55,10 @@ LONG_PAUSE_ISSUES = ("#6672", "#6614", "#5276")
 STOP_PLAY_ISSUES = ("#6839", "#6614")
 RADIO_ISSUES = ("#6504", "#5103")
 GROUP_STATE_ISSUES = ("#6779", "server#6611")
+PAIR_ISSUES = ("server#7937",)
+SET_ISSUES = ("server#7936",)
+STANDBY_ISSUES = ("server#8998",)
+HOMEPODS_ONLY_ISSUES = ("server#7936",)
 
 ALBUM = ("a3t1", "a3t2", "a3t3")
 LONG_TONE = "a1t4"
@@ -97,6 +108,16 @@ STOP_IDLE_TIMEOUT_S = 10.0
 RADIO_KEEPS_PLAYING_S = 10.0
 GROUP_PLAY_TIMEOUT_S = 15.0
 REDISCOVER_TIMEOUT_S = 90.0
+
+# a HomePod can have a player of its own until the server knows it is a speaker of a pair or a
+# set, which then removes that player
+ONE_PLAYER_TIMEOUT_S = 30.0
+# tvOS ignores a power command for a few seconds after the last change: a wake 2 s after a power off
+# and a power off 5 s after a wake were ignored, 6 s worked both ways (Apple TV 4K, 2026-12-15)
+POWER_SETTLE_S = 10.0
+# the player option "Play on HomePods only" of a home theater set
+HOMEPODS_ONLY = "homepods_only"
+KEEPS_PLAYING_S = 10.0
 
 
 @check
@@ -585,6 +606,117 @@ async def bench_output_protocol(ctx: CheckContext, device: str, protocol: str) -
         await _stop(ctx, player_id)
 
 
+@check
+async def pair_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str, ...]) -> None:
+    """Check a stereo pair is one multi-channel player with a stereo layout.
+
+    `deviceids` are the AirPlay device ids of its HomePods: the device's player, found by its
+    registry name, has to be the only player with one of them.
+    """
+    player_id = ctx.player_id(device)
+    with ctx.step("one_player", PAIR_ISSUES):
+        await _only_player(ctx, player_id, deviceids, carriers=deviceids)
+    with ctx.step("stereo", PAIR_ISSUES):
+        _assert_stereo(_player(ctx, player_id))
+
+
+@check
+async def set_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str, ...]) -> None:
+    """Check a home theater set is the TV's player, multi-channel with a stereo layout.
+
+    `deviceids` are the AirPlay device ids of the set, the TV first: the device's player, found by
+    its registry name, has to be the only player with one of them, and have the TV's.
+    """
+    player_id = ctx.player_id(device)
+    with ctx.step("one_player", SET_ISSUES):
+        await _only_player(ctx, player_id, deviceids, carriers=deviceids[:1])
+    with ctx.step("stereo", SET_ISSUES):
+        _assert_stereo(_player(ctx, player_id))
+
+
+@check
+async def standby_wake(ctx: CheckContext, device: str) -> None:
+    """Check an Apple TV powers off on command and playing to it wakes it; restores its power."""
+    player_id = ctx.player_id(device)
+    with ctx.step("advertises_power", STANDBY_ISSUES):
+        features = _player(ctx, player_id).supported_features
+        assert PlayerFeature.POWER in features, f"{device} has no POWER"
+    found = _player(ctx, player_id).powered
+    ctx.record_property("powered_before", str(found))
+    try:
+        # from on, so the power off has something to do
+        if found is not True:
+            with ctx.step("powers_on", STANDBY_ISSUES):
+                await _set_power(ctx, player_id, True)
+
+        with ctx.step("powers_off", STANDBY_ISSUES):
+            ctx.record_property("power_off_s", await _set_power(ctx, player_id, False))
+
+        started = await _play(ctx, player_id, (LONG_TONE,), STANDBY_ISSUES, "wakes")
+        ctx.record_property("wake_start_s", round(time.time() - started, 1))
+        with ctx.step("powered_on", STANDBY_ISSUES):
+            await _until_player(
+                ctx,
+                player_id,
+                "powered and playing",
+                lambda p: p.powered is True and p.playback_state == PlaybackState.PLAYING,
+                COMMAND_TIMEOUT_S,
+            )
+    finally:
+        await _stop(ctx, player_id)
+        if found is not None and _player(ctx, player_id).powered != found:
+            await ctx.client.players.power(player_id, found)
+            # so the next test's play wakes it
+            await asyncio.sleep(POWER_SETTLE_S)
+
+
+@check
+async def homepods_only(ctx: CheckContext, device: str) -> None:
+    """Check "Play on HomePods only" leaves a set without POWER and it plays.
+
+    Switched off while the set plays, the set plays on and has POWER again.
+    """
+    player_id = ctx.player_id(device)
+    try:
+        with ctx.step("option_drops_power", HOMEPODS_ONLY_ISSUES):
+            await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, True)
+            await _until_player(
+                ctx,
+                player_id,
+                "without POWER",
+                lambda p: PlayerFeature.POWER not in p.supported_features,
+                COMMAND_TIMEOUT_S,
+            )
+
+        await _play(ctx, player_id, (LONG_TONE,), HOMEPODS_ONLY_ISSUES)
+
+        switched = time.time()
+        with ctx.step("option_off_restores_power", HOMEPODS_ONLY_ISSUES):
+            await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, False)
+            await _until_player(
+                ctx,
+                player_id,
+                "with POWER",
+                lambda p: PlayerFeature.POWER in p.supported_features,
+                COMMAND_TIMEOUT_S,
+            )
+
+        with ctx.step("keeps_playing", HOMEPODS_ONLY_ISSUES):
+            await _sleep_until(switched + KEEPS_PLAYING_S)
+            left_playing = queue_left_playing(player_id)
+            stopped = [
+                recorded.time - switched
+                for recorded in ctx.events.events
+                if recorded.time >= switched
+                and recorded.event.event == EventType.QUEUE_UPDATED
+                and left_playing(recorded.event)
+            ]
+            assert not stopped, f"queue left playing {stopped[0]:.1f} s after the option went off"
+    finally:
+        await _stop(ctx, player_id)
+        await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, False)
+
+
 async def _play(
     ctx: CheckContext,
     queue_id: str,
@@ -745,6 +877,57 @@ def _member_output(ctx: CheckContext, device: str, protocol: str) -> None:
         # a member that follows its leader natively has no active output of its own
         accepted = (expected, None) if expected == "native" else (expected,)
         assert active in accepted, f"{device} plays over {active}, expected {expected}"
+
+
+async def _set_power(ctx: CheckContext, player_id: str, powered: bool) -> float:
+    """Switch a player on or off, wait for its report and let it settle; return the report time."""
+    switched = time.time()
+    await ctx.client.players.power(player_id, powered)
+    await _until_player(
+        ctx, player_id, f"powered {powered}", lambda p: p.powered is powered, COMMAND_TIMEOUT_S
+    )
+    reported = round(time.time() - switched, 1)
+    await asyncio.sleep(POWER_SETTLE_S)
+    return reported
+
+
+async def _only_player(
+    ctx: CheckContext, player_id: str, deviceids: tuple[str, ...], carriers: tuple[str, ...]
+) -> None:
+    """Poll until `player_id` is the only player with the AirPlay protocol of one of `deviceids`.
+
+    It must have the protocol of one of `carriers`. Records the players found as `players_found`.
+    """
+    wanted = {_airplay_protocol_id(deviceid) for deviceid in deviceids}
+    carrying = {_airplay_protocol_id(deviceid) for deviceid in carriers}
+    found: dict[str, set[str]] = {}
+
+    def only_player() -> bool:
+        found.clear()
+        for player in ctx.client.players:
+            if protocols := wanted.intersection(protocol_ids(player.to_dict())):
+                found[player.player_id] = protocols
+        return list(found) == [player_id] and not carrying.isdisjoint(found[player_id])
+
+    only_player.__name__ = f"{player_id} the only player of {' '.join(sorted(wanted))}"
+    try:
+        await until(only_player, ONE_PLAYER_TIMEOUT_S, POLL_S)
+    finally:
+        players = (f"{p}={','.join(sorted(protocols))}" for p, protocols in found.items())
+        ctx.record_property("players_found", " ".join(players))
+
+
+def _assert_stereo(player: Player) -> None:
+    """Fail unless the player is multi-channel with a stereo layout."""
+    layout = (player.type, player.channel_layout)
+    assert layout == (PlayerType.MULTI_CHANNEL, ChannelLayout.STEREO), (
+        f"{player.name} is {player.type} with layout {player.channel_layout}"
+    )
+
+
+def _airplay_protocol_id(deviceid: str) -> str:
+    """Return the id the server gives the AirPlay protocol of a device id, as its provider does."""
+    return f"ap{deviceid.replace(':', '').lower()}"
 
 
 def _current_name(ctx: CheckContext, queue_id: str) -> str | None:

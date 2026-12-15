@@ -353,6 +353,29 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   (run 20261213-010239-6af5). The `streams` gate runs it on `cast-1` as well: the source played
   0.26 s after the select, was released 0.02 s after the stop and played again 0.27 s after the
   second select, in 16 s (run 20261213-034547-4bfb).
+- `pair_is_one_player` (`scenarios/bench/test_apple.py`, on a device with two or more `deviceids`
+  and no `members`, a stereo pair): within 30 s the device's player is the only player with the
+  AirPlay protocol (`ap<device id>`) of one of its HomePods, recorded as `players_found`, and it is
+  `multi_channel` with layout `stereo`.
+- `set_is_one_player` (`test_apple.py`, on a home theater set): the same over the set's
+  `deviceids`, those of its members, and the set's player has the TV's protocol.
+- `standby_wake` (`test_apple.py`, on a device whose player the server reports as an Apple TV: the
+  Apple TV alone and the set): the player has `POWER`; switched on first when it is not, a power
+  off reports `powered` false within 10 s (`power_off_s`), and `a1t4` then wakes it: the queue
+  plays within 20 s (`wake_start_s`) and the player reports powered and playing within 10 s. It
+  waits 10 s after each power change, as tvOS ignores a power command for a few seconds after the
+  last one, and switches the player back as it found it (`powered_before`).
+- `homepods_only` (`test_apple.py`, on a set): with the player option `homepods_only` ("Play on
+  HomePods only") on, `POWER` goes within 10 s and `a1t4` plays; switched off while it plays,
+  `POWER` is back within 10 s and the queue does not leave playing for 10 s. The option goes off at
+  the end.
+
+The Apple setup checks against `dev` (2026-12-15): the pair and the set were one player at the
+first look (runs 20261215-100354-5c52 and 20261215-095120-8585). The power off was reported after
+0.3 s, and the queue played 3.3 s after the play on the Apple TV alone and 8.8 s after it on the
+set, in a test of 40 and 25 s (runs 20261215-101253-1756 and 20261215-095120-8585);
+`homepods_only` took 19 s. Without the wait, a play 0.3 s after the power off played only after
+28 s, as tvOS ignored the server's first wake (run 20261215-091410-3a17).
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes
