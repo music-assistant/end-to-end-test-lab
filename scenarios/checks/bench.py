@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import dataclasses
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,6 +18,7 @@ from music_assistant_models.enums import (
     PlayerType,
     QueueOption,
 )
+from music_assistant_models.errors import PlayerUnavailableError
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
 from labctl.protocols import linked_domains, output_option, protocol_ids
@@ -59,6 +60,7 @@ PAIR_ISSUES = ("server#7937",)
 SET_ISSUES = ("server#7936",)
 STANDBY_ISSUES = ("server#8998",)
 HOMEPODS_ONLY_ISSUES = ("server#7936",)
+POWER_LOSS_ISSUES = ("server#7936", "server#7937", "server#8784")
 
 ALBUM = ("a3t1", "a3t2", "a3t3")
 LONG_TONE = "a1t4"
@@ -118,6 +120,11 @@ POWER_SETTLE_S = 10.0
 # the player option "Play on HomePods only" of a home theater set
 HOMEPODS_ONLY = "homepods_only"
 KEEPS_PLAYING_S = 10.0
+PLAYED_BEFORE_CUT_S = 5.0
+# a speaker that stops taking audio stops its pair or set, says the AirPlay provider's README
+LOSS_STOP_TIMEOUT_S = 60.0
+# from the end of the boot time; a HomePod is available once its `_airplay._tcp` record is current
+BACK_TIMEOUT_S = 180.0
 
 
 @check
@@ -719,6 +726,56 @@ async def homepods_only(ctx: CheckContext, device: str) -> None:
         await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, False)
 
 
+@check
+async def speaker_power_loss(
+    ctx: CheckContext, device: str, entry: Device, cut: Callable[[], Awaitable[float]]
+) -> None:
+    """Check a stereo pair, or the set it plays in, stops when one of its HomePods loses power.
+
+    `cut` switches that HomePod off and on again and returns the seconds it then needs to boot.
+    Once it booted, the player of the device, found by its registry `entry`, is available again
+    and plays.
+    """
+    player_id = ctx.player_id(device)
+    booted = 0.0
+    try:
+        # two, so the queue still plays when the stop is due
+        await _play(ctx, player_id, (LONG_TONE, LONG_TONE), POWER_LOSS_ISSUES)
+        await asyncio.sleep(PLAYED_BEFORE_CUT_S)
+        cut_at = time.time()
+        with ctx.step("cuts_power"):
+            booting = await cut()
+        back_on = time.time()
+        booted = back_on + booting
+        ctx.record_property("power_off_s", round(back_on - cut_at, 1))
+
+        with ctx.step("stops", POWER_LOSS_ISSUES):
+            event = await ctx.events.wait_for(
+                EventType.QUEUE_UPDATED,
+                queue_left_playing(player_id),
+                max(cut_at + LOSS_STOP_TIMEOUT_S - time.time(), 0.0),
+                since=cut_at,
+            )
+            stopped = next(r.time for r in ctx.events.events if r.event is event)
+            ctx.record_property("stopped_s", round(stopped - cut_at, 1))
+
+        await _sleep_until(booted)
+        with ctx.step("available_again", POWER_LOSS_ISSUES):
+            found = await _until_device_player(ctx, entry, BACK_TIMEOUT_S)
+            ctx.record_property("available_s", round(time.time() - back_on, 1))
+            ctx.record_property("player_id_changed", str(found != player_id))
+            player_id = found
+
+        started = await _play(ctx, player_id, (LONG_TONE,), POWER_LOSS_ISSUES, "plays_again")
+        ctx.record_property("replay_start_s", round(time.time() - started, 1))
+    finally:
+        # a player that has not returned rejects the stop, which would mask the failed step
+        with contextlib.suppress(PlayerUnavailableError):
+            await _stop(ctx, player_id)
+        # so the next test finds the HomePod booted
+        await _sleep_until(booted)
+
+
 async def _play(
     ctx: CheckContext,
     queue_id: str,
@@ -815,6 +872,19 @@ async def _until_rediscovered(
     all_found.__name__ = "every device available"
     await until(all_found, REDISCOVER_TIMEOUT_S, POLL_S)
     return found
+
+
+async def _until_device_player(ctx: CheckContext, device: Device, timeout: float) -> str:
+    """Poll until the device has an available player, see `_device_player`; return its id."""
+    found: list[str] = []
+
+    def available() -> bool:
+        found[:] = [player_id] if (player_id := _device_player(ctx, device)) else []
+        return bool(found)
+
+    available.__name__ = f"{device.name} available"
+    await until(available, timeout, POLL_S)
+    return found[0]
 
 
 def _device_player(ctx: CheckContext, device: Device) -> str | None:

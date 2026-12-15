@@ -4,7 +4,8 @@ labd cannot read a socket's state. It runs the bench owner's `COMMAND on|off <so
 what it switched, and sends a command that failed again while it is still wanted. After a restart
 it knows no socket to be on, so the sockets of granted leases go on again, and it counts every
 socket as just used, so one that stays unused goes off after `idle_off_min`. A power cycle checks
-its off at the devices: those on its sockets that have a `probe` address must stop answering it.
+its off at the devices: a device answers its `probe` address through its first socket, so those
+whose first socket it cuts must stop answering it.
 """
 
 from __future__ import annotations
@@ -124,26 +125,26 @@ class Power:
         ]
         return max([0.0, *(start + self._config.boot_s - now for start in starts)])
 
-    def sharing(self, name: str) -> set[str]:
-        """Return the other device lease names on a power socket of this one."""
-        sockets = set(self._sockets.get(name, ()))
+    def sharing(self, name: str, sockets: Iterable[str] = ()) -> set[str]:
+        """Return the other device lease names on the device's power sockets, or on `sockets`.
+
+        Raises ValueError for a device without power sockets, or for a socket it is not on.
+        """
+        cut = set(self._cut(name, sockets))
         return {
             other
             for other, held in self._sockets.items()
-            if other != name and sockets.intersection(held)
+            if other != name and cut.intersection(held)
         }
 
-    async def cycle(self, name: str) -> list[str]:
-        """Switch a device's sockets off and, after a pause, on again; return the failures.
+    async def cycle(self, name: str, sockets: Iterable[str] = ()) -> list[str]:
+        """Switch a device's power sockets, or `sockets` of them, off and after a pause on again.
 
-        The devices on those sockets that have a probe must stop answering it within
-        `OFF_TIMEOUT_S`, and the pause starts once they did; one that still answers is a failure.
-        Raises ValueError for a device without power sockets.
+        Returns the failures. The devices whose first socket the cycle cuts must stop answering
+        their probe within `OFF_TIMEOUT_S`, and the pause starts once they did; one that still
+        answers is a failure. Raises ValueError as `sharing` does.
         """
-        sockets = self._sockets.get(name)
-        if not sockets:
-            msg = f"{name} is not on a power socket"
-            raise ValueError(msg)
+        sockets = self._cut(name, sockets)
         for socket in sockets:
             # on from now: nothing else switches it during the cycle, and its devices boot anew
             self._on[socket] = self._clock()
@@ -162,6 +163,18 @@ class Power:
     async def drain(self) -> None:
         """Wait for the commands running in the background."""
         await asyncio.gather(*self._tasks)
+
+    def _cut(self, name: str, sockets: Iterable[str]) -> tuple[str, ...]:
+        """Return the sockets of a device that a cycle cuts: `sockets`, or else all of them."""
+        held = self._sockets.get(name)
+        if not held:
+            msg = f"{name} is not on a power socket"
+            raise ValueError(msg)
+        cut = tuple(sockets) or held
+        if foreign := [socket for socket in cut if socket not in held]:
+            msg = f"{name} is not on socket {', '.join(foreign)}"
+            raise ValueError(msg)
+        return cut
 
     def _sockets_of(self, names: Iterable[str]) -> set[str]:
         """Return the sockets the devices among these lease names need."""
@@ -196,11 +209,14 @@ class Power:
         return failure
 
     async def _confirm_off(self, name: str, sockets: tuple[str, ...]) -> str | None:
-        """Wait until no device on `sockets` answers its probe; return the failure, or None."""
+        """Wait until the devices whose first socket is in `sockets` stop answering their probe.
+
+        Returns the failure, or None.
+        """
         probed = [
             (other, self._addresses[other])
-            for other in (name, *sorted(self.sharing(name)))
-            if other in self._addresses
+            for other in (name, *sorted(self.sharing(name, sockets)))
+            if other in self._addresses and self._sockets[other][0] in sockets
         ]
         dark = await asyncio.gather(
             *(

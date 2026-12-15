@@ -12,7 +12,7 @@ import pytest
 from labctl import runs
 from labctl.analyze import SOURCE_TONE_HZ
 from labctl.config import BrokerConfig, HardwareConfig, LabConfig
-from labctl.devices import Device
+from labctl.devices import Device, from_env
 from labctl.refs import Checkout
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
@@ -294,6 +294,19 @@ def test_runs_mount_docker_socket(config: LabConfig, tmp_path: Path) -> None:
     assert music["environment"]["LAB_COMPOSE_PROJECT"] == "lab-r1"
 
 
+def test_on_demand_run_reaches_labd(config: LabConfig) -> None:
+    """An on-demand run hands the tests container labd's socket and the lease to cycle under."""
+    run = runs.Run("r1", config.runs_dir / "r1", ("slim-1",))
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE, "lease-1")
+    tests = project["services"]["tests"]
+    assert f"{config.broker.socket}:/labd.sock" in tests["volumes"]
+    assert tests["environment"]["LAB_BROKER_SOCKET"] == "/labd.sock"
+    assert tests["environment"]["LAB_BROKER_LEASE"] == "lease-1"
+    plain = render(config, "slim")["tests"]
+    assert f"{config.broker.socket}:/labd.sock" not in plain["volumes"]  # type: ignore[operator]
+    assert "LAB_BROKER_LEASE" not in plain["environment"]  # type: ignore[operator]
+
+
 def test_fresh_run_music_folders(config: LabConfig) -> None:
     """Without an account set the tone library and the run's writable folder are below /music.
 
@@ -409,11 +422,29 @@ def test_hardware_profile(config: LabConfig) -> None:
     assert "lab-r1-ma" in project["services"]["sendspin-1"]["command"]
 
 
+def test_set_run_lists_its_members(config: LabConfig) -> None:
+    """A home theater set's run hands the scenarios the set and the entries of its members."""
+    members = {
+        "tv-1": Device(("airplay",), "Office TV", ("4",)),
+        "homepods-1": Device(("airplay",), "HomePods", ("1", "4")),
+    }
+    home_cinema = Device(("airplay",), "Home Cinema", members=tuple(members))
+    config = dataclasses.replace(
+        with_bench(config), devices={**members, "hometheater-1": home_cinema}
+    )
+    run = runs.Run("r1", config.runs_dir / "r1", (), devices=("hometheater-1",), protocol="airplay")
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)
+    env = project["services"]["tests"]["environment"]
+    assert from_env(env["LAB_DEVICES"]) == {"hometheater-1": home_cinema}
+    assert from_env(env["LAB_MEMBERS"]) == members
+
+
 def test_bridge_profile_has_no_devices(config: LabConfig) -> None:
     """A bridge run publishes the server port and hands the scenarios an empty device map."""
     services = render(config, "sendspin")
     assert services["ma"]["ports"] == ["127.0.0.1::8095"]
     assert services["tests"]["environment"]["LAB_DEVICES"] == "{}"  # type: ignore[index]
+    assert services["tests"]["environment"]["LAB_MEMBERS"] == "{}"  # type: ignore[index]
 
 
 def test_load_devices(config: LabConfig) -> None:

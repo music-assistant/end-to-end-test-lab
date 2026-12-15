@@ -370,6 +370,14 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   HomePods only") on, `POWER` goes within 10 s and `a1t4` plays; switched off while it plays,
   `POWER` is back within 10 s and the queue does not leave playing for 10 s. The option goes off at
   the end.
+- `speaker_power_loss` (`test_speaker_power_loss` in `test_apple.py`, marked `on_demand`, so only
+  in `lab run --on-demand`; on a stereo pair on two or more sockets and on a set with such a pair):
+  5 s into `a1t4`, queued twice so the queue still plays when the stop is due, labd switches the
+  pair's first socket, the one of the HomePod at its `probe`, off and on again (`socket_cut`,
+  `power_off_s`); the queue leaves playing within 60 s of the cut (`stopped_s`). Once `boot_s` has
+  passed after the socket went on, the device's player, found by its registry name, is available
+  within 180 s (`available_s`, counted from the socket going on; `player_id_changed`) and `a1t4`
+  plays within 20 s (`replay_start_s`). The test may take 600 s.
 
 The Apple setup checks against `dev` (2026-12-15): the pair and the set were one player at the
 first look (runs 20261215-100354-5c52 and 20261215-095120-8585). The power off was reported after
@@ -377,6 +385,16 @@ first look (runs 20261215-100354-5c52 and 20261215-095120-8585). The power off w
 set, in a test of 40 and 25 s (runs 20261215-101253-1756 and 20261215-095120-8585);
 `homepods_only` took 19 s. Without the wait, a play 0.3 s after the power off played only after
 28 s, as tvOS ignored the server's first wake (run 20261215-091410-3a17).
+
+The power loss against `dev` (2026-12-15, runs 20261215-121105-6135 on the pair and
+20261215-121544-c7d2 on the set): labd had the socket off for 8.1 s. The pair's queue left playing
+22.9 s after the cut: the server lost the HomePods' control keepalive after 12 s, restarted the
+queue once and gave up when HomePod 1 did not connect within 10 s. The set's queue left playing
+after 12.8 s, without a restart. Both players stayed available with their id, and played again
+4.0 s (pair) and 3.9 s (set) after the play at the end of the boot time; each test took 117 s.
+Uncoupled, HomePod 1 answered its probe 35 s after its socket went on. Cut while the set was
+coupled, it came back on another address, which its probe does not cover, and went back to its own
+when the set was uncoupled.
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes

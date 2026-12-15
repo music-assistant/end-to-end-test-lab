@@ -47,6 +47,8 @@ TESTS_DATA_DIR = "/data"
 # where the tests container sees the run's copy of the lab repo
 TESTS_SRC_DIR = "/src"
 DOCKER_SOCKET = "/var/run/docker.sock"
+# where the tests container of an on-demand run reaches labd
+TESTS_BROKER_SOCKET = "/labd.sock"
 # without an account set: the tone library and the run's writable music folder, below /music
 MUSIC_PATH = "/music"
 TONES_MOUNT = f"{MUSIC_PATH}/tones"
@@ -288,8 +290,12 @@ def render_compose(
     ma_image: str,
     token: str,
     selection: Selection,
+    broker_lease: str | None = None,
 ) -> dict[str, Any]:
-    """Return the compose project for a run as a plain dict."""
+    """Return the compose project for a run as a plain dict.
+
+    With `broker_lease`, the scenarios reach labd and may power-cycle the run's devices under it.
+    """
     # loopback only: bootstrap on the VM reaches MA, nothing outside the VM does
     ma = ma_service(config, ma_image, worktree, run.data_dir, f"127.0.0.1::{MA_PORT}")
     if run.hardware:
@@ -332,6 +338,8 @@ def render_compose(
             "depends_on": {f"{role}-pacer": {"condition": "service_healthy"}},
             "stop_grace_period": f"{STOP_TIMEOUT_S}s",
         }
+    # the members of the run's home theater sets, whose registry entries LAB_DEVICES leaves out
+    members = [member for device in run.devices for member in config.devices[device].members]
     tests: dict[str, Any] = {
         "image": PLAYERS_IMAGE,
         # started by `run_tests` once bootstrap finished, never by `up`
@@ -346,6 +354,7 @@ def render_compose(
             "LAB_CAPTURES_DIR": "/run/captures",
             "LAB_TONES_MANIFEST": "/src/tones/manifest.json",
             "LAB_DEVICES": to_env({device: config.devices[device] for device in run.devices}),
+            "LAB_MEMBERS": to_env({member: config.devices[member] for member in members}),
             "LAB_PROTOCOL": run.protocol or "",
         },
         # scenarios from the lab repo at run creation, so their edits need no image rebuild
@@ -359,6 +368,10 @@ def render_compose(
     # docker engine API
     tests["volumes"].append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}")
     tests["environment"]["LAB_COMPOSE_PROJECT"] = run.project
+    if broker_lease is not None:
+        tests["volumes"].append(f"{config.broker.socket}:{TESTS_BROKER_SOCKET}")
+        tests["environment"]["LAB_BROKER_SOCKET"] = TESTS_BROKER_SOCKET
+        tests["environment"]["LAB_BROKER_LEASE"] = broker_lease
     if run.account_data is None:
         radio_host = service_host(run, RADIO_SERVICE)
         tests["environment"]["LAB_RADIO_URL"] = f"http://{radio_host}:{RADIO_PORT}"

@@ -67,6 +67,11 @@ def cli(ctx: click.Context) -> None:
 @click.option("--deep", is_flag=True, help="Daily deep run: virtual players, then account sets.")
 @click.option("-k", "test_expr", help="pytest -k expression.")
 @click.option("--keep", is_flag=True, help="Leave the run up; `lab release <run id>` ends it.")
+@click.option(
+    "--on-demand",
+    is_flag=True,
+    help="Add the on-demand bench scenarios, such as a device losing power; pick them with -k.",
+)
 @click.pass_obj
 def run(
     config: LabConfig,
@@ -77,6 +82,7 @@ def run(
     deep: bool,
     test_expr: str | None,
     keep: bool,
+    on_demand: bool,
 ) -> None:
     """Run scenarios on a ref: a gate, a smoke, music, bench or the deep run, see the runbook."""
     selected = _parse_providers(config, provider_csv) if provider_csv else areas.Providers()
@@ -92,6 +98,7 @@ def run(
             test_expr,
             config.accounts,
             config.devices,
+            on_demand,
         )
     except ValueError as err:
         raise click.UsageError(str(err)) from err
@@ -385,13 +392,16 @@ def hw_status(config: LabConfig) -> None:
 
 @hw_group.command("power-cycle")
 @click.argument("device")
+@click.option(
+    "--socket", "sockets", multiple=True, help="Cut only this socket of the device; repeatable."
+)
 @click.pass_obj
-def hw_power_cycle(config: LabConfig, device: str) -> None:
+def hw_power_cycle(config: LabConfig, device: str, sockets: tuple[str, ...]) -> None:
     """Switch a device of this session off and on again; return once it has booted."""
     session = session_lease()
     if session is None:
         raise click.ClickException(f"only a session that holds device:{device} can power-cycle it")
-    booting = _run(_client(config).power_cycle(session, device))
+    booting = _run(_client(config).power_cycle(session, device, sockets))
     click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
     time.sleep(booting)
     address = config.devices[device].probe
@@ -488,7 +498,12 @@ def _execute(
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
     run, checkout = _create_run(config, ref, spec)
-    exit_code = _test(config, lease, run, checkout, spec.account_set, selection, keep, started)
+    # in a session, under the session's lease: labd counts the session as another lease that
+    # holds the devices when the run's own lease asks
+    broker_lease = (session_lease() or lease.id) if spec.on_demand else None
+    exit_code = _test(
+        config, lease, run, checkout, spec.account_set, selection, keep, started, broker_lease
+    )
     return run, checkout, exit_code
 
 
@@ -554,8 +569,12 @@ def _test(
     selection: runs.Selection,
     keep: bool,
     started: float,
+    broker_lease: str | None = None,
 ) -> int:
-    """Prepare, boot, bootstrap and test a created run, then tear it down; return pytest's exit."""
+    """Prepare, boot, bootstrap and test a created run, then tear it down; return pytest's exit.
+
+    With `broker_lease`, the scenarios may power-cycle the run's devices under that lease.
+    """
     roles = ",".join(run.roles) or "-"
     on = f", devices {','.join(run.devices)}" if run.devices else ""
     on += f" over {run.protocol}" if run.protocol else ""
@@ -576,7 +595,9 @@ def _test(
         seed.refresh_default_providers(run.data_dir, checkout.worktree)
         token = accounts.token(config, account_set)
     seed.store_autoplay_off(run.data_dir)
-    project = runs.render_compose(run, config, checkout.worktree, ma_image, token, selection)
+    project = runs.render_compose(
+        run, config, checkout.worktree, ma_image, token, selection, broker_lease
+    )
     runs.write_compose(run, project)
     exit_code: int | None = None
     completed = False

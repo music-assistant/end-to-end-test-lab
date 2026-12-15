@@ -80,14 +80,14 @@ async def wait_answer(
 
 
 def to_env(devices: dict[str, Device]) -> str:
-    """Serialize devices by id for the LAB_DEVICES environment variable."""
+    """Serialize devices by id for the LAB_DEVICES and LAB_MEMBERS environment variables."""
     return json.dumps(
         {device_id: asdict(device) for device_id, device in devices.items()}, sort_keys=True
     )
 
 
 def from_env(text: str) -> dict[str, Device]:
-    """Parse a LAB_DEVICES value back into devices by id."""
+    """Parse a LAB_DEVICES or LAB_MEMBERS value back into devices by id."""
     return {
         device_id: Device(
             tuple(entry["providers"]),

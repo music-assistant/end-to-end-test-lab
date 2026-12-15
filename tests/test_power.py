@@ -270,6 +270,37 @@ async def test_power_cycle(power_command: Path, monkeypatch: pytest.MonkeyPatch)
         await power.cycle("device:sonos-1")
 
 
+async def test_power_cycle_of_some_sockets(
+    power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cycle of some sockets cuts those, and waits for the devices whose first one it cuts."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    pair, tv = "device:homepods-1", "device:appletv-1"
+    pair_probe, tv_probe = "192.0.2.94:7000", "192.0.2.96:7000"
+    clock = FakeClock()
+    power = Power(clock, FakeProbe({}))
+    devices = {
+        "homepods-1": Device(("airplay",), "HomePods", ("1", "4"), pair_probe),
+        "appletv-1": Device(("airplay",), "Office TV", ("4",), tv_probe),
+    }
+    power.configure(PowerConfig(boot_s=90), devices)
+    power.update([pair, tv])
+    await power.drain()
+    clock.now = 600
+    assert power.sharing(pair) == {tv}
+    assert power.sharing(pair, ["1"]) == set()
+
+    assert await power.cycle(pair, ["1"]) == []
+    assert _calls(power_command)[2:] == ["off 1", f"probe {pair_probe}", "on 1"]
+    assert power.booting([pair]) == 90
+    assert power.booting([tv]) == 0
+    # the pair's probe answers through socket 1, so a cut of socket 4 waits for the TV's only
+    assert await power.cycle(pair, ["4"]) == []
+    assert _calls(power_command)[5:] == ["off 4", f"probe {tv_probe}", "on 4"]
+    with pytest.raises(ValueError, match="device:homepods-1 is not on socket 2"):
+        await power.cycle(pair, ["2"])
+
+
 async def test_power_cycle_waits_until_the_device_stops_answering(
     power_command: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

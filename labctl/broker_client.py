@@ -106,9 +106,13 @@ class BrokerClient:
         """Return capacity, granted leases and the queue."""
         return await self.call("status")
 
-    async def power_cycle(self, lease_id: str, device: str) -> float:
-        """Switch a device the lease holds off and on again; return the seconds it needs to boot."""
-        booting: float = (await self.call("power_cycle", id=lease_id, device=device))["booting_s"]
+    async def power_cycle(self, lease_id: str, device: str, sockets: Iterable[str] = ()) -> float:
+        """Switch a device the lease holds off and on again; return the seconds it needs to boot.
+
+        With `sockets`, only those of the device's power sockets go off.
+        """
+        reply = await self.call("power_cycle", id=lease_id, device=device, sockets=list(sockets))
+        booting: float = reply["booting_s"]
         return booting
 
     @contextlib.contextmanager

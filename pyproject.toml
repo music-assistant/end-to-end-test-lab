@@ -50,6 +50,7 @@ markers = [
     "smoke: play and stop on every virtual player",
     "music: scenario against a real streaming account",
     "bench: scenario that needs leased real devices",
+    "on_demand: bench scenario that runs only with `lab run --on-demand`",
     "gate: per-area journey a PR gate runs",
     "deep: one check per test, daily deep run",
     "area_core: gate area core",
