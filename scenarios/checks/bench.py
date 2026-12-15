@@ -140,6 +140,8 @@ HEARD_HOLD_S = 3.0
 # a stopped device falls silent within SILENT_WITHIN_S and stays so for SILENT_MIN_S after
 SILENT_WITHIN_S = 5.0
 SILENT_MIN_S = 2.0
+# a recorder that wrote nothing for this long has stalled, as on a sound card that hangs
+RECORDING_LAG_S = 2.0
 
 
 @check
@@ -638,6 +640,7 @@ async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
     freq_hz = next(tone.freq_hz for tone in ctx.tones.tracks if tone.id == HEARD_TONE)
     with ctx.step("recording"):
         _recorded(ctx, recording, time.time())
+    stopped: float | None = None
     try:
         if PlayerFeature.VOLUME_SET in _player(ctx, queue_id).supported_features:
             await _set_volume(ctx, queue_id, HEARD_VOLUME)
@@ -654,19 +657,21 @@ async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
                 f"the tone stood {prominence:.1f} dB above the noise around it once heard,"
                 f" under {HEARD_DB:.0f} dB"
             )
-    finally:
         stopped = time.time()
         await _stop(ctx, queue_id)
+        # still at the listening volume, so a device that ignored the stop stays audible
+        with ctx.step("silent_after_stop"):
+            await _sleep_until(stopped + SILENT_WITHIN_S + SILENT_MIN_S)
+            windows = _recorded(ctx, recording, stopped).narrowband(freq_hz)
+            last = max((w.t0 for w in windows if w.prominence >= HEARD_DB), default=stopped)
+            ctx.record_property("silent_s", round(max(last - stopped, 0.0), 2))
+            assert last < stopped + SILENT_WITHIN_S, (
+                f"{recording} still heard the tone {last - stopped:.1f} s after stop"
+            )
+    finally:
+        if stopped is None:
+            await _stop(ctx, queue_id)
         await _restore_volume(ctx, queue_id)
-
-    with ctx.step("silent_after_stop"):
-        await _sleep_until(stopped + SILENT_WITHIN_S + SILENT_MIN_S)
-        windows = _recorded(ctx, recording, stopped).narrowband(freq_hz)
-        last = max((w.t0 for w in windows if w.prominence >= HEARD_DB), default=stopped)
-        ctx.record_property("silent_s", round(max(last - stopped, 0.0), 2))
-        assert last < stopped + SILENT_WITHIN_S, (
-            f"{recording} still heard the tone {last - stopped:.1f} s after stop"
-        )
 
 
 @check
@@ -836,12 +841,17 @@ async def speaker_power_loss(
 
 async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since: float) -> float:
     """Wait until `recording` hears `freq_hz` after `since`; return the time it was first heard."""
+    deadline = since + START_TIMEOUT_S
     while True:
-        windows = [w for w in _recorded(ctx, recording, since).narrowband(freq_hz) if w.t0 >= since]
+        windows = [
+            w
+            for w in _recorded(ctx, recording, since).narrowband(freq_hz)
+            if since <= w.t0 <= deadline
+        ]
         heard = next((w.t0 for w in windows if w.prominence >= HEARD_DB), None)
         if heard is not None:
             return heard
-        if time.time() > since + START_TIMEOUT_S:
+        if time.time() > deadline:
             loudest = max((w.prominence for w in windows), default=0.0)
             msg = (
                 f"{recording} did not hear the tone within {START_TIMEOUT_S:.0f} s of the play:"
@@ -852,15 +862,19 @@ async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since:
 
 
 def _recorded(ctx: CheckContext, recording: str, since: float) -> Capture:
-    """Load a recording from `since`; fail without one or when it stopped, a fault of the bench."""
+    """Load a recording from `since`; fail without one, or when it stopped or stalled.
+
+    Those are faults of the bench, such as a sound card that went away.
+    """
     try:
         capture = ctx.capture(recording, since)
     except FileNotFoundError:
         msg = f"no recording {recording}: its recorder did not start, see players.log"
         raise AssertionError(msg) from None
-    if capture.ended is not None:
+    stopped = capture.ended if capture.ended is not None else capture.written
+    if capture.ended is not None or time.time() - stopped > RECORDING_LAG_S:
         msg = (
-            f"no recording {recording} for the last {time.time() - capture.ended:.0f} s: its sound"
+            f"no recording {recording} for the last {time.time() - stopped:.0f} s: its sound"
             " card went away or another process holds it, see players.log"
         )
         raise AssertionError(msg)

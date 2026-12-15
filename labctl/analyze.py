@@ -154,6 +154,8 @@ class Capture:
     manifest: Manifest
     # wall-clock time the capture sidecar finalized its files, None while it still writes
     ended: float | None = None
+    # wall-clock time the written audio reaches; the time after it up to `end` is padding
+    written: float = 0.0
 
     @classmethod
     def load(
@@ -209,6 +211,7 @@ class Capture:
             samples=samples,
             manifest=manifest,
             ended=None if ended_ns is None else int(ended_ns) / 1e9,
+            written=origin_ns / 1e9 + end / rate,
         )
 
     @property

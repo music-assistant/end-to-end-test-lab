@@ -313,6 +313,14 @@ def test_narrowband_hears_a_tone_under_the_noise(tmp_path: Path) -> None:
     assert capture.level(start + 2.5, start + 3.5) == pytest.approx(-59, abs=1)
 
 
+def test_written_ends_with_the_last_write(tmp_path: Path) -> None:
+    """The padding after the last write does not count as written."""
+    _write(tmp_path, "p", [(0.0, _tone("a1t4", 2.0))], total_s=5.0)
+    capture = Capture.load(tmp_path, "p", MANIFEST)
+    assert capture.written == pytest.approx(capture.start + 2.0, abs=0.01)
+    assert capture.end == pytest.approx(capture.start + 5.0, abs=0.01)
+
+
 def test_narrowband_of_digital_silence(tmp_path: Path) -> None:
     """Unwritten time stands out of nothing."""
     _write(tmp_path, "p", [], total_s=1.0)

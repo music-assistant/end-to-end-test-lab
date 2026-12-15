@@ -342,9 +342,9 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
   whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
   the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
-  After the stop, nothing of it is heard later than 5 s on, over 7 s (`silent_s`), and the volume
-  goes back to 2. A device the run does not record skips the test; a recording that is missing or
-  stopped fails it (`no recording <name>`).
+  After the stop, still at volume 5, nothing of it is heard later than 5 s on, over 7 s
+  (`silent_s`); then the volume goes back to 2. A device the run does not record skips the test; a
+  recording that is missing, stopped or wrote nothing for 2 s fails it (`no recording <name>`).
 - `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,
   devices in a run over `chromecast` or `sonos`, needs the docker socket of the run): with the live
   source quality of the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed,
