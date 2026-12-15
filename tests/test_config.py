@@ -40,8 +40,8 @@ def test_example_config_loads() -> None:
     assert cfg.notify_url is None
     assert cfg.bench == BenchConfig(microphones=1, line_inputs=5, haos_slots=1)
     assert cfg.inputs == {
-        "mic:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 1),
-        "line:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 3),
+        "mic:1": AudioInput("plughw:CARD=Interface,DEV=0", 8, 1),
+        "line:1": AudioInput("plughw:CARD=Interface,DEV=0", 8, 3),
     }
     assert cfg.soloist_canary_dir == Path("/srv/lab/soloist-canary")
 
@@ -145,8 +145,8 @@ def test_inputs(tmp_path: Path) -> None:
     path.write_text(example.replace("[inputs]\n", f"[inputs]\n{line}"))
     assert load_config(path).inputs == {
         "line:5": AudioInput("hw:CARD=Line,DEV=0", 1, 1),
-        "mic:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 1),
-        "line:1": AudioInput("hw:CARD=Interface,DEV=0", 8, 3),
+        "mic:1": AudioInput("plughw:CARD=Interface,DEV=0", 8, 1),
+        "line:1": AudioInput("plughw:CARD=Interface,DEV=0", 8, 3),
     }
 
 
@@ -164,12 +164,13 @@ def test_inputs(tmp_path: Path) -> None:
         ('"line:2" = { capture = "hw:1", channel = 2 }', "channel of input 'line:2' must be one"),
         ('"line:2" = { capture = "hw:1", channels = 2, channel = 0 }', "channel of input 'line:2'"),
         (
-            '"line:2" = { capture = "hw:CARD=Interface,DEV=0", channels = 6, channel = 2 }',
-            "inputs 'line:2' and 'mic:1' on hw:CARD=Interface,DEV=0 differ in its channel count",
+            '"line:2" = { capture = "plughw:CARD=Interface,DEV=0", channels = 6, channel = 2 }',
+            "inputs 'line:2' and 'mic:1' on plughw:CARD=Interface,DEV=0 differ in its channel"
+            " count",
         ),
         (
-            '"line:2" = { capture = "hw:CARD=Interface,DEV=0", channels = 8 }',
-            "inputs 'line:2' and 'mic:1' share channel 1 of hw:CARD=Interface,DEV=0",
+            '"line:2" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8 }',
+            "inputs 'line:2' and 'mic:1' share channel 1 of plughw:CARD=Interface,DEV=0",
         ),
     ],
 )

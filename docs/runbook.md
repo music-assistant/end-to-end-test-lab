@@ -722,14 +722,14 @@ What a run records, each as a capture of its own in `captures/`:
 
 ```toml
 [inputs]
-"mic:1" = { capture = "hw:CARD=Interface,DEV=0", channels = 8, channel = 1 }
-"line:1" = { capture = "hw:CARD=Interface,DEV=0", channels = 8, channel = 3 }
+"mic:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 1 }
+"line:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 3 }
 
 [devices]
 edifier-1 = { providers = ["wiim", "airplay", "dlna"], name = "EDIFIER MS50A 6C54", input = "mic:1" }
 ```
 
-- An `[inputs]` key is a microphone or line input of `[bench]`. `capture` is the ALSA capture device it comes in on (`arecord -l` lists them in a session that holds `audio`), `channels` that device's channel count as `arecord -D <device> --dump-hw-params` reports it (default 1), and `channel` the input's own channel of it (1-based, default 1). The inputs of one device, such as an audio interface's, agree on its channel count and each have a channel of their own.
+- An `[inputs]` key is a microphone or line input of `[bench]`. `capture` is the ALSA capture device it comes in on (`arecord -l` lists them in a session that holds `audio`); the recorder reads S16_LE at 48 kHz, so an interface that captures another format, such as 24-bit in S32_LE, goes through `plughw:`, which converts, `channels` that device's channel count as `arecord -D <device> --dump-hw-params` reports it (default 1), and `channel` the input's own channel of it (1-based, default 1). The inputs of one device, such as an audio interface's, agree on its channel count and each have a channel of their own.
 - `input` on a device names the input that hears it: `mic:<n>` for a speaker in that microphone's room, or the `line:<n>` its output is wired to. A home theater set has its own, the microphone that hears its speakers. A device without a speaker of its own, such as a streamer whose line out goes nowhere, has none.
 
 Each ALSA device a run records gets one sidecar, `<name>-recorder` after its first recording, on the players image; it runs `labctl.pacer --alsa <device>` from the run's copy. `arecord` reads all of the device's channels at 48 kHz S16LE, and the pacer writes each input's channel into a capture of its own and a device's capture with all of them, stamped like a player's capture, each chunk at the time its first frame came in. Of an interface it writes only the channels of the inputs the run holds. It gets the session's `/dev/snd` and no network, so it takes none of the session's run addresses. `players.log` has its exit status and `arecord`'s errors. As for the players, a finished run keeps a recording only for a failed test that used it, or a failed test of the device it is named after.
