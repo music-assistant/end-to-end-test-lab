@@ -154,10 +154,12 @@ case "$cmd" in
         [[ "$node" =~ ^/dev/snd/controlC([0-9]+)$ ]] \
           || { echo "$path is not a sound card" >&2; exit 2; }
         card="${BASH_REMATCH[1]}"
-        # the card's own nodes, and the timer every ALSA stream uses
+        # the card's own nodes, and the timer every ALSA stream uses; each once, as Proxmox does not
+        # start a container that gets a node twice
         shopt -s nullglob
         for dev in "$node" /dev/snd/pcmC"$card"D* /dev/snd/hwC"$card"D* /dev/snd/timer; do
-          devices+=("$dev,gid=$AUDIO_GID,mode=0660")
+          entry="$dev,gid=$AUDIO_GID,mode=0660"
+          [[ " ${devices[*]} " == *" $entry "* ]] || devices+=("$entry")
         done
         shopt -u nullglob
       else
