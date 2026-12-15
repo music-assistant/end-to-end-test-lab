@@ -624,9 +624,11 @@ def _test(
             # the lease turns into a hold on exit, so the run keeps its slot until `lab release`
             lease.keep_ttl = config.broker.keep_ttl_s
             runs.record_hold(run, lease.id)
-            if completed:
-                # kept up, they would fill the disk and hold the HDMI card that coupling records
+            # kept up, they would fill the disk and hold the HDMI card that coupling records
+            try:
                 runs.stop_recorders(run)
+            except RuntimeError as err:
+                failure = f"stopping its recorders failed: {err}"
         else:
             runs.teardown(run)
             failure = _uncouple_sets(config, run)

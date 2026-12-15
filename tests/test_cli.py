@@ -262,7 +262,7 @@ def test_failed_uncouple_keeps_the_run_error(
 def test_kept_run_stops_its_recorders(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_raises: bool
 ) -> None:
-    """A kept run stops its recorders once its tests ran, and leaves the rest up."""
+    """A kept run stops its recorders, also when its tests did not run, and leaves the rest up."""
 
     def run_tests(run: runs.Run) -> int:
         if run_raises:
@@ -280,7 +280,7 @@ def test_kept_run_stops_its_recorders(
         cli._test(
             config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("bench"), True, 0.0
         )
-    assert stopped == ([] if run_raises else ["run-1"])
+    assert stopped == ["run-1"]
 
 
 def couple(monkeypatch: pytest.MonkeyPatch, held: list[str], *args: str) -> Result:

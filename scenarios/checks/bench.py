@@ -43,7 +43,7 @@ from scenarios.helpers import queue_field, queue_playing, until
 if TYPE_CHECKING:
     from music_assistant_models.player import Player
 
-    from labctl.analyze import Capture
+    from labctl.analyze import Capture, Narrowband
     from scenarios.checks.context import CheckContext
 
 ALBUM_ISSUES = ("#6666", "#6562", "#6860")
@@ -653,8 +653,7 @@ async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
         with ctx.step("heard"):
             heard = await _until_heard(ctx, recording, freq_hz, started)
             ctx.record_property("heard_s", round(heard - started, 2))
-            await _sleep_until(heard + HEARD_HOLD_S)
-            windows = _recorded(ctx, recording, heard).narrowband(freq_hz)
+            windows = await _heard_within(ctx, recording, freq_hz, heard, heard + HEARD_HOLD_S)
             prominence = statistics.median(w.prominence for w in windows)
             ctx.record_property("heard_db", round(statistics.median(w.level for w in windows), 1))
             ctx.record_property("prominence_db", round(prominence, 1))
@@ -666,8 +665,8 @@ async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
         await _stop(ctx, queue_id)
         # still at the listening volume, so a device that ignored the stop stays audible
         with ctx.step("silent_after_stop"):
-            await _sleep_until(stopped + SILENT_WITHIN_S + SILENT_MIN_S)
-            windows = _recorded(ctx, recording, stopped).narrowband(freq_hz)
+            end = stopped + SILENT_WITHIN_S + SILENT_MIN_S
+            windows = await _heard_within(ctx, recording, freq_hz, stopped, end)
             last = max((w.t0 for w in windows if w.prominence >= HEARD_DB), default=stopped)
             ctx.record_property("silent_s", round(max(last - stopped, 0.0), 2))
             assert last < stopped + SILENT_WITHIN_S, (
@@ -862,6 +861,20 @@ async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since:
             )
             raise AssertionError(msg)
         await asyncio.sleep(POLL_S)
+
+
+async def _heard_within(
+    ctx: CheckContext, recording: str, freq_hz: float, t0: float, t1: float
+) -> list[Narrowband]:
+    """Return the windows of `recording` at `freq_hz` that lie within [t0, t1], once it has them.
+
+    Fails as `_recorded` does when the recording stops or stalls first.
+    """
+    await _sleep_until(t1)
+    while (capture := _recorded(ctx, recording, t0)).written < t1:
+        await asyncio.sleep(POLL_S)
+    window_s = WINDOW / capture.rate
+    return [w for w in capture.narrowband(freq_hz) if t0 <= w.t0 and w.t0 + window_s <= t1]
 
 
 def _recorded(ctx: CheckContext, recording: str, since: float) -> Capture:
