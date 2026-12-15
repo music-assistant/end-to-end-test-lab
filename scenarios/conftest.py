@@ -7,7 +7,7 @@ import contextlib
 import os
 import time
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +16,7 @@ from music_assistant_client import MusicAssistantClient
 
 from labctl.analyze import Capture, Manifest
 from labctl.areas import SOURCE_ROLE, account_set_area
+from labctl.broker_client import BrokerClient
 from labctl.devices import Device, from_env, matches
 from labctl.protocols import linked_domains, output_option
 from scenarios.checks import known_red
@@ -47,12 +48,27 @@ class LabRun:
     tones_manifest: Path
     # leased real devices by registry id
     devices: dict[str, Device]
+    # registry entries of the members of the run's home theater sets, by id
+    members: dict[str, Device] = field(default_factory=dict)
     # provider domain the run pinned the devices' output to
     protocol: str | None = None
+    # labd's socket and the lease an on-demand run power-cycles its devices under
+    broker_socket: Path | None = None
+    broker_lease: str | None = None
 
     def plays_over_protocol(self, player: Player) -> bool:
         """Return whether a player has audio over the run's protocol; true in an unpinned run."""
         return self.protocol is None or output_option(player.to_dict(), self.protocol) is not None
+
+    async def power_cycle(self, device: str, sockets: tuple[str, ...]) -> float:
+        """Switch `sockets` of a leased device off and on again; return the seconds it then boots.
+
+        Only an on-demand run reaches labd.
+        """
+        assert self.broker_socket and self.broker_lease, "only an on-demand run reaches labd"
+        # it holds no lease of its own, so it heartbeats and polls nothing
+        labd = BrokerClient(self.broker_socket, heartbeat_s=0)
+        return await labd.power_cycle(self.broker_lease, device, sockets)
 
 
 @dataclass(frozen=True)
@@ -312,7 +328,10 @@ def lab_run() -> LabRun:
         captures_dir=Path(os.environ["LAB_CAPTURES_DIR"]),
         tones_manifest=Path(os.environ["LAB_TONES_MANIFEST"]),
         devices=from_env(os.environ["LAB_DEVICES"]),
+        members=from_env(os.environ["LAB_MEMBERS"]),
         protocol=os.environ.get("LAB_PROTOCOL") or None,
+        broker_socket=Path(socket) if (socket := os.environ.get("LAB_BROKER_SOCKET")) else None,
+        broker_lease=os.environ.get("LAB_BROKER_LEASE"),
     )
 
 

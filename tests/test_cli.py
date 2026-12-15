@@ -17,19 +17,28 @@ from labctl.devices import Device
 from labctl.hometheater import State
 
 
-def power_cycle(monkeypatch: pytest.MonkeyPatch, probe: str) -> Result:
-    """Run `hw power-cycle` in a session on a device with `probe`, which labd turns on at once."""
+def power_cycle(
+    monkeypatch: pytest.MonkeyPatch, probe: str, *sockets: str, power: tuple[str, ...] = ("3",)
+) -> Result:
+    """Run `hw power-cycle` in a session on a device with `probe`, which labd turns on at once.
 
-    async def cycled(self: BrokerClient, lease_id: str, device: str) -> float:
+    Each of `sockets` goes in a `--socket`, and labd has to get them; `power` are the device's.
+    """
+
+    async def cycled(
+        self: BrokerClient, lease_id: str, device: str, cut: tuple[str, ...] = ()
+    ) -> float:
+        assert cut == sockets
         return 0.0
 
     monkeypatch.setattr(BrokerClient, "power_cycle", cycled)
     monkeypatch.setenv("LAB_SESSION", "session-1")
     config = replace(
         load_config(REPO_ROOT / "config" / "lab.example.toml"),
-        devices={"sonos-2": Device(("sonos",), "Desk Sonos", ("3",), probe)},
+        devices={"sonos-2": Device(("sonos",), "Desk Sonos", power, probe)},
     )
-    return CliRunner().invoke(cli.hw_power_cycle, ["sonos-2"], obj=config)
+    args = ["sonos-2", *(f"--socket={number}" for number in sockets)]
+    return CliRunner().invoke(cli.hw_power_cycle, args, obj=config)
 
 
 def test_power_cycle_returns_once_the_device_answers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,6 +47,21 @@ def test_power_cycle_returns_once_the_device_answers(monkeypatch: pytest.MonkeyP
         result = power_cycle(monkeypatch, f"127.0.0.1:{server.getsockname()[1]}")
     assert result.exit_code == 0, result.output
     assert result.output == "sonos-2 is back on, waiting 0 s for it to boot\n"
+
+
+def test_power_cycle_of_one_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--socket` cuts only that socket of the device."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        result = power_cycle(monkeypatch, f"127.0.0.1:{server.getsockname()[1]}", "3")
+    assert result.exit_code == 0, result.output
+
+
+def test_power_cycle_of_a_later_socket_skips_the_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cycle that leaves the device's first socket on does not wait for its probe."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        refused = f"127.0.0.1:{server.getsockname()[1]}"
+    result = power_cycle(monkeypatch, refused, "4", power=("3", "4"))
+    assert result.exit_code == 0, result.output
 
 
 def test_power_cycle_fails_when_the_device_does_not_come_back(

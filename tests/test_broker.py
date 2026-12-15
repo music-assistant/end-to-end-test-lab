@@ -285,6 +285,75 @@ async def test_shared_socket_of_another_lease_refuses_a_power_cycle(
         await broker.stop()
 
 
+async def test_power_cycle_of_one_socket_minds_only_that_socket(
+    config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cycle of one socket is refused only for a device on it that another lease holds."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "homepods-1": Device(("airplay",), "HomePods", ("1", "4")),
+        "appletv-1": Device(("airplay",), "Office TV", ("4",)),
+    }
+    names = [f"device:{device_id}" for device_id in devices]
+    broker = Broker(config, lambda: names, power=lambda: (power, devices))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        mine = await client.call(
+            "acquire", owner="marcel", ref="session", names=["device:homepods-1"], slot=False
+        )
+        await client.call(
+            "acquire", owner="marvin", ref="session", names=["device:appletv-1"], slot=False
+        )
+        with pytest.raises(BrokerError, match="shares a power socket with device:appletv-1"):
+            await client.power_cycle(mine["id"], "homepods-1")
+        with pytest.raises(BrokerError, match="device:homepods-1 is not on socket 2"):
+            await client.power_cycle(mine["id"], "homepods-1", ["2"])
+        assert 0 < await client.power_cycle(mine["id"], "homepods-1", ["1"]) <= 0.3
+        assert _calls(power_command)[-2:] == ["off 1", "on 1"]
+    finally:
+        await broker.stop()
+
+
+async def test_run_power_cycle_minds_only_its_sibling_runs(
+    config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run cuts a socket its session's devices share, but not one a sibling run's device is on."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "homepods-1": Device(("airplay",), "HomePods", ("1", "4")),
+        "appletv-1": Device(("airplay",), "Office TV", ("4",)),
+    }
+    names = [f"device:{device_id}" for device_id in devices]
+    broker = Broker(config, lambda: names, power=lambda: (power, devices))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        session = await client.call(
+            "hold", owner="marcel", ref="session", names=names, ttl=60, slot=False
+        )
+        run = await client.call(
+            "acquire", owner="marcel", ref="dev", names=["device:homepods-1"], parent=session["id"]
+        )
+        assert 0 < await client.power_cycle(run["id"], "homepods-1") <= 0.3
+        assert sorted(_calls(power_command)[-4:]) == ["off 1", "off 4", "on 1", "on 4"]
+        await client.call(
+            "acquire",
+            owner="marcel",
+            ref="dev",
+            names=["device:appletv-1"],
+            parent=session["id"],
+            slot=False,
+        )
+        with pytest.raises(BrokerError, match="shares a power socket with device:appletv-1"):
+            await client.power_cycle(run["id"], "homepods-1")
+        assert 0 < await client.power_cycle(run["id"], "homepods-1", ["1"]) <= 0.3
+    finally:
+        await broker.stop()
+
+
 async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -> None:
     """Sockets added to the config are switched for leases granted after a reload."""
     power = PowerConfig(boot_s=0)

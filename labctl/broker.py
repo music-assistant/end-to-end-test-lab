@@ -17,8 +17,9 @@ Each request is one JSON object per line with an `op` field; each reply is one l
 - `reload` rereads the config: the leasable names (account sets, devices and `[bench]`), and the
   devices' power sockets with `[power]`.
 - `power_cycle {id, device}` switches the power of a device that lease `id` holds off and on
-  again, and replies `{booting_s}` once it is back on. A device on a socket that also feeds a
-  device another lease holds is refused.
+  again, and replies `{booting_s}` once it is back on. Optional `sockets` cuts only those of the
+  device's sockets. A socket it cuts that also feeds a device another lease holds is refused; a
+  session and its runs share their devices, so a run minds only its sibling runs.
 
 State is written to `state_file` (temp file + rename) after every change and reloaded
 on start.
@@ -122,7 +123,7 @@ class Broker:
                 self._power.configure(*self._wiring())
             return {"names": sorted(self._manager.names)}
         if op == "power_cycle":
-            return await self._power_cycle(req["id"], req["device"])
+            return await self._power_cycle(req["id"], req["device"], req.get("sockets", ()))
         if op == "release":
             self._manager.release(req["id"])
             self._update_power()
@@ -156,24 +157,27 @@ class Broker:
             await asyncio.sleep(min(booting, timeout))
         return self._position(lease_id)
 
-    async def _power_cycle(self, lease_id: str, device: str) -> dict[str, Any]:
-        """Switch a device the lease holds off and on again; reply with its boot time."""
+    async def _power_cycle(
+        self, lease_id: str, device: str, sockets: Iterable[str]
+    ) -> dict[str, Any]:
+        """Switch a device the lease holds, or `sockets` of it, off and on; reply its boot time."""
         name = device_resource(device)
         holder = next((lease for lease in self._manager.leases if lease.id == lease_id), None)
         if holder is None or name not in holder.names:
             msg = f"lease {lease_id} does not hold {name}"
             raise ValueError(msg)
-        # names held by leases other than this one and its runs, whose devices a socket may share
+        # names held by leases other than this one, its runs and its session, whose devices a
+        # socket may share
         others = {
             held
             for lease in self._manager.leases
-            if lease_id not in (lease.id, lease.parent)
+            if lease.id not in (lease_id, holder.parent) and lease.parent != lease_id
             for held in lease.names
         }
-        if shared := sorted(self._power.sharing(name) & others):
+        if shared := sorted(self._power.sharing(name, sockets) & others):
             msg = f"{name} shares a power socket with {', '.join(shared)}, held by another lease"
             raise ValueError(msg)
-        if failed := await self._power.cycle(name):
+        if failed := await self._power.cycle(name, sockets):
             raise ValueError("; ".join(failed))
         return {"booting_s": self._power.booting([name])}
 

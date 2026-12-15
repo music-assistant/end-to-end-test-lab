@@ -25,9 +25,12 @@ def specs(
     deep: bool = False,
     keep: bool = False,
     test_expr: str | None = None,
+    on_demand: bool = False,
 ) -> tuple[RunSpec, ...]:
     """Plan a run of `dev` against the two frozen sets and a registry with a home theater set."""
-    return plan("dev", selected, gate_areas, all_areas, deep, keep, test_expr, SETS, REGISTRY)
+    return plan(
+        "dev", selected, gate_areas, all_areas, deep, keep, test_expr, SETS, REGISTRY, on_demand
+    )
 
 
 def test_areas() -> None:
@@ -98,11 +101,19 @@ def test_devices() -> None:
             "bench",
             "bench dev sonos-1 sonos",
             ("source-1",),
-            "bench",
+            "(bench) and not on_demand",
             devices=("sonos-1",),
             protocol="sonos",
         ),
     )
+
+
+def test_on_demand() -> None:
+    """--on-demand adds the on-demand scenarios to the bench run, also next to Sendspin players."""
+    [spec] = specs(Providers(passes=SONOS), on_demand=True)
+    assert (spec.marker, spec.on_demand) == ("bench", True)
+    [spec] = specs(Providers(kinds=("sendspin",), passes=SONOS), on_demand=True)
+    assert spec.marker == "smoke or bench"
 
 
 def test_device_protocols() -> None:
@@ -135,7 +146,10 @@ def test_home_theater() -> None:
 def test_devices_with_sendspin() -> None:
     """Sendspin players join the device run, which then runs the smoke test too."""
     [spec] = specs(Providers(kinds=("sendspin",), passes=SONOS))
-    assert (spec.roles, spec.marker) == (("sendspin-1", "source-1"), "smoke or bench")
+    assert (spec.roles, spec.marker) == (
+        ("sendspin-1", "source-1"),
+        "(smoke or bench) and not on_demand",
+    )
 
 
 def test_keep_one_protocol() -> None:
@@ -189,6 +203,7 @@ def test_nothing_listed() -> None:
             {"selected": Providers(passes=(*HOME_THEATER, ("tv-1", "airplay")))},
             "hometheater-1 couples tv-1, list the set or its members",
         ),
+        ({"selected": Providers(kinds=("sendspin",)), "on_demand": True}, "list devices"),
     ],
 )
 def test_refused(kwargs: dict[str, object], error: str) -> None:

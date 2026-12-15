@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,11 +11,13 @@ from scenarios.checks.bench import (
     homepods_only,
     pair_is_one_player,
     set_is_one_player,
+    speaker_power_loss,
     standby_wake,
 )
 from scenarios.checks.context import CheckContext
 
 if TYPE_CHECKING:
+    from labctl.devices import Device
     from scenarios.conftest import LabRun
 
 pytestmark = [pytest.mark.bench, pytest.mark.timeout(300), pytest.mark.devices("airplay")]
@@ -52,6 +55,48 @@ async def test_homepods_only(device: str, ctx: CheckContext, run: LabRun) -> Non
         pytest.skip(f"{device} is no home theater set")
     ctx.record_property("device", device)
     await homepods_only(ctx, device)
+
+
+@pytest.mark.on_demand
+# about 2 min, and up to 6.5 min with every wait at its limit
+@pytest.mark.timeout(600)
+async def test_speaker_power_loss(device: str, ctx: CheckContext, run: LabRun) -> None:
+    """One HomePod of a stereo pair loses power while it plays: the pair, or its set, stops.
+
+    It cuts the pair's first socket, which feeds the HomePod at the pair's probe. Once that HomePod
+    booted, the player plays again.
+    """
+    found = _stereo_pair(run, device)
+    if found is None:
+        pytest.skip(f"{device} is no stereo pair and has none")
+    pair, pair_entry = found
+    if not _feeds_one_homepod(run, pair, pair_entry):
+        pytest.skip(f"{pair}'s first socket does not feed one of its HomePods alone")
+    ctx.record_property("device", device)
+    ctx.record_property("socket_cut", f"{pair} {pair_entry.power[0]}")
+    cut = functools.partial(run.power_cycle, pair, pair_entry.power[:1])
+    await speaker_power_loss(ctx, device, run.devices[device], cut)
+
+
+def _stereo_pair(run: LabRun, device: str) -> tuple[str, Device] | None:
+    """Return the stereo pair the device is, or that is a member of it, with its entry."""
+    entry = run.devices[device]
+    candidates = {member: run.members[member] for member in entry.members} or {device: entry}
+    return next(
+        ((d, e) for d, e in candidates.items() if not e.members and len(e.deviceids) >= 2), None
+    )
+
+
+def _feeds_one_homepod(run: LabRun, pair: str, entry: Device) -> bool:
+    """Return whether the pair has more sockets and its first feeds no other device of the run."""
+    first, *rest = entry.power or ("",)
+    elsewhere = {
+        socket
+        for device, other in (run.devices | run.members).items()
+        if device != pair
+        for socket in other.power
+    }
+    return bool(rest) and first not in rest and first not in elsewhere
 
 
 def _is_apple_tv(ctx: CheckContext, device: str) -> bool:
