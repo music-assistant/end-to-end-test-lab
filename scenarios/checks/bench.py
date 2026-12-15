@@ -622,7 +622,7 @@ async def pair_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[st
 
 @check
 async def set_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str, ...]) -> None:
-    """Check a home theater set is the TV's player, multi-channel with a stereo layout.
+    """Check a home theater set is the TV's player, multi-channel with a stereo layout on a pair.
 
     `deviceids` are the AirPlay device ids of the set, the TV first: the device's player, found by
     its registry name, has to be the only player with one of them, and have the TV's.
@@ -630,8 +630,10 @@ async def set_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str
     player_id = ctx.player_id(device)
     with ctx.step("one_player", SET_ISSUES):
         await _only_player(ctx, player_id, deviceids, carriers=deviceids[:1])
-    with ctx.step("stereo", SET_ISSUES):
-        _assert_stereo(_player(ctx, player_id))
+    # a set with one HomePod has no stereo layout
+    if len(deviceids) > 2:
+        with ctx.step("stereo", SET_ISSUES):
+            _assert_stereo(_player(ctx, player_id))
 
 
 @check

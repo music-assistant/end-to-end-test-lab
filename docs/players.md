@@ -358,7 +358,8 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   AirPlay protocol (`ap<device id>`) of one of its HomePods, recorded as `players_found`, and it is
   `multi_channel` with layout `stereo`.
 - `set_is_one_player` (`test_apple.py`, on a home theater set): the same over the set's
-  `deviceids`, those of its members, and the set's player has the TV's protocol.
+  `deviceids`, those of its members, and the set's player has the TV's protocol; the stereo layout
+  only for a set with a HomePod pair.
 - `standby_wake` (`test_apple.py`, on a device whose player the server reports as an Apple TV: the
   Apple TV alone and the set): the player has `POWER`; switched on first when it is not, a power
   off reports `powered` false within 10 s (`power_off_s`), and `a1t4` then wakes it: the queue
