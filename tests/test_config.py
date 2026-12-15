@@ -210,10 +210,15 @@ def test_device_pairing_refused(tmp_path: Path, pairing: str) -> None:
 
 
 def test_home_theater_set(tmp_path: Path) -> None:
-    """A set lists its members; they carry device ids, the TV a remote pairing and a capture."""
+    """A set lists its members and gets their device ids; the TV has a remote and a capture."""
     cfg = load_config(REPO_ROOT / "config" / "lab.example.toml")
     assert cfg.devices["hometheater-1"].members == ("appletv-1", "homepods-1")
     assert cfg.devices["homepods-1"].deviceids == ("02:00:00:00:00:02", "02:00:00:00:00:03")
+    assert cfg.devices["hometheater-1"].deviceids == (
+        "02:00:00:00:00:01",
+        "02:00:00:00:00:02",
+        "02:00:00:00:00:03",
+    )
     assert cfg.devices["appletv-1"].capture == "hw:CARD=Capture,DEV=0"
     assert cfg.devices["sonos-1"] == Device(("sonos",), "Office Sonos")
     assert cfg.remotes == {"appletv-1": Path("/srv/lab/secrets/appletv-1-remote.json")}
