@@ -338,8 +338,9 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
 - `bench_heard` (`test_heard` in `test_play_stop.py`, on every leased device the run records, by
-  its own `capture` or else by its `input`; see Listening in the runbook): at volume 5, the
-  recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
+  its own `capture` or else by its `input`; see Listening in the runbook): unmuted at volume 5,
+  with `a2t4` queued twice so the queue still plays through the silence check when it ignores the
+  stop, the recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
   whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
   the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
   After the stop, still at volume 5, nothing of it is heard later than 5 s on, over 7 s

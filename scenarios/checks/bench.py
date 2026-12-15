@@ -21,6 +21,7 @@ from music_assistant_models.enums import (
 )
 from music_assistant_models.errors import PlayerUnavailableError
 
+from labctl.analyze import WINDOW
 from labctl.devices import DEVICE_VOLUME, Device, matches
 from labctl.protocols import linked_domains, output_option, protocol_ids
 from scenarios.checks.containers import restart_role
@@ -642,9 +643,13 @@ async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
         _recorded(ctx, recording, time.time())
     stopped: float | None = None
     try:
-        if PlayerFeature.VOLUME_SET in _player(ctx, queue_id).supported_features:
+        features = _player(ctx, queue_id).supported_features
+        if PlayerFeature.VOLUME_MUTE in features:
+            await ctx.client.players.volume_mute(queue_id, False)
+        if PlayerFeature.VOLUME_SET in features:
             await _set_volume(ctx, queue_id, HEARD_VOLUME)
-        started = await _play(ctx, queue_id, (HEARD_TONE,), ())
+        # twice, so the queue still plays through the silence check when the stop is ignored
+        started = await _play(ctx, queue_id, (HEARD_TONE, HEARD_TONE), ())
         with ctx.step("heard"):
             heard = await _until_heard(ctx, recording, freq_hz, started)
             ctx.record_property("heard_s", round(heard - started, 2))
@@ -843,15 +848,13 @@ async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since:
     """Wait until `recording` hears `freq_hz` after `since`; return the time it was first heard."""
     deadline = since + START_TIMEOUT_S
     while True:
-        windows = [
-            w
-            for w in _recorded(ctx, recording, since).narrowband(freq_hz)
-            if since <= w.t0 <= deadline
-        ]
+        capture = _recorded(ctx, recording, since)
+        windows = [w for w in capture.narrowband(freq_hz) if since <= w.t0 <= deadline]
         heard = next((w.t0 for w in windows if w.prominence >= HEARD_DB), None)
         if heard is not None:
             return heard
-        if time.time() > deadline:
+        # once the recording covers every window that starts by the deadline
+        if capture.written > deadline + WINDOW / capture.rate:
             loudest = max((w.prominence for w in windows), default=0.0)
             msg = (
                 f"{recording} did not hear the tone within {START_TIMEOUT_S:.0f} s of the play:"

@@ -592,6 +592,12 @@ def teardown(run: Run) -> None:
         chown_to_me(run.account_data)
 
 
+def stop_recorders(run: Run) -> None:
+    """Stop the run's recorders, which finalizes their captures and frees their sound cards."""
+    if recorders := list(_recorders(run.recordings)):
+        _compose(run, "stop", "-t", str(STOP_TIMEOUT_S), *recorders)
+
+
 def chown_to_me(path: Path) -> None:
     """Give files written by root inside containers back to the invoking user."""
     _docker(

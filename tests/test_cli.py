@@ -209,6 +209,8 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, run_tests: Callable[[runs.Run], in
         (runs, "up", None),
         (runs, "ma_url", "http://ma"),
         (runs, "teardown", None),
+        (runs, "stop_recorders", None),
+        (runs, "record_hold", None),
         (runs, "write_summary", {"junit": "passed", "duration_s": 1.0}),
         (runs, "prune_captures", None),
     ]:
@@ -254,6 +256,31 @@ def test_failed_uncouple_keeps_the_run_error(
     )
     assert str(failed.value) == ("pytest died" if run_raises else uncouple)
     assert (f"run run-1: {uncouple}" in capsys.readouterr().err) is run_raises
+
+
+@pytest.mark.parametrize("run_raises", [False, True])
+def test_kept_run_stops_its_recorders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_raises: bool
+) -> None:
+    """A kept run stops its recorders once its tests ran, and leaves the rest up."""
+
+    def run_tests(run: runs.Run) -> int:
+        if run_raises:
+            raise RuntimeError("pytest died")
+        return 0
+
+    stub_run(monkeypatch, run_tests)
+    stopped: list[str] = []
+    monkeypatch.setattr(runs, "stop_recorders", lambda run: stopped.append(run.id))
+    monkeypatch.setattr(runs, "teardown", lambda run: pytest.fail("a kept run was torn down"))
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    checkout = refs.Checkout("dev", "0" * 40, tmp_path, "base")
+    run = example_run(tmp_path, "sonos-1")
+    with contextlib.nullcontext() if not run_raises else pytest.raises(RuntimeError):
+        cli._test(
+            config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("bench"), True, 0.0
+        )
+    assert stopped == ([] if run_raises else ["run-1"])
 
 
 def couple(monkeypatch: pytest.MonkeyPatch, held: list[str], *args: str) -> Result:

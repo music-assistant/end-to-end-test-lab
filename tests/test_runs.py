@@ -482,6 +482,20 @@ def test_recorders(config: LabConfig) -> None:
     assert render(config, "slim")["tests"]["environment"]["LAB_RECORDINGS"] == ""  # type: ignore[index]
 
 
+def test_stop_recorders(config: LabConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stopping a run's recorders stops one sidecar per sound card, and nothing without one."""
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(runs, "_compose", lambda run, *args: calls.append(args) or "")
+    recordings = (
+        runs.Recording("tv-1", "hw:CARD=U25854,DEV=0", 2),
+        runs.Recording("mic-1", "hw:CARD=Interface,DEV=0", 8, 1),
+        runs.Recording("line-3", "hw:CARD=Interface,DEV=0", 8, 5),
+    )
+    runs.stop_recorders(runs.Run("r1", config.runs_dir / "r1", (), recordings=recordings))
+    runs.stop_recorders(runs.Run("r2", config.runs_dir / "r2", ()))
+    assert calls == [("stop", "-t", str(runs.STOP_TIMEOUT_S), "tv-1-recorder", "mic-1-recorder")]
+
+
 def test_bridge_profile_has_no_devices(config: LabConfig) -> None:
     """A bridge run publishes the server port and hands the scenarios an empty device map."""
     services = render(config, "sendspin")
