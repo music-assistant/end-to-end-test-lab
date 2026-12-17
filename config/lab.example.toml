@@ -62,9 +62,10 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # the input's own channel of it (`channel`, 1-based, default 1). Inputs on one device agree on its
 # channel count, each on a channel of its own. The recorder reads 16-bit at 48 kHz: `plughw:` lets
 # ALSA convert from an interface's own format, such as 24-bit in S32_LE; `hw:` only suits a device
-# that captures S16_LE itself. See Listening in docs/runbook.md.
-"mic:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 1 }
-"line:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 3 }
+# that captures S16_LE itself. A Behringer UMC1820 is card UMC1820 with 10 channels: inputs 1 to 8
+# and S/PDIF. See Listening in docs/runbook.md.
+"mic:1" = { capture = "plughw:CARD=UMC1820,DEV=0", channels = 10, channel = 1 }
+"line:1" = { capture = "plughw:CARD=UMC1820,DEV=0", channels = 10, channel = 5 }
 
 # [power]
 # Optional switchable power for bench devices: labd switches a device's sockets on while a lease

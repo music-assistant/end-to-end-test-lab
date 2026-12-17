@@ -407,26 +407,40 @@ Uncoupled, HomePod 1 answered its probe 35 s after its socket went on. Cut while
 coupled, it came back on another address, which its probe does not cover, and went back to its own
 when the set was uncoupled.
 
-The listening check against `dev` (2026-12-15), with the temporary USB microphone in the bench room,
-which the audio interface's microphone replaces (volume 5 and the 15 dB come from these numbers and
-get measured again with it): the noise around 1324 Hz was at -106 dBFS, under mains hum that put the
-whole band at -41 dBFS, and stood at most 10.6 dB above the median around it in some 1500 windows of
-noise. Median level and prominence of `a2t4` per volume (runs 20261215-175901-b373 and
-20261215-180410-2671):
+The listening check against `dev` (2026-12-17) on a Behringer UMC1820: an ECM8000 measurement
+microphone on input 1 (+48 V, gain at about 12 o'clock) and five line inputs, each the left channel
+of a device's line out at minimum gain, recorded through `plughw` as one 10-channel stream. The
+microphone's noise in the bench room is acoustic: rumble around 10 Hz at -67 dBFS and -88 dBFS
+between 500 Hz and 2 kHz, some 34 dB above the interface's own floor, so more gain would raise the
+tone and the noise around it alike. A Bookshelf played the tone 33 dB out at volume 5, 50 dB at 10
+and 59 dB at 20, its level then still at -63 dBFS. Played at volume 5 (runs 20261217-000307-bfaa to
+20261217-001534-0238), `a2t4` was:
 
-| Device | volume 2 | 3 | 5 | 10 |
-|---|---|---|---|---|
-| Nest Hub | -82.8 dBFS, 22.9 dB | -81.5 dBFS, 23.7 dB | -79.5 dBFS, 26.3 dB | -73.9 dBFS, 31.5 dB |
-| SYMFONISK Bookshelf | -84.1 dBFS, 21.9 dB | -82.6 dBFS, 23.3 dB | -79.2 dBFS, 26.7 dB | -70.9 dBFS, 35.0 dB |
-| Sonos Port | -90.0 dBFS, 16.3 dB | -87.8 dBFS, 18.0 dB | -84.5 dBFS, 21.5 dB | -75.1 dBFS, 30.8 dB |
-| Chromecast Audio | not heard | not heard | not heard | not heard |
+| Device | Over | Recorded by | Heard after | Level | Prominence | Silent after the stop |
+|---|---|---|---|---|---|---|
+| Apple TV | airplay | HDMI capture | 2.41 s | -40.5 dBFS | 91.1 dB | 0.57 s |
+| AUX-2 | sendspin | line:4 | 0.69 s | -47.4 dBFS | 54.0 dB | 0.21 s |
+| Voice PE | sendspin | line:5 | 0.63 s | -56.7 dBFS | 45.4 dB | 0.22 s |
+| Chromecast Audio | chromecast | line:3 | 3.50 s | -64.0 dBFS | 31.0 dB | 0.00 s |
+| WiiM Pro | airplay | line:2 | 2.50 s | -70.9 dBFS | 44.8 dB | 0.06 s |
+| WiiM Pro | chromecast | line:2 | 7.97 s | -70.9 dBFS | 45.0 dB | 0.02 s |
+| WiiM Pro | dlna | line:2 | 2.30 s | -70.9 dBFS | 43.3 dB | 0.21 s |
+| WiiM Pro | squeezelite | line:2 | 1.74 s | -70.9 dBFS | 46.8 dB | 0.29 s |
+| WiiM Pro | wiim | line:2 | 1.85 s | -70.9 dBFS | 43.3 dB | 0.23 s |
+| Sonos Port | sonos | line:1 | 0.39 s | -87.7 dBFS | 42.8 dB | 0.00 s |
+| SYMFONISK Bookshelf | sonos | mic:1 | 0.51 s | -79.6 dBFS | 31.2 dB | 0.04 s |
+| Nest Hub | chromecast | mic:1 | 3.73 s | -79.0 dBFS | 32.2 dB | 0.05 s |
+| HomePods (pair) | airplay | mic:1 | 3.43 s | -69.3 dBFS | 41.3 dB | 0.64 s |
+| Music Frame | airplay | mic:1 | 3.17 s | -79.2 dBFS | 31.3 dB | 0.10 s |
+| Music Frame | chromecast | mic:1 | 2.58 s | -67.3 dBFS | 43.0 dB | 0.05 s |
+| Edifier MS50A | dlna | mic:1 | 1.45 s | -61.5 dBFS | 49.5 dB | 0.29 s |
+| Edifier MS50A | airplay | mic:1 | 2.32 s | -20.8 dBFS | 73.9 dB | 0.45 s |
 
-The Port's output reaches a speaker in the room; the Chromecast Audio's does not. The check itself
-heard the Port and the Bookshelf 0.37 and 0.42 s after the play, 21.1 and 26.6 dB out, and nothing
-after the stop, in 11 s each; that run took 900 s, against 876 s without the microphone (runs
-20261215-180959-0f2d and 20261215-182524-9b69). The Apple TV's HDMI capture heard the tone 2.27 s
-after the play at -40.5 dBFS, over digital silence, and nothing 0.67 s after the stop, in 13 s (run
-20261215-185135-c72e).
+Every channel heard only its own device. The Edifier over AirPlay played some 60 dB louder than the
+other speakers at the same volume and 41 dB louder than itself over DLNA, while its own volume read
+2 before and after: it does not apply the volume it gets over AirPlay as the others do. Over `wiim`
+it plays no audio, so that run skips the test. With the temporary USB microphone (2026-12-15) the
+Chromecast Audio was not heard at all, as its output then reached no speaker.
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes
