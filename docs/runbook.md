@@ -305,6 +305,75 @@ curl -H "Authorization: Bearer $(cat /srv/lab/secrets/haos-token)" \
 To open Home Assistant from your machine, forward a port over the session:
 `ssh -L 8123:<address>:80 lab-<session>`, then `http://localhost:8123`.
 
+### A HAOS to try MA by hand
+
+`bin/lab-haos` does all of that in one command from your machine, with the app seeded the way a
+run is: it books `haos:1` with the bench devices and account sets you name, has the dev app
+install a server and a frontend ref, and holds the session until Ctrl-C or five minutes before
+the booking ends.
+
+```
+bin/lab-haos --server pr/2817 --devices sonos-1,homepods-1 --jump lab-<bench>-ssh.music-assistant.io
+bin/lab-haos --frontend pr/1234 --accounts spotify-a,tidal-a --hours 1 --jump ...
+```
+
+| Option | |
+|---|---|
+| `--server` | server ref: `dev` (default), a branch, a full sha, `pr/<n>` |
+| `--frontend` | frontend ref: `main`, a branch, `pr/<n>`; default the frontend the server pins |
+| `--devices` | bench devices, comma-separated; the app gets their stored pairing |
+| `--accounts` | account sets, comma-separated; the app gets their providers, logged in |
+| `--hours` | how long to book, default 2, at most 4 |
+| `--max-volume` | the most each device plays at, in percent, default 30 |
+| `--port` | local port for Home Assistant, default 8123 |
+
+Once the app answers, it forwards Home Assistant to `http://localhost:8123` (user `lab`, password
+in `/srv/lab/secrets/haos-password`) and MA to `http://localhost:8095`; MA is also in Home
+Assistant's sidebar, where it opens as the admin without a login. Installing the refs takes a
+few minutes: server `dev` with frontend `main` was up 216 s after the start, on the nested bench.
+
+In the session it runs `lab haos up 1` (the same options, account sets as repeated `--accounts`)
+and, when it ends, `lab haos down 1`. `up` leases the slot, the devices and the sets from the
+session, so the session's own runs wait for them, and keeps that lease as a hold until `down`
+releases it or the session ends; a slot that is up takes no second `up` before its `down`, and
+`up` and `down` of a slot never run at once: `up` refuses while another runs, and `down` waits up
+to a minute for an `up` that is stopping, as after a Ctrl-C. A set such as `hometheater-1` joins
+as its members, each its own player, so it has to be uncoupled first (`lab hw uncouple`). `up`
+refuses a set whose login instance is open, and YT Music, whose PO token server only music runs
+start. `up`:
+
+1. builds a data dir like a run's: the golden of runs without an account set, under a new server
+   id, or the first account set's golden, under its server id, with the credential providers of
+   the other sets added. Their credentials are encrypted again with the first set's
+   `encryption_key`, as each set's settings have their own. A player provider a set's install
+   has, such as DLNA, stays out, as it would find every speaker on the bench network; Sendspin
+   and sync groups, which every server loads, stay. The pairing of the session's devices goes in
+   as for a run.
+2. waits for the VM's Home Assistant and Supervisor to finish starting up (the session is ready
+   once the VM has an address, a minute or two before that), then takes a partial backup of the
+   app and `/media` through Supervisor, downloads it, swaps in that
+   data dir and the tone library as `/media/lab-tones`, uploads it under a new slug and restores
+   it. The app's image stays out of the new backup, so the restore keeps the image the app has
+   installed, and takes a second. The two backups are removed afterwards.
+3. sets `server_repo` and `frontend_repo`, starts the app and waits for the server, at most 30
+   minutes.
+4. adds the tone library as a music folder, the providers of the session's devices and their
+   players, which start at volume 2 and then get `max_volume`. In that order: the server scales a
+   capped player's volume onto the device's range, so a device that rounds its level, as a
+   Chromecast does, never reports 2 under a cap of 30.
+5. disables every other player the app found on the bench network, such as a speaker another
+   session holds, and prints their names; sync groups stay. A speaker the app finds later stays
+   enabled: disable it in MA's settings before playing on it.
+
+A provider may renew its credentials while the app runs: Tidal renewed its tokens on the first
+start, and Spotify renews its refresh token, after which the old one stops working. `down` stops
+the app, so it leaves the devices alone once their hold is released, reads its settings back
+from a backup and puts each changed credential, an encrypted value of a provider's setup data,
+back into its set's golden, encrypted with that set's key; other changes, settings and the rest
+of setup data alike, stay in the app. So when `bin/lab-haos` cannot run it, as when its machine
+sleeps, run `lab haos down 1` in the session before it ends, or a music run may find the set
+logged out. Without account sets `down` only stops the app.
+
 `lab haos ref` goes through Home Assistant's WebSocket API, `ws://<address>/api/websocket`, which
 passes Supervisor calls on for an admin; the REST proxy `/api/hassio/` passes only logs, backups
 and docs. After `{"type": "auth", "access_token": "<token>"}`, each call is `{"id": <n>, "type":
@@ -315,11 +384,19 @@ and docs. After `{"type": "auth", "access_token": "<token>"}`, each call is `{"i
 |---|---|
 | the app's state, version and options | `<app>/info`, `get` |
 | its server ref | `<app>/options`, `post`, `{"options": {<the options from info>, "server_repo": "pr-2817"}}` |
-| start or restart it | `<app>/start` or `<app>/restart`, `post` |
+| start, restart or stop it | `<app>/start`, `<app>/restart` or `<app>/stop`, `post` |
 | the installed apps | `/addons`, `get` |
+| a partial backup | `/backups/new/partial`, `post`, `{"addons": [<app>], "folders": ["media"], "homeassistant": false}` |
+| restore one | `/backups/<slug>/restore/partial`, `post`, the same keys |
+| remove one | `/backups/<slug>`, `delete` |
+
+A backup file goes through the REST proxy: `GET /api/hassio/backups/<slug>/download`, and
+`POST /api/hassio/backups/new/upload` with the file as multipart field `file`. Supervisor takes the
+slug from the file's `backup.json`, so an upload under a slug it has already replaces nothing.
 
 `server_repo` takes a branch, `pr-<n>`, a commit or `<owner>/<repo>@<ref>`; empty runs the
-nightly the app's image holds.
+nightly the app's image holds. `frontend_repo` takes the same for the frontend, whose default
+branch is `main`; empty runs the frontend the server pins.
 
 The bench owner builds the HAOS template as root on the Proxmox host, once and again for a newer
 HAOS or MA dev app:

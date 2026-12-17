@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Start a HAOS with the MA dev app on a server and frontend ref, seeded like a run, and hold it.
+
+Books a session with haos:1 and the bench devices and account sets you name, through
+bin/lab-book, then runs `lab haos up 1` in it: the dev app gets the lab admin, the tone library,
+the stored pairing of the devices and the sets' providers, installs the refs and plays on the
+devices at most --max-volume. It forwards Home Assistant to localhost:<port> and MA to
+localhost:8095 and holds the session until Ctrl-C, SIGTERM or five minutes before the booking
+ends. Then it runs `lab haos down 1`, which puts the sets' credentials back into their goldens,
+and ends the session.
+
+    bin/lab-haos --server pr/2817 --devices sonos-1,homepods-1 --accounts spotify-a
+    bin/lab-haos --frontend pr/1234 --hours 1 --jump lab-<bench>-ssh.music-assistant.io
+
+LAB_SCHEDULER is the scheduler, as for bin/lab-book. Home Assistant's user is `lab`; its password
+is in /srv/lab/secrets/haos-password on the bench.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parent.parent
+SLOT = 1
+# `lab haos down` runs this long before the booking ends, so the sets get their credentials back
+DOWN_MARGIN_S = 300
+DOWN_TIMEOUT_S = 600
+MA_PORT = 8095
+
+
+def main() -> int:
+    """Book, start, hold and end; return the exit code."""
+    args = _parse()
+    names = [
+        f"haos:{SLOT}",
+        *(f"device:{d}" for d in args.devices),
+        *(f"account:{a}" for a in args.accounts),
+    ]
+    book = subprocess.Popen(
+        [
+            str(REPO / "bin" / "lab-book"),
+            *names,
+            "--minutes",
+            str(round(args.hours * 60)),
+            "--purpose",
+            args.purpose,
+            *(["--jump", args.jump] if args.jump else []),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    stop = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.set())
+    ready = _until_ready(book, stop)
+    if ready is None:
+        _end(book)
+        return 1
+    ended = threading.Event()
+    threading.Thread(target=_watch, args=(book, ended, stop), daemon=True).start()
+    env = {**os.environ, "LAB_SSH_HOST": ready["ssh_host"], "LAB_SRC": "/opt/lab"}
+    address = next(h["address"] for h in ready["haos"] if h["slot"] == SLOT)
+    forward: subprocess.Popen[bytes] | None = None
+    code = 0
+    try:
+        up = [
+            str(REPO / "bin" / "lab"),
+            "haos",
+            "up",
+            str(SLOT),
+            "--server",
+            args.server,
+            "--max-volume",
+            str(args.max_volume),
+        ]
+        up += ["--frontend", args.frontend] if args.frontend else []
+        for account in args.accounts:
+            up += ["--accounts", account]
+        print(
+            f"session {ready['session']}: seeding and starting the dev app on {address};"
+            " installing the refs takes a few minutes",
+            flush=True,
+        )
+        if subprocess.run(up, env=env, check=False).returncode != 0:
+            code = 1
+            return code
+        forward = subprocess.Popen(
+            [
+                "ssh",
+                "-N",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-L",
+                f"{args.port}:{address}:80",
+                "-L",
+                f"{MA_PORT}:{address}:{MA_PORT}",
+                ready["ssh_host"],
+            ]
+        )
+        host = ready["ssh_host"]
+        print(f"Home Assistant  http://localhost:{args.port}  (user lab)")
+        print(f"                password: ssh {host} cat /srv/lab/secrets/haos-password")
+        print(f"Music Assistant http://localhost:{MA_PORT}, or in Home Assistant's sidebar")
+        print(f"shell           ssh {host}; `lab haos ref {SLOT} <ref>` runs another server ref")
+        until = float(ready["ends"]) - DOWN_MARGIN_S
+        print(
+            f"held until {time.strftime('%H:%M', time.localtime(until))}; Ctrl-C ends it earlier",
+            flush=True,
+        )
+        while not stop.is_set() and not ended.is_set() and time.time() < until:
+            stop.wait(min(10.0, max(until - time.time(), 0.1)))
+    finally:
+        if forward is not None:
+            forward.terminate()
+        if not ended.is_set():
+            if args.accounts:
+                print("putting the account sets' credentials back", flush=True)
+                down = [str(REPO / "bin" / "lab"), "haos", "down", str(SLOT)]
+                try:
+                    if (
+                        subprocess.run(
+                            down, env=env, check=False, timeout=DOWN_TIMEOUT_S
+                        ).returncode
+                        != 0
+                    ):
+                        code = 1
+                except subprocess.TimeoutExpired:
+                    print(
+                        f"`lab haos down {SLOT}` did not finish within {DOWN_TIMEOUT_S} s",
+                        file=sys.stderr,
+                    )
+                    code = 1
+            _end(book)
+    return code
+
+
+def _parse() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--server",
+        default="dev",
+        help="server ref: dev, a branch, a full sha, pr/<n> (default dev)",
+    )
+    parser.add_argument(
+        "--frontend", help="frontend ref: main, a branch, pr/<n> (default the server's own)"
+    )
+    parser.add_argument("--devices", type=_names, default=[], help="bench devices, comma-separated")
+    parser.add_argument("--accounts", type=_names, default=[], help="account sets, comma-separated")
+    parser.add_argument(
+        "--hours", type=float, default=2.0, help="how long to book (default 2, at most 4)"
+    )
+    parser.add_argument(
+        "--max-volume",
+        type=int,
+        default=30,
+        help="the most each device plays at, in percent (default 30)",
+    )
+    parser.add_argument(
+        "--port", type=int, default=8123, help="local port for Home Assistant (default 8123)"
+    )
+    parser.add_argument(
+        "--purpose", default="haos by hand", help="what the session is for, as the queue shows it"
+    )
+    parser.add_argument("--jump", help="the bench's SSH jump host, as for bin/lab-book")
+    return parser.parse_args()
+
+
+def _names(value: str) -> list[str]:
+    return [name.strip() for name in value.split(",") if name.strip()]
+
+
+def _until_ready(book: subprocess.Popen[str], stop: threading.Event) -> dict[str, Any] | None:
+    """Pass on the scheduler's messages until `ready`; None when the booking ends first."""
+    assert book.stdout is not None
+    for line in book.stdout:
+        message: dict[str, Any] = json.loads(line)
+        kind = message.get("type")
+        if kind == "ready":
+            return message
+        if kind in ("ended", "error"):
+            print(
+                f"booking {kind}: {message.get('reason') or message.get('error')}", file=sys.stderr
+            )
+            return None
+        if kind == "queued":
+            print(f"queued at position {message.get('position')}", flush=True)
+        elif kind == "booting":
+            print("booting the session and its HAOS", flush=True)
+        if stop.is_set():
+            return None
+    return None
+
+
+def _watch(book: subprocess.Popen[str], ended: threading.Event, stop: threading.Event) -> None:
+    """Stop holding when the scheduler is about to end the session, and note when it has."""
+    assert book.stdout is not None
+    for line in book.stdout:
+        kind = json.loads(line).get("type")
+        if kind == "ending":
+            print("the scheduler is about to end the session", file=sys.stderr, flush=True)
+            stop.set()
+        elif kind == "ended":
+            ended.set()
+            stop.set()
+    # bin/lab-book exited: the session is over
+    ended.set()
+    stop.set()
+
+
+def _end(book: subprocess.Popen[str]) -> None:
+    if book.poll() is None:
+        book.terminate()
+    try:
+        book.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        book.kill()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -246,3 +246,110 @@ async def test_pin_outputs() -> None:
         ("pl1", {"preferred_output_protocol": "cc1"}),
         ("pl2", {"preferred_output_protocol": "native"}),
     ]
+
+
+class DevicesServer(PlayersServer):
+    """A server with the Frame's protocols linked, its providers set up as asked."""
+
+    def __init__(self) -> None:
+        """Start without providers; the Frame reports its own level until set."""
+        super().__init__(["airplay", "chromecast"])
+        self.providers: list[str] = []
+        # the device's own level, in whole percent as a Chromecast rounds it
+        self.levels: dict[str, int] = {"pl1": 80}
+
+    def _max_volume(self) -> int:
+        """Return the Frame's volume cap; the server scales its volume onto 0 to the cap."""
+        caps = [values["max_volume"] for player_id, values in self.saved if player_id == "pl1"]
+        return caps[-1] if caps else 100
+
+    async def send_command(self, command: str, **kwargs: Any) -> Any:
+        """Set up providers, take volume sets and answer player reads with the level."""
+        if command == "config/providers":
+            return [{"domain": d, "instance_id": d} for d in self.providers]
+        if command == "config/providers/setup":
+            self.providers.append(kwargs["provider_domain"])
+            return {"type": "finish", "result": {"instance_id": kwargs["provider_domain"]}}
+        if command == "players/cmd/volume_set":
+            level = kwargs["volume_level"] * self._max_volume() / 100
+            self.levels[kwargs["player_id"]] = round(level)
+            return None
+        if command == "players/get":
+            level = self.levels["pl1"] * 100 / self._max_volume()
+            return {"player_id": kwargs["player_id"], "volume_level": level}
+        if command == "config/players/get":
+            cap = {"value": self._max_volume(), "default_value": 100}
+            return {"player_id": kwargs["player_id"], "values": {"max_volume": cap}}
+        players = await super().send_command(command, **kwargs)
+        if command == "players/all":
+            self._reads = len(self._protocols)
+            for player in players:
+                player["supported_features"] = ["volume_set"]
+        return players
+
+
+async def test_add_devices() -> None:
+    """Devices get their providers, DEVICE_VOLUME and then a volume cap; their players come back.
+
+    The device's level holds before the cap, as under it the server scales the level.
+    """
+    server = DevicesServer()
+    players = await bootstrap.add_devices(cast(Any, server), {"frame-1": FRAME}, 30)
+    assert players["frame-1"]["player_id"] == "pl1"
+    assert sorted(server.providers) == ["airplay", "chromecast"]
+    assert server.saved == [("pl1", {"max_volume": 30})]
+    assert server.levels["pl1"] == DEVICE_VOLUME
+
+
+async def test_add_devices_with_a_cap_already() -> None:
+    """A cap the data dir came with goes before the level is held, then the asked cap applies."""
+    server = DevicesServer()
+    server.saved.append(("pl1", {"max_volume": 30}))
+    await bootstrap.add_devices(cast(Any, server), {"frame-1": FRAME}, 50)
+    assert server.saved[1:] == [("pl1", {"max_volume": 100}), ("pl1", {"max_volume": 50})]
+    assert server.levels["pl1"] == DEVICE_VOLUME
+
+
+async def test_disable_other_players() -> None:
+    """Every player besides the devices is disabled, but sync groups."""
+
+    def player(player_id: str, name: str, provider: str) -> dict[str, Any]:
+        return {"player_id": player_id, "name": name, "provider": provider, "output_protocols": []}
+
+    edifier = Device(("dlna",), "Edifier")
+    edifier_player = player("dl1", "Edifier", "dlna--w1")
+    listed = [
+        FRAME_PLAYER | {"output_protocols": []},
+        edifier_player,
+        # the Frame's own Cast protocol, published as a player of its own
+        player("cc1", "Frame", "chromecast--y1"),
+        # a speaker another session may hold
+        player("ap2", "Kitchen", "airplay--x1"),
+        # named as the Frame, but over a provider the Frame does not have
+        player("dl2", "Frame", "dlna--w1"),
+        # a provider the devices do not have, as one a set's install brought along
+        player("so1", "Living room", "sonos--z1"),
+        # a sync group is no bench hardware
+        player("sg1", "Everywhere", "sync_group--s1"),
+    ]
+    saved: list[tuple[str, dict[str, Any]]] = []
+
+    class Server:
+        async def send_command(self, command: str, **kwargs: Any) -> Any:
+            if command == "players/all":
+                return listed
+            assert command == "config/players/save", command
+            saved.append((kwargs["player_id"], kwargs["values"]))
+            return None
+
+    disabled = await bootstrap.disable_other_players(
+        cast(Any, Server()),
+        {"frame-1": FRAME, "edifier-1": edifier},
+        {"frame-1": FRAME_PLAYER, "edifier-1": edifier_player},
+    )
+    assert disabled == ["Frame", "Kitchen", "Living room"]
+    assert saved == [
+        ("ap2", {"enabled": False}),
+        ("dl2", {"enabled": False}),
+        ("so1", {"enabled": False}),
+    ]

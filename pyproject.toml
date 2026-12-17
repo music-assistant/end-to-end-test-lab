@@ -14,7 +14,8 @@ dependencies = [
 [project.optional-dependencies]
 players = ["aiosendspin>=10.2", "zeroconf>=0.149"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
-scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47"]
+# cryptography: an on-demand HAOS seeds MA's encrypted account credentials (Fernet)
+scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47", "cryptography>=42"]
 # lab-control's keepalive of the bench's ESPHome devices
 esphome = ["aioesphomeapi>=46.30"]
 # home theater sets: the bench's Apple TV and the AirPlay TXT records of the set's devices

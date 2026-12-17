@@ -6,13 +6,14 @@ import socket
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
 
-from labctl import accounts, bootstrap, cli, hometheater, refs, runs, seed
+from labctl import accounts, bootstrap, cli, haos_session, hometheater, refs, runs, seed
 from labctl import devices as devices_module
-from labctl.broker_client import BrokerClient, HeldLease
+from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
 from labctl.hometheater import State
@@ -411,3 +412,202 @@ def test_device_run_records_the_microphone_of_its_session(
 
     assert leased == ["device:sonos-1", *(["mic:1", "audio"] if inputs else [])]
     assert recorded == [inputs]
+
+
+def haos_up(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    held: list[str],
+    *args: str,
+    open_sets: tuple[str, ...] = (),
+) -> tuple[Result, dict[str, Any]]:
+    """Run `haos up` in a session that holds `held`; return its result and what it started.
+
+    What it started has the lease's names and the hold it kept, besides what `up` got.
+    """
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": [{"id": "session-1", "names": held}]}
+
+    started: dict[str, Any] = {}
+    leases: list[HeldLease] = []
+
+    @contextlib.contextmanager
+    def lease_sync(
+        self: BrokerClient, owner: str, ref: str, names: Iterable[str] = (), *rest: object
+    ) -> Iterator[HeldLease]:
+        lease = HeldLease("child-1")
+        leases.append(lease)
+        started["names"] = list(names)
+        yield lease
+        started["kept"] = lease.keep_ttl is not None
+
+    async def up(
+        config: LabConfig,
+        slot: int,
+        server: str,
+        frontend: str | None,
+        devices: dict[str, Device],
+        account_sets: tuple[str, ...],
+        *rest: Any,
+        hold: str | None = None,
+    ) -> haos_session.Started:
+        started.update(
+            server=server,
+            frontend=frontend,
+            devices=sorted(devices),
+            account_sets=account_sets,
+            max_volume=rest[-1],
+            hold=hold,
+        )
+        haos_session.state_dir(slot).mkdir()
+        (haos_session.state_dir(slot) / haos_session.HOLD_FILE).write_text(hold or "")
+        return haos_session.Started("http://ha", "http://ma", {d: f"pl-{d}" for d in devices})
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setattr(BrokerClient, "lease_sync", lease_sync)
+    monkeypatch.setenv("LAB_SESSION", "session-1")
+    monkeypatch.setattr(haos_session, "up", up)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(accounts, "is_open", lambda config, name: name in open_sets)
+    monkeypatch.setattr(seed, "ensure_tones", lambda config, src: src / "tones")
+    config = replace(
+        load_config(REPO_ROOT / "config" / "lab.example.toml"),
+        accounts={"spotify-a": Path("/srv/lab/accounts/spotify-a/data")},
+        devices={"sonos-1": Device(("sonos",), "Desk Sonos")},
+    )
+    return CliRunner().invoke(cli.haos_up, list(args), obj=config), started
+
+
+def test_haos_up_starts_with_the_sessions_devices(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`haos up` starts the app on the refs with the session's devices and the sets it names.
+
+    It leases them from the session and keeps that lease as a hold for `haos down` to release.
+    """
+    held = ["haos:1", "device:sonos-1", "account:spotify-a"]
+    args = ("1", "--frontend", "pr/412", "--accounts", "spotify-a")
+    result, started = haos_up(monkeypatch, tmp_path, held, *args)
+    assert result.exit_code == 0, result.output
+    assert started == {
+        "server": "dev",
+        "frontend": "pr/412",
+        "devices": ["sonos-1"],
+        "account_sets": ("spotify-a",),
+        "max_volume": 30,
+        "hold": "child-1",
+        "names": ["haos:1", "device:sonos-1", "account:spotify-a"],
+        "kept": True,
+    }
+    assert "sonos-1  pl-sonos-1  at most 30%" in result.output
+
+
+def test_haos_up_refuses_an_open_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A set whose login instance runs on its golden is not seeded from."""
+    held = ["haos:1", "account:spotify-a"]
+    result, started = haos_up(
+        monkeypatch, tmp_path, held, "1", "--accounts", "spotify-a", open_sets=("spotify-a",)
+    )
+    assert result.exit_code != 0
+    assert "has a login instance, freeze it first" in result.output
+    assert started == {}
+
+
+def test_haos_up_twice_needs_a_down(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A slot that is up takes no second `up` before its `down`, and leases nothing for it."""
+    (tmp_path / "lab-haos-1").mkdir()
+    (tmp_path / "lab-haos-1" / haos_session.HOLD_FILE).write_text("child-0")
+    result, started = haos_up(monkeypatch, tmp_path, ["haos:1"], "1")
+    assert result.exit_code != 0
+    assert "run `lab haos down 1` first" in result.output
+    assert started == {}
+
+
+def test_haos_down_releases_the_hold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`haos down` writes the credentials back, then releases the hold and clears the state."""
+    state = tmp_path / "lab-haos-1"
+    state.mkdir()
+    (state / haos_session.HOLD_FILE).write_text("child-1")
+    released: list[str] = []
+
+    async def down(config: LabConfig, slot: int) -> list[str] | None:
+        assert (state / haos_session.HOLD_FILE).exists()
+        return ["spotify-a/spotify--a"]
+
+    async def release(self: BrokerClient, lease_id: str) -> None:
+        released.append(lease_id)
+
+    monkeypatch.setattr(haos_session, "down", down)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(BrokerClient, "release", release)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    result = CliRunner().invoke(cli.haos_down, ["1"], obj=config)
+    assert result.exit_code == 0, result.output
+    assert released == ["child-1"]
+    assert not state.exists()
+    assert "credentials back in their sets: spotify-a/spotify--a" in result.output
+
+
+def test_haos_down_while_up_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`haos down` waits for an `up` that still runs, then gives up and keeps everything."""
+    state = tmp_path / "lab-haos-1"
+    state.mkdir()
+    (state / haos_session.HOLD_FILE).write_text("child-1")
+
+    async def down(config: LabConfig, slot: int) -> list[str] | None:
+        raise AssertionError("`up` still runs")
+
+    monkeypatch.setattr(haos_session, "down", down)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(haos_session, "LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(haos_session, "LOCK_POLL_S", 0.01)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    with haos_session.slot_lock(1):
+        result = CliRunner().invoke(cli.haos_down, ["1"], obj=config)
+    assert result.exit_code != 0
+    assert "haos:1 is busy" in result.output
+    assert (state / haos_session.HOLD_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    ("error", "kept"), [("unknown lease child-1", False), ("labd is restarting", True)]
+)
+def test_haos_down_when_the_release_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: str, kept: bool
+) -> None:
+    """A hold the session released already is fine; else the state stays for another `down`."""
+    state = tmp_path / "lab-haos-1"
+    state.mkdir()
+    (state / haos_session.HOLD_FILE).write_text("child-1")
+
+    async def down(config: LabConfig, slot: int) -> list[str] | None:
+        return None
+
+    async def release(self: BrokerClient, lease_id: str) -> None:
+        raise BrokerError(error)
+
+    monkeypatch.setattr(haos_session, "down", down)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(BrokerClient, "release", release)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    result = CliRunner().invoke(cli.haos_down, ["1"], obj=config)
+    assert (result.exit_code != 0) is kept, result.output
+    assert state.exists() is kept
+
+
+@pytest.mark.parametrize(
+    ("held", "missing"),
+    [
+        (["device:sonos-1", "account:spotify-a"], "haos:1"),
+        (["haos:1"], "account:spotify-a"),
+    ],
+)
+def test_haos_up_needs_what_it_uses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: list[str], missing: str
+) -> None:
+    """`haos up` starts nothing without the HAOS slot or an account set it names."""
+    result, started = haos_up(monkeypatch, tmp_path, held, "1", "--accounts", "spotify-a")
+    assert result.exit_code != 0
+    assert f"does not hold {missing}" in result.output
+    assert started == {}

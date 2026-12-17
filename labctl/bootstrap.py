@@ -33,6 +33,10 @@ VOLUME_TIMEOUT_S = 30.0
 AIRPLAY_STREAMING_MODE = "ap2_compat"
 # player setting that picks the protocol a player plays over
 PREFERRED_OUTPUT_KEY = "preferred_output_protocol"
+# player setting for the most a player plays at, in percent
+MAX_VOLUME_KEY = "max_volume"
+# providers whose players are no bench hardware: sync groups and the browser's own player
+LOCAL_PLAYER_PROVIDERS = ("sync_group", "builtin_player")
 # MA provider domain per player kind; sendspin is builtin
 PROVIDER_DOMAINS = {
     "airplay": "airplay",
@@ -92,6 +96,74 @@ async def bootstrap(
         if protocol is not None:
             await _pin_outputs(client, [players[device] for device in devices], protocol)
         await _prepare_players(client, players, roles)
+
+
+async def add_devices(
+    client: MusicAssistantClient, devices: dict[str, Device], max_volume: int
+) -> dict[str, dict[str, Any]]:
+    """Add the devices' providers and wait for their players; return the players by device id.
+
+    Each player starts at DEVICE_VOLUME and then gets `max_volume` as the most it plays at.
+    """
+    await _add_player_providers(client, (), devices)
+    players = await _wait_players(client, (), devices)
+    # before the cap: the server scales a capped player's volume onto the device's range, so a
+    # device that rounds its level, as a Chromecast does, never reports DEVICE_VOLUME under it.
+    # A cap the data dir came with goes first, for the same reason.
+    for player in players.values():
+        conf = await client.send_command("config/players/get", player_id=player["player_id"])
+        entry = (conf.get("values") or {}).get(MAX_VOLUME_KEY)
+        cap = entry.get("value") if isinstance(entry, dict) else entry
+        if cap not in (None, 100):
+            await client.send_command(
+                "config/players/save",
+                player_id=player["player_id"],
+                values={MAX_VOLUME_KEY: 100},
+            )
+    await _hold_device_volumes(
+        client,
+        {
+            device: player["player_id"]
+            for device, player in players.items()
+            if "volume_set" in player["supported_features"]
+        },
+    )
+    for player in players.values():
+        await client.send_command(
+            "config/players/save",
+            player_id=player["player_id"],
+            values={MAX_VOLUME_KEY: max_volume},
+        )
+    return players
+
+
+async def disable_other_players(
+    client: MusicAssistantClient, devices: dict[str, Device], players: dict[str, dict[str, Any]]
+) -> list[str]:
+    """Disable every player the server found besides the devices; return their names.
+
+    The bench network has more speakers than a session leases, and the app should not play on
+    one another session has. A player that matches a device is one of its own protocols; sync
+    groups and the browser's own player are no bench hardware.
+    """
+    keep = {player["player_id"] for player in players.values()}
+    disabled: list[str] = []
+    for player in await client.send_command("players/all"):
+        protocols = [o["protocol_domain"] for o in player.get("output_protocols") or ()]
+        if (
+            player["player_id"] in keep
+            or player["provider"].split("--", 1)[0] in LOCAL_PLAYER_PROVIDERS
+            or any(
+                matches(device, player.get("name") or "", player["provider"], protocols)
+                for device in devices.values()
+            )
+        ):
+            continue
+        await client.send_command(
+            "config/players/save", player_id=player["player_id"], values={"enabled": False}
+        )
+        disabled.append(player.get("name") or player["player_id"])
+    return sorted(disabled)
 
 
 async def add_music_folder(client: MusicAssistantClient, path: str) -> str:
