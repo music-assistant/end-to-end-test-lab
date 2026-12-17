@@ -6,11 +6,12 @@ import socket
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
 
-from labctl import accounts, bootstrap, cli, hometheater, refs, runs, seed
+from labctl import accounts, bootstrap, cli, haos_session, hometheater, refs, runs, seed
 from labctl import devices as devices_module
 from labctl.broker_client import BrokerClient, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
@@ -411,3 +412,76 @@ def test_device_run_records_the_microphone_of_its_session(
 
     assert leased == ["device:sonos-1", *(["mic:1", "audio"] if inputs else [])]
     assert recorded == [inputs]
+
+
+def haos_up(
+    monkeypatch: pytest.MonkeyPatch, held: list[str], *args: str
+) -> tuple[Result, dict[str, Any]]:
+    """Run `haos up` in a session that holds `held`; return its result and what it started."""
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": [{"id": "session-1", "names": held}]}
+
+    started: dict[str, Any] = {}
+
+    async def up(
+        config: LabConfig,
+        slot: int,
+        server: str,
+        frontend: str | None,
+        devices: dict[str, Device],
+        account_sets: tuple[str, ...],
+        *rest: Any,
+    ) -> haos_session.Started:
+        started.update(
+            server=server,
+            frontend=frontend,
+            devices=sorted(devices),
+            account_sets=account_sets,
+            max_volume=rest[-1],
+        )
+        return haos_session.Started("http://ha", "http://ma", {d: f"pl-{d}" for d in devices})
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setenv("LAB_SESSION", "session-1")
+    monkeypatch.setattr(haos_session, "up", up)
+    monkeypatch.setattr(seed, "ensure_tones", lambda config, src: src / "tones")
+    config = replace(
+        load_config(REPO_ROOT / "config" / "lab.example.toml"),
+        accounts={"spotify-a": Path("/srv/lab/accounts/spotify-a/data")},
+        devices={"sonos-1": Device(("sonos",), "Desk Sonos")},
+    )
+    return CliRunner().invoke(cli.haos_up, list(args), obj=config), started
+
+
+def test_haos_up_starts_with_the_sessions_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`haos up` starts the app on the refs with the session's devices and the sets it names."""
+    held = ["haos:1", "device:sonos-1", "account:spotify-a"]
+    args = ("1", "--frontend", "pr/412", "--accounts", "spotify-a")
+    result, started = haos_up(monkeypatch, held, *args)
+    assert result.exit_code == 0, result.output
+    assert started == {
+        "server": "dev",
+        "frontend": "pr/412",
+        "devices": ["sonos-1"],
+        "account_sets": ("spotify-a",),
+        "max_volume": 30,
+    }
+    assert "sonos-1  pl-sonos-1  at most 30%" in result.output
+
+
+@pytest.mark.parametrize(
+    ("held", "missing"),
+    [
+        (["device:sonos-1", "account:spotify-a"], "haos:1"),
+        (["haos:1"], "account:spotify-a"),
+    ],
+)
+def test_haos_up_needs_what_it_uses(
+    monkeypatch: pytest.MonkeyPatch, held: list[str], missing: str
+) -> None:
+    """`haos up` starts nothing without the HAOS slot or an account set it names."""
+    result, started = haos_up(monkeypatch, held, "1", "--accounts", "spotify-a")
+    assert result.exit_code != 0
+    assert f"does not hold {missing}" in result.output
+    assert started == {}

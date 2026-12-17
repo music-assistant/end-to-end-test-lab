@@ -13,6 +13,7 @@ import time
 from collections.abc import Coroutine, Iterable, Iterator
 from dataclasses import replace
 from http.client import HTTPException
+from pathlib import Path
 from typing import Any
 
 import click
@@ -24,6 +25,7 @@ from labctl import (
     canary,
     flakes,
     haos,
+    haos_session,
     hardware,
     hometheater,
     pairing,
@@ -445,6 +447,84 @@ def haos_ref(config: LabConfig, slot: int, ref: str) -> None:
     with _cli_errors():
         info = asyncio.run(haos.run_ref(config, slot, ref))
     click.echo(f"haos:{slot} {info['name']} {info['version']} {info['state']}, {ref or 'nightly'}")
+
+
+@haos_group.command("up")
+@click.argument("slot", type=int)
+@click.option("--server", help="server ref: dev, a branch, a full sha, pr/<n>; default dev")
+@click.option("--frontend", help="frontend ref: main, a branch, pr/<n>; default the server's own")
+@click.option(
+    "--accounts", "account_sets", multiple=True, help="account set this session holds; repeatable"
+)
+@click.option(
+    "--max-volume",
+    type=click.IntRange(1, 100),
+    default=haos_session.MAX_VOLUME,
+    show_default=True,
+    help="the most each bench device plays at, in percent",
+)
+@click.pass_obj
+def haos_up(
+    config: LabConfig,
+    slot: int,
+    server: str | None,
+    frontend: str | None,
+    account_sets: tuple[str, ...],
+    max_volume: int,
+) -> None:
+    """Seed the MA dev app on HAOS SLOT like a run and start it with this session's devices.
+
+    It gets the lab admin, the tone library in /media, the stored pairing of the session's
+    devices and the providers of the account sets it names, which the session has to hold. Run
+    `lab haos down SLOT` before the session ends when it names account sets.
+    """
+    held = set(_lease_names(config, session_lease() or "") or ())
+    missing = [
+        name for name in (f"haos:{slot}", *map(account_resource, account_sets)) if name not in held
+    ]
+    if missing:
+        raise click.ClickException(f"this session does not hold {', '.join(missing)}")
+    unknown = [name for name in account_sets if name not in config.accounts]
+    if unknown:
+        raise click.ClickException(f"unknown account set {', '.join(unknown)}")
+    devices = {
+        device: config.devices[device]
+        for name in sorted(held)
+        if (device := name.removeprefix("device:")) != name and device in config.devices
+    }
+    src = Path(__file__).resolve().parent.parent
+    with _cli_errors():
+        paired = pairing.of_devices(config.pairings, leased(config.devices, devices))
+        started = asyncio.run(
+            haos_session.up(
+                config,
+                slot,
+                server or "dev",
+                frontend,
+                devices,
+                account_sets,
+                paired,
+                seed.ensure_tones(config, src),
+                max_volume,
+            )
+        )
+    click.echo(f"haos:{slot} Home Assistant  {started.home_assistant}  (user lab)")
+    click.echo(f"haos:{slot} Music Assistant {started.music_assistant}")
+    for device, player_id in started.players.items():
+        click.echo(f"  {device}  {player_id}  at most {max_volume}%")
+
+
+@haos_group.command("down")
+@click.argument("slot", type=int)
+@click.pass_obj
+def haos_down(config: LabConfig, slot: int) -> None:
+    """Stop the MA dev app on HAOS SLOT and put its account sets' credentials back."""
+    with _cli_errors():
+        written = asyncio.run(haos_session.down(config, slot))
+    if written:
+        click.echo(f"credentials back in their sets: {', '.join(written)}")
+    else:
+        click.echo("no credentials changed")
 
 
 def main() -> None:

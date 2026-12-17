@@ -33,6 +33,8 @@ VOLUME_TIMEOUT_S = 30.0
 AIRPLAY_STREAMING_MODE = "ap2_compat"
 # player setting that picks the protocol a player plays over
 PREFERRED_OUTPUT_KEY = "preferred_output_protocol"
+# player setting for the most a player plays at, in percent
+MAX_VOLUME_KEY = "max_volume"
 # MA provider domain per player kind; sendspin is builtin
 PROVIDER_DOMAINS = {
     "airplay": "airplay",
@@ -92,6 +94,34 @@ async def bootstrap(
         if protocol is not None:
             await _pin_outputs(client, [players[device] for device in devices], protocol)
         await _prepare_players(client, players, roles)
+
+
+async def add_devices(
+    client: MusicAssistantClient, devices: dict[str, Device], max_volume: int
+) -> dict[str, dict[str, Any]]:
+    """Add the devices' providers and wait for their players; return the players by device id.
+
+    Each player starts at DEVICE_VOLUME and then gets `max_volume` as the most it plays at.
+    """
+    await _add_player_providers(client, (), devices)
+    players = await _wait_players(client, (), devices)
+    # before the cap: the server scales a capped player's volume onto the device's range, so a
+    # device that rounds its level, as a Chromecast does, never reports DEVICE_VOLUME under it
+    await _hold_device_volumes(
+        client,
+        {
+            device: player["player_id"]
+            for device, player in players.items()
+            if "volume_set" in player["supported_features"]
+        },
+    )
+    for player in players.values():
+        await client.send_command(
+            "config/players/save",
+            player_id=player["player_id"],
+            values={MAX_VOLUME_KEY: max_volume},
+        )
+    return players
 
 
 async def add_music_folder(client: MusicAssistantClient, path: str) -> str:
