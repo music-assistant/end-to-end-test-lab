@@ -147,7 +147,7 @@ class BrokerClient:
                     else:
                         asyncio.run(self.call("keep", id=lease.id, ttl=lease.keep_ttl))
                 except BrokerError as err:
-                    if not _is_unknown(err, lease.id):
+                    if not is_unknown(err, lease.id):
                         raise
                     lost.set()
         if lost.is_set():
@@ -162,7 +162,7 @@ class BrokerClient:
             try:
                 asyncio.run(self.call("heartbeat", id=lease_id))
             except BrokerError as err:
-                if _is_unknown(err, lease_id):
+                if is_unknown(err, lease_id):
                     lost.set()
                     return
             except (OSError, asyncio.IncompleteReadError):
@@ -180,6 +180,6 @@ class BrokerClient:
         return reply
 
 
-def _is_unknown(err: BrokerError, lease_id: str) -> bool:
+def is_unknown(err: BrokerError, lease_id: str) -> bool:
     """Return whether labd no longer knows the lease (expired and swept, or released)."""
     return str(err) == f"unknown lease {lease_id}"

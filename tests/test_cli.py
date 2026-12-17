@@ -13,7 +13,7 @@ from click.testing import CliRunner, Result
 
 from labctl import accounts, bootstrap, cli, haos_session, hometheater, refs, runs, seed
 from labctl import devices as devices_module
-from labctl.broker_client import BrokerClient, HeldLease
+from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
 from labctl.hometheater import State
@@ -547,6 +547,32 @@ def test_haos_down_releases_the_hold(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert released == ["child-1"]
     assert not state.exists()
     assert "credentials back in their sets: spotify-a/spotify--a" in result.output
+
+
+@pytest.mark.parametrize(
+    ("error", "kept"), [("unknown lease child-1", False), ("labd is restarting", True)]
+)
+def test_haos_down_when_the_release_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: str, kept: bool
+) -> None:
+    """A hold the session released already is fine; else the state stays for another `down`."""
+    state = tmp_path / "lab-haos-1"
+    state.mkdir()
+    (state / haos_session.HOLD_FILE).write_text("child-1")
+
+    async def down(config: LabConfig, slot: int) -> list[str] | None:
+        return None
+
+    async def release(self: BrokerClient, lease_id: str) -> None:
+        raise BrokerError(error)
+
+    monkeypatch.setattr(haos_session, "down", down)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(BrokerClient, "release", release)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    result = CliRunner().invoke(cli.haos_down, ["1"], obj=config)
+    assert (result.exit_code != 0) is kept, result.output
+    assert state.exists() is kept
 
 
 @pytest.mark.parametrize(

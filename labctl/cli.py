@@ -34,7 +34,7 @@ from labctl import (
     seed,
 )
 from labctl.analyze import Manifest
-from labctl.broker_client import BrokerClient, BrokerError, HeldLease
+from labctl.broker_client import BrokerClient, BrokerError, HeldLease, is_unknown
 from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.devices import leased, wait_answer
 from labctl.leases import AUDIO, account_resource, device_resource
@@ -45,6 +45,8 @@ from labctl.summary import format_run, format_runs, known_red_lines
 NO_TESTS_COLLECTED = 5
 # how long a power-cycled device may take after its boot time to answer its probe again
 BACK_TIMEOUT_S = 60.0
+# the hold `lab haos up` leaves for `lab haos down`; the session's end releases it before then
+HAOS_HOLD_TTL_S = 7 * 24 * 3600.0
 
 
 @click.group()
@@ -502,14 +504,18 @@ def haos_up(
         *map(device_resource, devices),
         *map(account_resource, dict.fromkeys(account_sets)),
     ]
+    # a home theater set's members join as their own players
+    members = leased(config.devices, devices)
+    players = {device: config.devices[device] for device in members}
     src = Path(__file__).resolve().parent.parent
     with _cli_errors():
         haos_session.check_down(slot)
-        paired = pairing.of_devices(config.pairings, leased(config.devices, devices))
+        paired = pairing.of_devices(config.pairings, members)
         tones = seed.ensure_tones(config, src)
         with _client(config).lease_sync(
             f"haos:{slot} by hand", server or "dev", names, _print_position
         ) as lease:
+            _ensure_uncoupled(config, set(members), set(), f"haos:{slot}", f"haos:{slot}")
             try:
                 started = asyncio.run(
                     haos_session.up(
@@ -517,7 +523,7 @@ def haos_up(
                         slot,
                         server or "dev",
                         frontend,
-                        devices,
+                        players,
                         account_sets,
                         paired,
                         tones,
@@ -526,26 +532,33 @@ def haos_up(
                     )
                 )
             finally:
-                # once `up` began, the lease stays as a hold until `down` releases it
-                if (haos_session.state_dir(slot) / haos_session.HOLD_FILE).exists():
-                    lease.keep_ttl = config.broker.keep_ttl_s
+                # once `up` began, the lease stays as a hold until `down` releases it; the
+                # session's end releases it too, so it may outlast any session
+                if haos_session.hold_of(slot) is not None:
+                    lease.keep_ttl = HAOS_HOLD_TTL_S
     click.echo(f"haos:{slot} Home Assistant  {started.home_assistant}  (user lab)")
     click.echo(f"haos:{slot} Music Assistant {started.music_assistant}")
     for device, player_id in started.players.items():
         click.echo(f"  {device}  {player_id}  at most {max_volume}%")
+    if started.disabled:
+        click.echo(f"  disabled, as other sessions may use them: {', '.join(started.disabled)}")
 
 
 @haos_group.command("down")
 @click.argument("slot", type=int)
 @click.pass_obj
 def haos_down(config: LabConfig, slot: int) -> None:
-    """Put the account sets' credentials back from HAOS SLOT and release what `up` held."""
+    """Stop the app on HAOS SLOT, put its account sets' credentials back, release what `up` held."""
     with _cli_errors():
         written = asyncio.run(haos_session.down(config, slot))
-        if (hold := haos_session.take_hold(slot)) is not None:
-            # the session may have released it already
-            with contextlib.suppress(BrokerError):
+        if (hold := haos_session.hold_of(slot)) is not None:
+            try:
                 asyncio.run(_client(config).release(hold))
+            except BrokerError as err:
+                # gone already when the session released it; else `down` can be run again
+                if not is_unknown(err, hold):
+                    raise
+        haos_session.clear(slot)
     if written:
         click.echo(f"credentials back in their sets: {', '.join(written)}")
     elif written is not None:
@@ -872,24 +885,36 @@ def _prepare_sets(config: LabConfig, run: runs.Run) -> None:
     else the run fails before it boots.
     """
     held = set(leased(config.devices, run.devices))
-    sets = {set_id: device.members for set_id, device in config.devices.items() if device.members}
-    for set_id, members in sorted(sets.items()):
-        if set_id in run.devices:
+    for set_id, device in sorted(config.devices.items()):
+        if device.members and set_id in run.devices:
             click.echo(f"run {run.id}: coupling {set_id}")
             asyncio.run(hometheater.ensure(config, set_id, coupled=True))
-        elif held.intersection(members):
-            state = asyncio.run(hometheater.read(config, set_id))
-            if state is hometheater.State.UNCOUPLED:
-                continue
-            if not held.issuperset(members):
-                names = " and ".join(device_resource(member) for member in members)
-                msg = (
-                    f"{set_id} is {state} and this run needs it uncoupled:"
-                    f" run `lab hw uncouple {set_id}` in a session that holds {names}"
-                )
-                raise RuntimeError(msg)
-            click.echo(f"run {run.id}: {set_id} is {state}, uncoupling it")
-            asyncio.run(hometheater.ensure(config, set_id, coupled=False))
+    _ensure_uncoupled(config, held, set(run.devices), f"run {run.id}", "this run")
+
+
+def _ensure_uncoupled(
+    config: LabConfig, held: set[str], skip: set[str], label: str, needer: str
+) -> None:
+    """Uncouple each home theater set with members in `held`, other than those in `skip`.
+
+    A set coupled while `held` lacks some of its members fails, with how to uncouple it.
+    """
+    sets = {set_id: device.members for set_id, device in config.devices.items() if device.members}
+    for set_id, members in sorted(sets.items()):
+        if set_id in skip or not held.intersection(members):
+            continue
+        state = asyncio.run(hometheater.read(config, set_id))
+        if state is hometheater.State.UNCOUPLED:
+            continue
+        if not held.issuperset(members):
+            names = " and ".join(device_resource(member) for member in members)
+            msg = (
+                f"{set_id} is {state} and {needer} needs it uncoupled:"
+                f" run `lab hw uncouple {set_id}` in a session that holds {names}"
+            )
+            raise RuntimeError(msg)
+        click.echo(f"{label}: {set_id} is {state}, uncoupling it")
+        asyncio.run(hometheater.ensure(config, set_id, coupled=False))
 
 
 def _uncouple_sets(config: LabConfig, run: runs.Run) -> str | None:

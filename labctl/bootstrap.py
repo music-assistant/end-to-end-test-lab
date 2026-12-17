@@ -135,6 +135,35 @@ async def add_devices(
     return players
 
 
+async def disable_other_players(
+    client: MusicAssistantClient, devices: dict[str, Device], players: dict[str, dict[str, Any]]
+) -> list[str]:
+    """Disable the players the devices' providers found besides the devices; return their names.
+
+    The bench network has more speakers than a session leases, and the app should not play on
+    one another session has. A player that matches a device is one of its own protocols.
+    """
+    domains = {domain for device in devices.values() for domain in device.providers}
+    keep = {player["player_id"] for player in players.values()}
+    disabled: list[str] = []
+    for player in await client.send_command("players/all"):
+        protocols = [o["protocol_domain"] for o in player.get("output_protocols") or ()]
+        if (
+            player["player_id"] in keep
+            or player["provider"].split("--", 1)[0] not in domains
+            or any(
+                matches(device, player.get("name") or "", player["provider"], protocols)
+                for device in devices.values()
+            )
+        ):
+            continue
+        await client.send_command(
+            "config/players/save", player_id=player["player_id"], values={"enabled": False}
+        )
+        disabled.append(player.get("name") or player["player_id"])
+    return sorted(disabled)
+
+
 async def add_music_folder(client: MusicAssistantClient, path: str) -> str:
     """Set up filesystem_local on the music folder `path` through its setup flow.
 

@@ -34,9 +34,13 @@ async def test_up_keeps_a_private_state_with_its_hold(
     with pytest.raises(haos.HaosError, match="no haos:1"):
         await haos_session.up(config, 1, "dev", None, {}, state=state, hold="child-1")
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
-    assert (state / haos_session.HOLD_FILE).read_text() == "child-1"
-    assert haos_session.take_hold(1, state) == "child-1"
+    assert haos_session.hold_of(1, state) == "child-1"
+    # the hold stays until `down` released it, so a failed release can be run again
+    with pytest.raises(haos.HaosError, match="still up"):
+        haos_session.check_down(1, state)
+    haos_session.clear(1, state)
     assert not state.exists()
+    assert haos_session.hold_of(1, state) is None
 
 
 async def test_up_twice_needs_a_down(config: LabConfig, tmp_path: Path) -> None:
@@ -51,10 +55,47 @@ async def test_up_twice_needs_a_down(config: LabConfig, tmp_path: Path) -> None:
     assert (state / haos_session.SEEDED_FILE).exists()
 
 
-async def test_down_without_account_sets(config: LabConfig, tmp_path: Path) -> None:
-    """`down` after an `up` without account sets has nothing to write back."""
+class FakeHome:
+    """A HAOS that records the dev app stopping."""
+
+    def __init__(self, calls: list[str]) -> None:
+        """Record into `calls`."""
+        self.calls = calls
+
+    async def __aenter__(self) -> "FakeHome":
+        """Log in."""
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Log out."""
+
+
+async def test_down_without_account_sets(
+    config: LabConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`down` after an `up` without account sets stops the app and writes nothing back."""
+    calls: list[str] = []
+    monkeypatch.setenv("LAB_HAOS_1", "10.0.0.5")
+    monkeypatch.setattr(haos, "HomeAssistant", lambda *args, **kwargs: FakeHome(calls))
+
+    async def stop(home: FakeHome) -> None:
+        home.calls.append("stop")
+
+    async def settings(home: FakeHome, path: Path) -> None:
+        raise AssertionError("no account set to write back")
+
+    monkeypatch.setattr(haos, "stop", stop)
+    monkeypatch.setattr(haos, "settings", settings)
     state = tmp_path / "state"
     state.mkdir()
     (state / haos_session.SEEDED_FILE).write_text(json.dumps({"account_sets": [], "providers": {}}))
     assert await haos_session.down(config, 1, state) is None
+    assert calls == ["stop"]
     assert not (state / haos_session.SEEDED_FILE).exists()
+
+
+async def test_down_after_a_failed_up(config: LabConfig, tmp_path: Path) -> None:
+    """`down` of an `up` that never seeded has no app to stop."""
+    state = tmp_path / "state"
+    state.mkdir()
+    assert await haos_session.down(config, 1, state) is None

@@ -269,7 +269,7 @@ async def seed(home: HomeAssistant, work: Path, data_dir: Path, media_dir: Path 
 
     `work` holds the backup files while this runs.
     """
-    await _stop(home)
+    await stop(home)
     base_slug = await _backup(home, with_media=True)
     base = work / "base.tar"
     seeded = work / "seeded.tar"
@@ -292,7 +292,7 @@ async def seed(home: HomeAssistant, work: Path, data_dir: Path, media_dir: Path 
 
 async def settings(home: HomeAssistant, work: Path) -> dict[str, Any]:
     """Stop the app, so it has saved its settings, and return them."""
-    await _stop(home)
+    await stop(home)
     slug = await _backup(home, with_media=False)
     path = work / "settings.tar"
     try:
@@ -388,7 +388,8 @@ def _extract(tar: tarfile.TarFile, member: tarfile.TarInfo) -> IO[bytes]:
     return file
 
 
-async def _stop(home: HomeAssistant) -> None:
+async def stop(home: HomeAssistant) -> None:
+    """Stop the dev app if it runs; it saves its settings as it stops."""
     info = await home.supervisor("get", f"/addons/{APP}/info")
     if info["state"] == "started":
         await home.supervisor("post", f"/addons/{APP}/stop", timeout=START_TIMEOUT_S)

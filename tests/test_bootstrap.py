@@ -308,3 +308,42 @@ async def test_add_devices_with_a_cap_already() -> None:
     await bootstrap.add_devices(cast(Any, server), {"frame-1": FRAME}, 50)
     assert server.saved[1:] == [("pl1", {"max_volume": 100}), ("pl1", {"max_volume": 50})]
     assert server.levels["pl1"] == DEVICE_VOLUME
+
+
+async def test_disable_other_players() -> None:
+    """Players the devices' providers found besides the devices are disabled, the rest stay."""
+
+    def player(player_id: str, name: str, provider: str) -> dict[str, Any]:
+        return {"player_id": player_id, "name": name, "provider": provider, "output_protocols": []}
+
+    edifier = Device(("dlna",), "Edifier")
+    edifier_player = player("dl1", "Edifier", "dlna--w1")
+    listed = [
+        FRAME_PLAYER | {"output_protocols": []},
+        edifier_player,
+        # the Frame's own Cast protocol, published as a player of its own
+        player("cc1", "Frame", "chromecast--y1"),
+        # a speaker another session may hold
+        player("ap2", "Kitchen", "airplay--x1"),
+        # named as the Frame, but over a provider the Frame does not have
+        player("dl2", "Frame", "dlna--w1"),
+        # a provider the devices do not have, so the app has not loaded it
+        player("so1", "Living room", "sonos--z1"),
+    ]
+    saved: list[tuple[str, dict[str, Any]]] = []
+
+    class Server:
+        async def send_command(self, command: str, **kwargs: Any) -> Any:
+            if command == "players/all":
+                return listed
+            assert command == "config/players/save", command
+            saved.append((kwargs["player_id"], kwargs["values"]))
+            return None
+
+    disabled = await bootstrap.disable_other_players(
+        cast(Any, Server()),
+        {"frame-1": FRAME, "edifier-1": edifier},
+        {"frame-1": FRAME_PLAYER, "edifier-1": edifier_player},
+    )
+    assert disabled == ["Frame", "Kitchen"]
+    assert saved == [("ap2", {"enabled": False}), ("dl2", {"enabled": False})]

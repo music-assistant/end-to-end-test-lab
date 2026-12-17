@@ -335,8 +335,10 @@ few minutes: server `dev` with frontend `main` was up 216 s after the start, on 
 In the session it runs `lab haos up 1` (the same options, account sets as repeated `--accounts`)
 and, when it ends, `lab haos down 1`. `up` leases the slot, the devices and the sets from the
 session, so the session's own runs wait for them, and keeps that lease as a hold until `down`
-releases it; a slot that is up takes no second `up` before its `down`. It refuses a set whose
-login instance is open, and YT Music, whose PO token server only music runs start. `up`:
+releases it or the session ends; a slot that is up takes no second `up` before its `down`. A set
+such as `hometheater-1` joins as its members, each its own player, so it has to be uncoupled
+first (`lab hw uncouple`). `up` refuses a set whose login instance is open, and YT Music, whose PO
+token server only music runs start. `up`:
 
 1. builds a data dir like a run's: the golden of runs without an account set, under a new server
    id, or the first account set's golden, under its server id, with the credential providers of
@@ -355,13 +357,18 @@ login instance is open, and YT Music, whose PO token server only music runs star
    players, which start at volume 2 and then get `max_volume`. In that order: the server scales a
    capped player's volume onto the device's range, so a device that rounds its level, as a
    Chromecast does, never reports 2 under a cap of 30.
+5. disables the other players those providers found on the bench network, such as a speaker
+   another session holds, and prints their names. A speaker the app finds later stays enabled:
+   disable it in MA's settings before playing on it.
 
 A provider may renew its credentials while the app runs: Tidal renewed its tokens on the first
 start, and Spotify renews its refresh token, after which the old one stops working. `down` stops
-the app, reads its settings back from a backup and puts each changed credential, an encrypted
-value of a provider's setup data, back into its set's golden, encrypted with that set's key;
-other changes, settings and the rest of setup data alike, stay in the app. So when `bin/lab-haos` cannot run it, as when its machine sleeps, run `lab haos
-down 1` in the session before it ends, or a music run may find the set logged out.
+the app, so it leaves the devices alone once their hold is released, reads its settings back
+from a backup and puts each changed credential, an encrypted value of a provider's setup data,
+back into its set's golden, encrypted with that set's key; other changes, settings and the rest
+of setup data alike, stay in the app. So when `bin/lab-haos` cannot run it, as when its machine
+sleeps, run `lab haos down 1` in the session before it ends, or a music run may find the set
+logged out. Without account sets `down` only stops the app.
 
 `lab haos ref` goes through Home Assistant's WebSocket API, `ws://<address>/api/websocket`, which
 passes Supervisor calls on for an admin; the REST proxy `/api/hassio/` passes only logs, backups

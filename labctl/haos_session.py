@@ -7,15 +7,17 @@ music runs may find a set logged out.
 
 `up` keeps what `down` needs in a private state dir in the session's /tmp, which goes with the
 session: what it seeded and the hold that keeps the slot, the devices and the sets from the
-session's own runs until `down` releases it. A slot that is up takes no second `up` before its
-`down`, as that would seed the goldens over credentials the app renewed.
+session's own runs until `down` has stopped the app and released it. The other players the
+devices' providers find on the bench network are disabled, as other sessions may use them. A
+slot that is up takes no second `up` before its `down`, as that would seed the goldens over
+credentials the app renewed.
 """
 
 from __future__ import annotations
 
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +44,8 @@ class Started:
     music_assistant: str
     # player ids by device id
     players: dict[str, str]
+    # the names of the other players the devices' providers found, which `up` disabled
+    disabled: list[str] = field(default_factory=list)
 
 
 def state_dir(slot: int) -> Path:
@@ -57,13 +61,15 @@ def check_down(slot: int, state: Path | None = None) -> None:
         raise haos.HaosError(msg)
 
 
-def take_hold(slot: int, state: Path | None = None) -> str | None:
-    """Return the hold `up` ran under, if any, and clear the state dir; after `down`."""
-    state = state or state_dir(slot)
-    hold_file = state / HOLD_FILE
-    hold = hold_file.read_text().strip() if hold_file.exists() else None
-    shutil.rmtree(state, ignore_errors=True)
-    return hold
+def hold_of(slot: int, state: Path | None = None) -> str | None:
+    """Return the hold `up` ran under, if any."""
+    hold_file = (state or state_dir(slot)) / HOLD_FILE
+    return hold_file.read_text().strip() if hold_file.exists() else None
+
+
+def clear(slot: int, state: Path | None = None) -> None:
+    """Forget an `up` once `down` ran and its hold is released."""
+    shutil.rmtree(state or state_dir(slot), ignore_errors=True)
 
 
 async def up(
@@ -110,28 +116,33 @@ async def up(
         if tones is not None:
             await _add_tones(client)
         players = await bootstrap.add_devices(client, devices, max_volume)
+        disabled = await bootstrap.disable_other_players(client, devices, players)
     return Started(
         f"http://{host}:{haos.PORT}",
         url,
         {device: player["player_id"] for device, player in players.items()},
+        disabled,
     )
 
 
 async def down(config: LabConfig, slot: int, state: Path | None = None) -> list[str] | None:
-    """Put the account sets' credentials back into their goldens; return what was written.
+    """Stop the app and put the account sets' credentials back into their goldens.
 
-    It stops the app, so the app has saved its settings. Returns None when the app got no
-    account set; then it does nothing.
+    Returns what was written, or None when the app got no account set. The app stops either
+    way, so it leaves the session's devices alone once their hold is released.
     """
     path = (state or state_dir(slot)) / SEEDED_FILE
     if not path.exists():
         return None
     seeded = haos_data.Seeded.from_json(path.read_text())
     written = None
-    if seeded.account_sets:
-        async with haos.HomeAssistant(haos.address(slot), haos.token(config), slot) as home:
+    async with haos.HomeAssistant(haos.address(slot), haos.token(config), slot) as home:
+        if seeded.account_sets:
+            # it stops the app, which saves its settings first
             app_settings = await haos.settings(home, path.parent)
-        written = haos_data.write_back(config, seeded, app_settings)
+            written = haos_data.write_back(config, seeded, app_settings)
+        else:
+            await haos.stop(home)
     path.unlink()
     return written
 
