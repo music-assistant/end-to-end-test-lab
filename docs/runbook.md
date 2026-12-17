@@ -333,7 +333,10 @@ Assistant's sidebar, where it opens as the admin without a login. Installing the
 few minutes: server `dev` with frontend `main` was up 216 s after the start, on the nested bench.
 
 In the session it runs `lab haos up 1` (the same options, account sets as repeated `--accounts`)
-and, when it ends, `lab haos down 1`. `up`:
+and, when it ends, `lab haos down 1`. `up` leases the slot, the devices and the sets from the
+session, so the session's own runs wait for them, and keeps that lease as a hold until `down`
+releases it; a slot that is up takes no second `up` before its `down`. It refuses a set whose
+login instance is open, and YT Music, whose PO token server only music runs start. `up`:
 
 1. builds a data dir like a run's: the golden of runs without an account set, under a new server
    id, or the first account set's golden, under its server id, with the credential providers of
@@ -354,9 +357,10 @@ and, when it ends, `lab haos down 1`. `up`:
    Chromecast does, never reports 2 under a cap of 30.
 
 A provider may renew its credentials while the app runs: Tidal renewed its tokens on the first
-start, and Spotify renews its refresh token, after which the old one stops working. `down` stops the app, reads its settings back from a backup and puts
-each changed credential back into its set's golden, encrypted with that set's key; other changes
-stay in the app. So when `bin/lab-haos` cannot run it, as when its machine sleeps, run `lab haos
+start, and Spotify renews its refresh token, after which the old one stops working. `down` stops
+the app, reads its settings back from a backup and puts each changed credential, an encrypted
+value of a provider's setup data, back into its set's golden, encrypted with that set's key;
+other changes, settings and the rest of setup data alike, stay in the app. So when `bin/lab-haos` cannot run it, as when its machine sleeps, run `lab haos
 down 1` in the session before it ends, or a music run may find the set logged out.
 
 `lab haos ref` goes through Home Assistant's WebSocket API, `ws://<address>/api/websocket`, which

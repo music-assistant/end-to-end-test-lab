@@ -7,7 +7,9 @@ devices paired.
 
 A provider may get new credentials while the app runs, as Spotify does when it renews a refresh
 token, which ends the old one. `write_back` therefore puts the credentials the app ends with back
-into each set's golden, so music runs keep working after the session.
+into each set's golden, so music runs keep working after the session. Credentials are the
+encrypted values of a provider's setup data; the rest of it, such as a playback choice made in
+the app, stays in the app.
 
 The server encrypts credentials with the `encryption_key` in its settings. Each set has its own
 key, so the credentials of a set that is not the first are encrypted again with the first set's
@@ -17,6 +19,7 @@ key here, and again with their own on the way back.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import uuid
@@ -34,6 +37,9 @@ from labctl.pairing import Pairing
 # the prefix of an encrypted value in the server's settings
 ENCRYPTED = "_encrypted_"
 ENCRYPTION_KEY = "encryption_key"
+# providers that need a service a run starts beside the server, which the app does not get:
+# YT Music's PO token server
+NEEDS_RUN_SERVICES = ("ytmusic",)
 # what a set's golden keeps that the app does not need: logs, backups and caches
 SKIP = (
     "musicassistant.log*",
@@ -76,6 +82,8 @@ def build(
     else from the first set's golden, under that set's server id, with the credential providers
     of the other sets added. A pairing sets the server id its devices were paired under.
     """
+    # a set named twice is the same set
+    account_sets = tuple(dict.fromkeys(account_sets))
     if not account_sets:
         golden = config.golden_dir / "tier1"
         if not (golden / seed.TOKEN_FILE).exists():
@@ -90,11 +98,19 @@ def build(
         first = config.accounts[account_sets[0]]
         shutil.copytree(first, data_dir, ignore=shutil.ignore_patterns(*SKIP), dirs_exist_ok=True)
         settings = _settings(first)
+        # checked now, as `write_back` needs it once the app has renewed a credential
+        _fernet(settings, first)
         token = (first.parent / seed.TOKEN_FILE).read_text().strip()
         seeded = Seeded(token, tuple(account_sets), {account_sets[0]: []})
         seeded.providers[account_sets[0]] = _credential_providers(settings)
         for name in account_sets[1:]:
             seeded.providers[name] = _add_set(settings, first, config.accounts[name], data_dir)
+    if needing := sorted(
+        {conf.get("domain") for conf in settings.get("providers", {}).values()}
+        & set(NEEDS_RUN_SERVICES)
+    ):
+        msg = f"the app cannot run {', '.join(needing)}: it needs a service only music runs start"
+        raise ValueError(msg)
     (data_dir / seed.SETTINGS_FILE).write_text(json.dumps(settings, indent=2))
     if paired is not None:
         seed.store_pairing(data_dir, paired)
@@ -104,8 +120,9 @@ def build(
 def write_back(config: LabConfig, seeded: Seeded, app_settings: dict[str, Any]) -> list[str]:
     """Put the credentials the app ends with back into each set's golden.
 
-    Only a provider whose credentials changed is written, re-encrypted with its set's key.
-    Returns the instance ids written, as `<set>/<instance id>`.
+    A credential is an encrypted value in a provider's setup data. Only one that changed is
+    written, encrypted with its set's key; the rest of the golden stays as it is. Returns the
+    providers written, as `<set>/<instance id>`.
     """
     app_fernet = Fernet(app_settings[ENCRYPTION_KEY].encode())
     written: list[str] = []
@@ -115,25 +132,36 @@ def write_back(config: LabConfig, seeded: Seeded, app_settings: dict[str, Any]) 
         fernet = _fernet(settings, golden)
         changed = False
         for iid in seeded.providers.get(name, []):
-            ours = app_settings["providers"].get(iid, {}).get("setup_data")
+            ours = app_settings["providers"].get(iid, {}).get("setup_data") or {}
             theirs = settings["providers"].get(iid, {}).get("setup_data")
-            if not ours or theirs is None:
+            if theirs is None:
                 continue
-            if _decrypted(ours, app_fernet) == _decrypted(theirs, fernet):
-                continue
-            conf = {"setup_data": json.loads(json.dumps(ours))}
-            _reencrypt(conf, app_fernet, fernet)
-            settings["providers"][iid]["setup_data"] = conf["setup_data"]
-            written.append(f"{name}/{iid}")
-            changed = True
+            renewed = {
+                key: plain
+                for key, value in ours.items()
+                if _encrypted(value)
+                and (plain := _decrypt(value, app_fernet)) != _plain(theirs.get(key), fernet)
+            }
+            for key, plain in renewed.items():
+                theirs[key] = ENCRYPTED + fernet.encrypt(plain.encode()).decode()
+            if renewed:
+                written.append(f"{name}/{iid}")
+                changed = True
         if changed:
-            path = golden / seed.SETTINGS_FILE
-            tmp = path.with_suffix(".json.haos")
-            tmp.write_text(json.dumps(settings, indent=2))
-            # the golden keeps its mode, whatever the umask of the writer
-            tmp.chmod(stat.S_IMODE(path.stat().st_mode))
-            tmp.replace(path)
+            _replace(golden / seed.SETTINGS_FILE, json.dumps(settings, indent=2))
     return written
+
+
+def _replace(path: Path, text: str) -> None:
+    """Replace a file atomically, keeping its mode, without the new text ever readable wider."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    tmp = path.with_suffix(".json.haos")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode & 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write(text)
+    tmp.chmod(mode)
+    tmp.replace(path)
 
 
 def _add_set(settings: dict[str, Any], first: Path, golden: Path, data_dir: Path) -> list[str]:
@@ -170,11 +198,19 @@ def _fernet(settings: dict[str, Any], where: Path) -> Fernet:
 
 
 def _credential_providers(settings: dict[str, Any]) -> list[str]:
-    """Return the instance ids of the providers whose setup data holds encrypted credentials."""
+    """Return the instance ids of the providers that hold encrypted credentials.
+
+    A provider keeps them in its setup data when it logged in, or in its values when it takes a
+    password as a setting.
+    """
     return [
         iid
         for iid, conf in settings.get("providers", {}).items()
-        if any(_encrypted(value) for value in (conf.get("setup_data") or {}).values())
+        if any(
+            _encrypted(value)
+            for section in ("setup_data", "values")
+            for value in (conf.get(section) or {}).values()
+        )
     ]
 
 
@@ -192,11 +228,10 @@ def _reencrypt(conf: dict[str, Any], old: Fernet, new: Fernet) -> None:
                 values[key] = ENCRYPTED + new.encrypt(plain).decode()
 
 
-def _decrypted(setup_data: dict[str, Any], fernet: Fernet) -> dict[str, Any]:
-    """Return setup data with its encrypted values decrypted, to compare it across keys."""
-    return {
-        key: fernet.decrypt(value.removeprefix(ENCRYPTED).encode()).decode()
-        if _encrypted(value)
-        else value
-        for key, value in setup_data.items()
-    }
+def _plain(value: object, fernet: Fernet) -> object:
+    """Return a value decrypted if it is encrypted, to compare it across keys."""
+    return _decrypt(value, fernet) if isinstance(value, str) and _encrypted(value) else value
+
+
+def _decrypt(value: str, fernet: Fernet) -> str:
+    return fernet.decrypt(value.removeprefix(ENCRYPTED).encode()).decode()

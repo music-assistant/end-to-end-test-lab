@@ -153,6 +153,59 @@ def test_a_set_without_a_key_cannot_be_merged(config: LabConfig, tmp_path: Path)
         haos_data.build(config, tmp_path, ["spotify-a", "tidal-a"])
 
 
+def test_a_first_set_without_a_key_fails_before_the_app_runs(
+    config: LabConfig, tmp_path: Path
+) -> None:
+    """A single set without its key fails at build, before the app could renew a credential."""
+    path = config.accounts["tidal-a"] / "settings.json"
+    settings = json.loads(path.read_text())
+    del settings[haos_data.ENCRYPTION_KEY]
+    path.write_text(json.dumps(settings))
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(ValueError, match="open and freeze the set again"):
+        haos_data.build(config, data, ["tidal-a"])
+
+
+def test_a_set_named_twice_is_one_set(config: LabConfig, tmp_path: Path) -> None:
+    """A set named twice keeps its providers, so `down` writes its credentials back."""
+    data = tmp_path / "data"
+    data.mkdir()
+    seeded = haos_data.build(config, data, ["tidal-a", "spotify-a", "tidal-a"])
+    assert seeded.account_sets == ("tidal-a", "spotify-a")
+    assert seeded.providers == {"tidal-a": ["tidal--t"], "spotify-a": ["spotify--a"]}
+
+
+def test_credentials_in_values_come_along(
+    config: LabConfig, tmp_path: Path, keys: dict[str, str]
+) -> None:
+    """A provider that keeps its password as an encrypted setting is a credential provider too."""
+    path = config.accounts["tidal-a"] / "settings.json"
+    settings = json.loads(path.read_text())
+    subsonic = _provider("opensubsonic", "opensubsonic--s", {})
+    subsonic["values"] = {"password": _encrypt(keys["tidal-a"], "subsonic-pass")}
+    settings["providers"]["opensubsonic--s"] = subsonic
+    path.write_text(json.dumps(settings))
+    data = tmp_path / "data"
+    data.mkdir()
+    seeded = haos_data.build(config, data, ["spotify-a", "tidal-a"])
+    assert seeded.providers["tidal-a"] == ["tidal--t", "opensubsonic--s"]
+    values = _settings(data)["providers"]["opensubsonic--s"]["values"]
+    assert _decrypt(keys["spotify-a"], values["password"]) == "subsonic-pass"
+
+
+def test_a_provider_that_needs_a_run_service(config: LabConfig, tmp_path: Path) -> None:
+    """YT Music needs its PO token server, which only music runs start, so the app refuses it."""
+    path = config.accounts["tidal-a"] / "settings.json"
+    settings = json.loads(path.read_text())
+    settings["providers"]["ytmusic--y"] = _provider("ytmusic", "ytmusic--y", {})
+    path.write_text(json.dumps(settings))
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(ValueError, match="cannot run ytmusic"):
+        haos_data.build(config, data, ["tidal-a"])
+
+
 def test_a_pairing_sets_its_server_id(config: LabConfig, tmp_path: Path) -> None:
     """The devices' pairing comes along under the server id they were paired under."""
     data = tmp_path / "data"
@@ -199,8 +252,10 @@ def test_renewed_credentials_go_back_with_their_sets_key(
     tidal = app["providers"]["tidal--t"]["setup_data"]
     tidal["refresh_token"] = _encrypt(app_key, "tidal-renewed")
     tidal["expiry_time"] = 2.0
-    # a setting changed by hand is no credential and stays in the app
+    # a setting changed by hand is no credential and stays in the app, as does setup data that
+    # is no credential
     app["providers"]["tidal--t"]["values"] = {"quality": "low"}
+    spotify["audiobooks_supported"] = True
     (config.accounts["tidal-a"] / "settings.json").chmod(0o640)
 
     written = haos_data.write_back(config, seeded, app)
@@ -213,7 +268,9 @@ def test_renewed_credentials_go_back_with_their_sets_key(
     tidal_golden = _settings(config.accounts["tidal-a"])["providers"]["tidal--t"]
     assert _decrypt(keys["tidal-a"], tidal_golden["setup_data"]["refresh_token"]) == "tidal-renewed"
     assert _decrypt(keys["tidal-a"], tidal_golden["setup_data"]["auth_token"]) == "tidal-auth"
-    assert tidal_golden["setup_data"]["expiry_time"] == 2.0
+    # plain setup data stays: a stale expiry only makes the next server renew the token early
+    assert tidal_golden["setup_data"]["expiry_time"] == 1.0
     assert tidal_golden["values"] == {}
+    assert spotify_golden["setup_data"]["audiobooks_supported"] is False
     # the golden keeps its mode
     assert (config.accounts["tidal-a"] / "settings.json").stat().st_mode & 0o777 == 0o640

@@ -43,6 +43,10 @@ START_TIMEOUT_S = 300
 # a session is ready once its HAOS VMs have an address; Home Assistant and Supervisor come later
 BOOT_TIMEOUT_S = 600
 BOOT_POLL_S = 5
+# one login: the WebSocket handshake and the auth exchange
+LOGIN_TIMEOUT_S = 30
+# how much longer than Supervisor's own timeout a call may take to come back
+CALL_MARGIN_S = 30
 # a member of a backup: the app's tar holds `data/` and its image, `media.tar.gz` the folder
 APP_TAR = f"{APP}.tar.gz"
 MEDIA_TAR = "media.tar.gz"
@@ -98,25 +102,42 @@ class HomeAssistant:
     async def __aenter__(self) -> HomeAssistant:
         """Log in to the WebSocket API, once Home Assistant answers."""
         self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=30))
-        deadline = time.monotonic() + self._boot_timeout
+        try:
+            await self._connect(time.monotonic() + self._boot_timeout)
+        except BaseException:
+            if self._ws is not None:
+                await self._ws.close()
+            await self._http.close()
+            raise
+        return self
+
+    @property
+    def closed(self) -> bool:
+        """Return whether the WebSocket is gone, as when Home Assistant restarts."""
+        return self._ws is None or self._ws.closed
+
+    async def reconnect(self, timeout: float) -> None:
+        """Log in again on a new WebSocket, waiting up to `timeout` for Home Assistant."""
+        await self._connect(time.monotonic() + timeout)
+
+    async def _connect(self, deadline: float) -> None:
+        """Log in, trying again until `deadline` while Home Assistant does not answer."""
+        assert self._http is not None
         while True:
+            if self._ws is not None:
+                await self._ws.close()
+                self._ws = None
             try:
-                await self._login(self._http)
-            except (aiohttp.ClientError, TypeError) as err:
+                async with asyncio.timeout(LOGIN_TIMEOUT_S):
+                    await self._login(self._http)
+            except (aiohttp.ClientError, TypeError, TimeoutError) as err:
                 # TypeError: the socket closed before the auth exchange, as during a start
-                if self._ws is not None:
-                    await self._ws.close()
-                    self._ws = None
                 if time.monotonic() < deadline:
                     await asyncio.sleep(BOOT_POLL_S)
                     continue
-                await self._http.close()
-                msg = f"cannot reach haos:{self.slot}: {err}"
+                msg = f"cannot reach haos:{self.slot}: {str(err) or type(err).__name__}"
                 raise HaosError(msg) from err
-            except HaosError:
-                await self._http.close()
-                raise
-            return self
+            return
 
     async def _login(self, http: aiohttp.ClientSession) -> None:
         self._ws = await http.ws_connect(f"{self.url}/api/websocket", max_msg_size=0)
@@ -146,12 +167,20 @@ class HomeAssistant:
         timeout: float = 60,
     ) -> Any:
         """Call the Supervisor API through Home Assistant and return its result."""
-        assert self._ws is not None
+        ws = self._ws
+        if ws is None or ws.closed:
+            msg = f"haos:{self.slot} closed the connection before {method} {endpoint}"
+            raise HaosError(msg)
         self._call_id += 1
         try:
-            return await _supervisor(self._ws, self._call_id, method, endpoint, data, timeout)
-        except aiohttp.ClientError as err:
-            msg = f"haos:{self.slot} dropped the call {method} {endpoint}: {err}"
+            async with asyncio.timeout(timeout + CALL_MARGIN_S):
+                return await _supervisor(ws, self._call_id, method, endpoint, data, timeout)
+        except (aiohttp.ClientError, TypeError, OSError) as err:
+            # TypeError: the socket closed under the call; OSError covers the timeout. Either
+            # way the socket is no good any more, so `closed` says to log in again.
+            await ws.close()
+            reason = str(err) or type(err).__name__
+            msg = f"haos:{self.slot} dropped the call {method} {endpoint}: {reason}"
             raise HaosError(msg) from err
 
     async def download(self, endpoint: str, dest: Path) -> None:
@@ -193,8 +222,11 @@ async def wait_running(home: HomeAssistant, timeout: float = BOOT_TIMEOUT_S) -> 
         try:
             info = await home.supervisor("get", "/info")
         except HaosError as err:
-            # Home Assistant answers before Supervisor's API is up
+            # Home Assistant answers before Supervisor's API is up, and may restart meanwhile
             state = str(err)
+            if home.closed:
+                await home.reconnect(max(deadline - time.monotonic(), 0))
+                continue
         else:
             if (state := info.get("state", "running")) == "running":
                 return
@@ -212,6 +244,8 @@ async def run_ref(config: LabConfig, slot: int, ref: str) -> dict[str, Any]:
 async def start(home: HomeAssistant, server: str | None, frontend: str | None) -> dict[str, Any]:
     """Start or restart the dev app on a server and frontend ref; None keeps an option as it is.
 
+    An empty frontend clears that option, so the app runs the frontend the server pins.
+
     Returns the app's info once Supervisor has started it; the app then installs the refs before
     the server answers.
     """
@@ -219,7 +253,9 @@ async def start(home: HomeAssistant, server: str | None, frontend: str | None) -
     options = dict(info["options"])
     if server is not None:
         options["server_repo"] = server_repo(server)
-    if frontend is not None:
+    if frontend == "":
+        options.pop("frontend_repo", None)
+    elif frontend is not None:
         options["frontend_repo"] = server_repo(frontend)
     await home.supervisor("post", f"/addons/{APP}/options", {"options": options})
     action = "restart" if info["state"] == "started" else "start"

@@ -77,6 +77,8 @@ class FakeHomeAssistant:
         self.restored: list[tuple[str, dict[str, Any]]] = []
         # Supervisor's /info says "startup" this many times before "running"
         self.startup_infos = 0
+        # this many /info calls close the socket instead, as a restarting Home Assistant does
+        self.drop_infos = 0
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
         """Log the client in with TOKEN, then answer each Supervisor call."""
@@ -90,6 +92,10 @@ class FakeHomeAssistant:
         async for msg in ws:
             call = msg.json()
             self.calls.append((call["method"], call["endpoint"]))
+            if call["endpoint"] == "/info" and self.drop_infos > 0:
+                self.drop_infos -= 1
+                await ws.close()
+                return ws
             result = self._call(call["method"], call["endpoint"], call.get("data"))
             await ws.send_json(
                 {"id": call["id"], "type": "result", "success": True, "result": result}
@@ -238,6 +244,37 @@ async def test_unreachable_haos(monkeypatch: pytest.MonkeyPatch) -> None:
             pass
 
 
+async def test_a_login_that_stalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Home Assistant that takes the socket but never asks for the token fails the login."""
+    monkeypatch.setattr(haos, "LOGIN_TIMEOUT_S", 0.2)
+
+    async def silent(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await asyncio.sleep(5)
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/api/websocket", silent)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(haos, "PORT", server.port)
+        with pytest.raises(haos.HaosError, match="cannot reach haos:1: TimeoutError"):
+            async with haos.HomeAssistant("127.0.0.1", TOKEN):
+                pass
+
+
+async def test_wait_running_logs_in_again(
+    home_assistant: FakeHomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Home Assistant that closes the socket while Supervisor starts up gets a new login."""
+    monkeypatch.setattr(haos, "BOOT_POLL_S", 0.01)
+    home_assistant.drop_infos = 1
+    async with haos.HomeAssistant("127.0.0.1", TOKEN) as home:
+        await haos.wait_running(home, timeout=5)
+        assert not home.closed
+    assert home_assistant.calls == [("get", "/info")] * 2
+
+
 async def test_wait_running(
     home_assistant: FakeHomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,10 +292,18 @@ async def test_wait_running(
 
 
 async def test_start_with_a_frontend(home_assistant: FakeHomeAssistant, config: LabConfig) -> None:
-    """A frontend ref goes into the app's frontend option; None keeps the server option."""
+    """A frontend ref goes into the app's frontend option; None keeps an option, "" clears it."""
     async with haos.HomeAssistant("127.0.0.1", TOKEN) as home:
         await haos.start(home, None, "pr/412")
-    assert home_assistant.options == {**DEFAULTS, "frontend_repo": "pr-412"}
+        assert home_assistant.options == {**DEFAULTS, "frontend_repo": "pr-412"}
+        await haos.start(home, "dev", None)
+        assert home_assistant.options == {
+            **DEFAULTS,
+            "server_repo": "dev",
+            "frontend_repo": "pr-412",
+        }
+        await haos.start(home, "dev", "")
+    assert home_assistant.options == {**DEFAULTS, "server_repo": "dev"}
 
 
 @pytest.fixture

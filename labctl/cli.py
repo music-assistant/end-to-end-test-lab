@@ -475,8 +475,9 @@ def haos_up(
     """Seed the MA dev app on HAOS SLOT like a run and start it with this session's devices.
 
     It gets the lab admin, the tone library in /media, the stored pairing of the session's
-    devices and the providers of the account sets it names, which the session has to hold. Run
-    `lab haos down SLOT` before the session ends when it names account sets.
+    devices and the providers of the account sets it names, which the session has to hold. Until
+    `lab haos down SLOT`, it holds the slot, the devices and the sets against the session's own
+    runs; run that before the session ends when it names account sets.
     """
     held = set(_lease_names(config, session_lease() or "") or ())
     missing = [
@@ -487,27 +488,47 @@ def haos_up(
     unknown = [name for name in account_sets if name not in config.accounts]
     if unknown:
         raise click.ClickException(f"unknown account set {', '.join(unknown)}")
+    if open_sets := [name for name in account_sets if accounts.is_open(config, name)]:
+        raise click.ClickException(
+            f"account set {', '.join(open_sets)} has a login instance, freeze it first"
+        )
     devices = {
         device: config.devices[device]
         for name in sorted(held)
         if (device := name.removeprefix("device:")) != name and device in config.devices
     }
+    names = [
+        f"haos:{slot}",
+        *map(device_resource, devices),
+        *map(account_resource, dict.fromkeys(account_sets)),
+    ]
     src = Path(__file__).resolve().parent.parent
     with _cli_errors():
+        haos_session.check_down(slot)
         paired = pairing.of_devices(config.pairings, leased(config.devices, devices))
-        started = asyncio.run(
-            haos_session.up(
-                config,
-                slot,
-                server or "dev",
-                frontend,
-                devices,
-                account_sets,
-                paired,
-                seed.ensure_tones(config, src),
-                max_volume,
-            )
-        )
+        tones = seed.ensure_tones(config, src)
+        with _client(config).lease_sync(
+            f"haos:{slot} by hand", server or "dev", names, _print_position
+        ) as lease:
+            try:
+                started = asyncio.run(
+                    haos_session.up(
+                        config,
+                        slot,
+                        server or "dev",
+                        frontend,
+                        devices,
+                        account_sets,
+                        paired,
+                        tones,
+                        max_volume,
+                        hold=lease.id,
+                    )
+                )
+            finally:
+                # once `up` began, the lease stays as a hold until `down` releases it
+                if (haos_session.state_dir(slot) / haos_session.HOLD_FILE).exists():
+                    lease.keep_ttl = config.broker.keep_ttl_s
     click.echo(f"haos:{slot} Home Assistant  {started.home_assistant}  (user lab)")
     click.echo(f"haos:{slot} Music Assistant {started.music_assistant}")
     for device, player_id in started.players.items():
@@ -518,13 +539,18 @@ def haos_up(
 @click.argument("slot", type=int)
 @click.pass_obj
 def haos_down(config: LabConfig, slot: int) -> None:
-    """Stop the MA dev app on HAOS SLOT and put its account sets' credentials back."""
+    """Put the account sets' credentials back from HAOS SLOT and release what `up` held."""
     with _cli_errors():
         written = asyncio.run(haos_session.down(config, slot))
+        if (hold := haos_session.take_hold(slot)) is not None:
+            # the session may have released it already
+            with contextlib.suppress(BrokerError):
+                asyncio.run(_client(config).release(hold))
     if written:
         click.echo(f"credentials back in their sets: {', '.join(written)}")
-    else:
+    elif written is not None:
         click.echo("no credentials changed")
+    click.echo(f"haos:{slot} is down")
 
 
 def main() -> None:

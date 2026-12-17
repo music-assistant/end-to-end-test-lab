@@ -106,7 +106,18 @@ async def add_devices(
     await _add_player_providers(client, (), devices)
     players = await _wait_players(client, (), devices)
     # before the cap: the server scales a capped player's volume onto the device's range, so a
-    # device that rounds its level, as a Chromecast does, never reports DEVICE_VOLUME under it
+    # device that rounds its level, as a Chromecast does, never reports DEVICE_VOLUME under it.
+    # A cap the data dir came with goes first, for the same reason.
+    for player in players.values():
+        conf = await client.send_command("config/players/get", player_id=player["player_id"])
+        entry = (conf.get("values") or {}).get(MAX_VOLUME_KEY)
+        cap = entry.get("value") if isinstance(entry, dict) else entry
+        if cap not in (None, 100):
+            await client.send_command(
+                "config/players/save",
+                player_id=player["player_id"],
+                values={MAX_VOLUME_KEY: 100},
+            )
     await _hold_device_volumes(
         client,
         {

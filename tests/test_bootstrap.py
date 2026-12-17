@@ -277,6 +277,9 @@ class DevicesServer(PlayersServer):
         if command == "players/get":
             level = self.levels["pl1"] * 100 / self._max_volume()
             return {"player_id": kwargs["player_id"], "volume_level": level}
+        if command == "config/players/get":
+            cap = {"value": self._max_volume(), "default_value": 100}
+            return {"player_id": kwargs["player_id"], "values": {"max_volume": cap}}
         players = await super().send_command(command, **kwargs)
         if command == "players/all":
             self._reads = len(self._protocols)
@@ -295,4 +298,13 @@ async def test_add_devices() -> None:
     assert players["frame-1"]["player_id"] == "pl1"
     assert sorted(server.providers) == ["airplay", "chromecast"]
     assert server.saved == [("pl1", {"max_volume": 30})]
+    assert server.levels["pl1"] == DEVICE_VOLUME
+
+
+async def test_add_devices_with_a_cap_already() -> None:
+    """A cap the data dir came with goes before the level is held, then the asked cap applies."""
+    server = DevicesServer()
+    server.saved.append(("pl1", {"max_volume": 30}))
+    await bootstrap.add_devices(cast(Any, server), {"frame-1": FRAME}, 50)
+    assert server.saved[1:] == [("pl1", {"max_volume": 100}), ("pl1", {"max_volume": 50})]
     assert server.levels["pl1"] == DEVICE_VOLUME
