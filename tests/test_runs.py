@@ -11,7 +11,7 @@ import pytest
 
 from labctl import runs
 from labctl.analyze import SOURCE_TONE_HZ
-from labctl.config import BrokerConfig, HardwareConfig, LabConfig
+from labctl.config import AudioInput, BrokerConfig, HardwareConfig, LabConfig
 from labctl.devices import Device, from_env
 from labctl.refs import Checkout
 
@@ -411,8 +411,8 @@ def test_hardware_profile(config: LabConfig) -> None:
     assert "ports" not in project["services"]["ma"]
     env = project["services"]["tests"]["environment"]
     assert env["LAB_DEVICES"] == (
-        '{"sonos-1": {"capture": "", "deviceids": [], "members": [], "name": "Office",'
-        ' "power": [], "probe": "", "providers": ["sonos"]}}'
+        '{"sonos-1": {"capture": "", "deviceids": [], "input": "", "members": [],'
+        ' "name": "Office", "power": [], "probe": "", "providers": ["sonos"]}}'
     )
     assert env["LAB_PROTOCOL"] == "sonos"
     # service names are shared with other runs on that network: containers use scoped aliases
@@ -439,6 +439,63 @@ def test_set_run_lists_its_members(config: LabConfig) -> None:
     assert from_env(env["LAB_MEMBERS"]) == members
 
 
+def test_recordings(config: LabConfig) -> None:
+    """A run records each leased device's capture under its id, and each input it holds."""
+    tv = Device(("airplay",), "Office TV", deviceids=("02:00:00:00:00:01",), capture="hw:CARD=U")
+    homepods = Device(("airplay",), "HomePods", deviceids=("02:00:00:00:00:02",))
+    home_cinema = Device(("airplay",), "Home Cinema", members=("tv-1", "homepods-1"))
+    config = dataclasses.replace(
+        with_bench(config),
+        devices={"tv-1": tv, "homepods-1": homepods, "hometheater-1": home_cinema},
+        inputs={"mic:1": AudioInput("hw:2", 4, 1), "line:3": AudioInput("hw:2", 4, 3)},
+    )
+    hdmi = runs.Recording("tv-1", "hw:CARD=U", 2)
+    line = runs.Recording("line-3", "hw:2", 4, 3)
+    assert runs.recordings(config, ("hometheater-1",), ("line:3",)) == (hdmi, line)
+    assert runs.recordings(config, ("homepods-1",), ()) == ()
+
+
+def test_recorders(config: LabConfig) -> None:
+    """Each sound card gets one sidecar, outside the run's network, that writes its recordings."""
+    config = with_bench(config)
+    recordings = (
+        runs.Recording("tv-1", "hw:CARD=U25854,DEV=0", 2),
+        runs.Recording("mic-1", "hw:CARD=Interface,DEV=0", 8, 1),
+        runs.Recording("line-3", "hw:CARD=Interface,DEV=0", 8, 5),
+    )
+    run = runs.Run("r1", config.runs_dir / "r1", (), devices=("sonos-1",), recordings=recordings)
+    services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+    assert "line-3-recorder" not in services
+    recorder = services["mic-1-recorder"]
+    assert recorder["command"] == [
+        *("python3", "-m", "labctl.pacer", "--dir", "/captures"),
+        *("--channels", "8", "--alsa", "hw:CARD=Interface,DEV=0"),
+        *("--capture", "mic-1=1", "--capture", "line-3=5"),
+    ]
+    assert recorder["devices"] == ["/dev/snd:/dev/snd"]
+    assert f"{run.captures_dir}:/captures" in recorder["volumes"]
+    assert recorder["network_mode"] == "none"
+    assert "networks" not in recorder
+    tv = services["tv-1-recorder"]["command"]
+    assert tv[-6:] == ["--channels", "2", "--alsa", "hw:CARD=U25854,DEV=0", "--capture", "tv-1"]
+    assert services["tests"]["environment"]["LAB_RECORDINGS"] == "tv-1,mic-1,line-3"
+    assert render(config, "slim")["tests"]["environment"]["LAB_RECORDINGS"] == ""  # type: ignore[index]
+
+
+def test_stop_recorders(config: LabConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stopping a run's recorders stops one sidecar per sound card, and nothing without one."""
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(runs, "_compose", lambda run, *args: calls.append(args) or "")
+    recordings = (
+        runs.Recording("tv-1", "hw:CARD=U25854,DEV=0", 2),
+        runs.Recording("mic-1", "hw:CARD=Interface,DEV=0", 8, 1),
+        runs.Recording("line-3", "hw:CARD=Interface,DEV=0", 8, 5),
+    )
+    runs.stop_recorders(runs.Run("r1", config.runs_dir / "r1", (), recordings=recordings))
+    runs.stop_recorders(runs.Run("r2", config.runs_dir / "r2", ()))
+    assert calls == [("stop", "-t", str(runs.STOP_TIMEOUT_S), "tv-1-recorder", "mic-1-recorder")]
+
+
 def test_bridge_profile_has_no_devices(config: LabConfig) -> None:
     """A bridge run publishes the server port and hands the scenarios an empty device map."""
     services = render(config, "sendspin")
@@ -455,6 +512,16 @@ def test_load_devices(config: LabConfig) -> None:
     runs.write_compose(run, runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE))
     loaded = runs.load(config, run.id)
     assert (loaded.devices, loaded.protocol) == (("sonos-1",), "sonos")
+
+
+def test_load_recordings(config: LabConfig) -> None:
+    """A run's recordings come back from run.json when it is loaded."""
+    config = with_bench(config)
+    checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
+    recordings = (runs.Recording("tv-1", "hw:1", 2), runs.Recording("mic-1", "hw:2", 4, 1))
+    run = runs.create(config, checkout, (), devices=("sonos-1",), recordings=recordings)
+    runs.write_compose(run, runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE))
+    assert runs.load(config, run.id).recordings == recordings
 
 
 GB = 1_000_000_000

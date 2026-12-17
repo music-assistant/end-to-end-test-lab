@@ -58,7 +58,7 @@ def test_env_round_trip() -> None:
     devices = {
         "wiim-1": Device(("wiim",), "WiiM Pro", ("4", "5")),
         "sonos-1": Device(("sonos",), "Office", ("3",), "192.0.2.10:1400"),
-        "frame-1": Device(("airplay", "chromecast"), "Frame"),
+        "frame-1": Device(("airplay", "chromecast"), "Frame", input="mic:1"),
         "tv-1": Device(("airplay",), "TV", deviceids=("02:00:00:00:00:01",), capture="hw:X"),
         "hometheater-1": Device(("airplay",), "Home Cinema", members=("tv-1", "frame-1")),
     }

@@ -291,6 +291,44 @@ def test_level_follows_volume(tmp_path: Path) -> None:
     assert capture.level(capture.start + 4.2, capture.start + 5.0, "a1t4") is None
 
 
+def test_narrowband_hears_a_tone_under_the_noise(tmp_path: Path) -> None:
+    """A tone 12 dB under a room's hum and noise stands out of the noise around its frequency."""
+    rate = 48000
+    t = np.arange(6 * rate) / rate
+    room = 10 ** (-60 / 20) * np.sin(2 * np.pi * 50 * t)
+    room += np.random.default_rng(1).normal(0, 10 ** (-70 / 20) / np.sqrt(2), len(t))
+    tone = next(track for track in MANIFEST.tracks if track.id == "a2t4")
+    room[2 * rate : 4 * rate] += 10 ** (-72 / 20) * np.sin(2 * np.pi * tone.freq_hz * t[: 2 * rate])
+    _write(tmp_path, "mic-1", [(0.0, room)], total_s=6.0)
+    capture = Capture.load(tmp_path, "mic-1", MANIFEST)
+
+    windows = capture.narrowband(tone.freq_hz)
+
+    start = capture.start
+    inside = [w for w in windows if start + 2 <= w.t0 and w.t0 + WINDOW_S <= start + 4]
+    outside = [w for w in windows if w.t0 + WINDOW_S <= start + 2 or w.t0 >= start + 4]
+    assert min(w.prominence for w in inside) > 20
+    assert float(np.median([w.level for w in inside])) == pytest.approx(-72, abs=1)
+    assert max(w.prominence for w in outside) < 12
+    assert capture.level(start + 2.5, start + 3.5) == pytest.approx(-59, abs=1)
+
+
+def test_written_ends_with_the_last_write(tmp_path: Path) -> None:
+    """The padding after the last write does not count as written."""
+    _write(tmp_path, "p", [(0.0, _tone("a1t4", 2.0))], total_s=5.0)
+    capture = Capture.load(tmp_path, "p", MANIFEST)
+    assert capture.written == pytest.approx(capture.start + 2.0, abs=0.01)
+    assert capture.end == pytest.approx(capture.start + 5.0, abs=0.01)
+
+
+def test_narrowband_of_digital_silence(tmp_path: Path) -> None:
+    """Unwritten time stands out of nothing."""
+    _write(tmp_path, "p", [], total_s=1.0)
+    windows = Capture.load(tmp_path, "p", MANIFEST).narrowband(1000.0)
+    assert len(windows) == 11
+    assert {w.prominence for w in windows} == {0.0}
+
+
 def _tone(track_id: str, seconds: float) -> npt.NDArray[np.float64]:
     """Synthesize a shortened manifest track at 48 kHz."""
     track = next(t for t in MANIFEST.tracks if t.id == track_id)

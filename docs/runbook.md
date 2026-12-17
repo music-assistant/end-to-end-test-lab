@@ -574,7 +574,7 @@ lab hw status    # checks the shim link is up and the network has the configured
 
 `lab hw init` writes only files whose content changed and skips the network when it exists, so it is safe to repeat. To change the IP plan, remove the network first (`docker network rm lab-hw`, no run may be up) and run `lab hw init` again; `lab hw status` does not compare the network's addresses with `[hardware]`. A macvlan container cannot reach its host's parent address, so the VM gets the `lab-shim` interface with its own /32 and a route to the container range. A device run does the same checks before leasing and asks for `lab hw init` when one fails.
 
-In a lab v2 session, the host's `lab-session` helper sets up the shim and `lab-hw` when it creates the container, on the container's `eth0` in the session's own /29: session n gets the n-th block from `LAB_RUN_START` in the bench config, its first address is the shim and the rest go to run containers. It writes them to `/etc/environment` as `LAB_HW_<KEY>` for each `[hardware]` key, which override the table, so a session needs neither `[hardware]` nor `lab hw init`; the container's `lab-shim.service` sets the shim up again after a reboot (`sudo systemctl restart lab-shim` restores it). A session's /29 gives 7 run addresses (6 for a block that ends at .255, the broadcast address, such as session 16's in the example), and a device run takes 3 plus 1 per Sendspin role, plus 1 for the audio source in a run over `chromecast` or `sonos`.
+In a lab v2 session, the host's `lab-session` helper sets up the shim and `lab-hw` when it creates the container, on the container's `eth0` in the session's own /29: session n gets the n-th block from `LAB_RUN_START` in the bench config, its first address is the shim and the rest go to run containers. It writes them to `/etc/environment` as `LAB_HW_<KEY>` for each `[hardware]` key, which override the table, so a session needs neither `[hardware]` nor `lab hw init`; the container's `lab-shim.service` sets the shim up again after a reboot (`sudo systemctl restart lab-shim` restores it). A session's /29 gives 7 run addresses (6 for a block that ends at .255, the broadcast address, such as session 16's in the example), and a device run takes 3 plus 1 per Sendspin role, plus 1 for the audio source in a run over `chromecast` or `sonos`; its recorders take none.
 
 What a device run changes:
 
@@ -585,6 +585,7 @@ What a device run changes:
 - One run per protocol: `--providers wiim-1,homepod-1` with the example registry starts the runs `bench <ref> homepod-1,wiim-1 airplay`, `bench <ref> wiim-1 dlna` and `bench <ref> wiim-1 wiim`, in protocol order, each under its own lease. Each run sets up every provider of its devices, waits until the server has linked them into each device's player, and then pins the player's output (`preferred_output_protocol`) to the run's protocol: `native` when that is the device's native protocol, else the output over it. `test_output_protocol` checks the device then plays over it (`active_output_protocol`). A device without audio over the run's protocol, such as a speaker its `wiim` provider only controls, skips its tests in that run. A `devices` marker selects a test by the run's protocol.
 - `test_bench` adds group skip to the lowest-named device that keeps a group on the run's protocol, can group (`set_members`) and lists another leased device in `can_group_with`, with the first such device, and records the pair as `group_pair`. A device keeps its group on the run's protocol when that is its own protocol (`native`), or when it has no own protocol and the run's protocol groups by itself: AirPlay does, Cast and DLNA do not, so a speaker with only AirPlay and Cast leads in an AirPlay run and not in a Cast run. Speakers with their own multiroom, such as LinkPlay, group on it whatever output the run pinned, so they lead no pair in a run over another protocol of theirs. While grouped, the member has to play over its pinned output (`active_output_protocol`, recorded as `member_active_output_protocol`; a member that follows its leader natively reports none). A member without an output over the run's protocol, such as a speaker its `wiim` provider only controls, is not checked and records why as `member_output_skipped`.
 - Each device adds a `device:<id>` lease. Gates and `--deep` do not collect `bench` scenarios, so `--areas`, `--all` and `--deep` refuse devices.
+- The run records what the bench hears of its devices: an Apple TV's HDMI, and in a session the room microphone, see Listening below.
 
 Without `sendspin` in `--providers` the device run has no virtual players. A run over `chromecast` or `sonos` boots the audio source `source-1` for the live source check: those speakers take a live source in FLAC only as live HLS.
 
@@ -709,6 +710,35 @@ To reproduce a user's setup:
 1. Ask which of the three it is (on the TV, Settings > Video and Audio > Audio Output shows the HomePods under HOME CINEMA when they are its output) and which tvOS version the TV runs.
 2. Book its devices from the table and run its `--providers` value on the user's ref, with `--keep` to poke at the server.
 3. `lab release <run id>`, and check that `lab hw status` shows the set uncoupled.
+
+### Listening
+
+A device run hears its devices instead of only trusting what the server reports: next to the captures of its players, it records the bench's sound cards, and `test_heard` checks that a device's recording hears it play and then stop.
+
+What a run records, each as a capture of its own in `captures/`:
+
+- the `capture` of every device it leases, the HDMI capture card of an Apple TV, in stereo under the device id (`appletv-1`); a run of a home theater set records its TV's.
+- each microphone or line input of `[inputs]` that its session holds along with `audio`, in mono under the lease name with `-` for `:` (`mic-1`). The run adds the input and `audio` to its own lease, so the session's runs take turns on them. A run outside a session, or in one without `audio`, records no input.
+
+```toml
+[inputs]
+"mic:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 1 }
+"line:1" = { capture = "plughw:CARD=Interface,DEV=0", channels = 8, channel = 3 }
+
+[devices]
+edifier-1 = { providers = ["wiim", "airplay", "dlna"], name = "EDIFIER MS50A 6C54", input = "mic:1" }
+```
+
+- An `[inputs]` key is a microphone or line input of `[bench]`. `capture` is the ALSA capture device it comes in on (`arecord -l` lists them in a session that holds `audio`); the recorder reads S16_LE at 48 kHz, so an interface that captures another format, such as 24-bit in S32_LE, goes through `plughw:`, which converts, `channels` that device's channel count as `arecord -D <device> --dump-hw-params` reports it (default 1), and `channel` the input's own channel of it (1-based, default 1). The inputs of one device, such as an audio interface's, agree on its channel count and each have a channel of their own.
+- `input` on a device names the input that hears it: `mic:<n>` for a speaker in that microphone's room, or the `line:<n>` its output is wired to. A home theater set has its own, the microphone that hears its speakers. A device without a speaker of its own, such as a streamer whose line out goes nowhere, has none.
+
+Each ALSA device a run records gets one sidecar, `<name>-recorder` after its first recording, on the players image; it runs `labctl.pacer --alsa <device>` from the run's copy. `arecord` reads all of the device's channels at 48 kHz S16LE, and the pacer writes each input's channel into a capture of its own and a device's capture with all of them, stamped like a player's capture, each chunk at the time its first frame came in. Of an interface it writes only the channels of the inputs the run holds. It gets the session's `/dev/snd` and no network, so it takes none of the session's run addresses. `players.log` has its exit status and `arecord`'s errors. As for the players, a finished run keeps a recording only for a failed test that used it, or a failed test of the device it is named after.
+
+The recorders start with the run and stop at its teardown: the HDMI recorder starts after a set is coupled and stops before it is uncoupled, so it never holds the card while coupling records it. A run kept with `--keep` stops its recorders when it returns, which keeps their captures, saves the disk and frees the card for `lab hw couple` and `lab hw uncouple`. To listen again in a pytest rerun on the kept run, `docker compose -p lab-<run id> start <name>-recorder` starts a recorder anew, with fresh captures.
+
+`test_heard` in `scenarios/bench/test_play_stop.py` listens to a device on its own capture when it has one, else on its `input`. It skips a device without either (`no input hears <device>`) and one whose input the run does not record (`the run records no mic:1`), as in a session without the microphone. A recording that is missing, stopped or wrote nothing for 2 s, such as when its sound card went away or hangs, fails it with `no recording <name>`: a fault of the bench, not of the server; for the HDMI card see Apple setups. What it asserts and the levels it measured are in [players.md](players.md#bench-devices).
+
+A microphone hears a speaker at volume 2 far below the -60 dBFS under which the oracle takes a player's capture for silent, and under the room's own noise. So the check does not go by level: it compares the level at the tone's frequency (`a2t4`, 1324 Hz, clear of the hum's harmonics) with the median of the spectrum within 250 Hz of it (`Capture.narrowband`), and hears the tone once it stands 15 dB out; noise alone stayed under 11 dB. It sets the device to volume 5 while it listens, and back to 2 after. On the UMC1820 (2026-12-17) every speaker stood 31 to 50 dB out at volume 5 on the ECM8000 and every line input 31 to 54 dB, with the Edifier over AirPlay as the exception that plays far too loud (`docs/players.md`).
 
 ## Maintenance
 

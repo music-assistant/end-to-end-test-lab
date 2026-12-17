@@ -1,8 +1,9 @@
 """The lab command line."""
 
+import contextlib
 import json
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from labctl.broker_client import BrokerClient, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
 from labctl.hometheater import State
+from labctl.plan import RunSpec
 
 
 def power_cycle(
@@ -207,6 +209,8 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, run_tests: Callable[[runs.Run], in
         (runs, "up", None),
         (runs, "ma_url", "http://ma"),
         (runs, "teardown", None),
+        (runs, "stop_recorders", None),
+        (runs, "record_hold", None),
         (runs, "write_summary", {"junit": "passed", "duration_s": 1.0}),
         (runs, "prune_captures", None),
     ]:
@@ -252,6 +256,31 @@ def test_failed_uncouple_keeps_the_run_error(
     )
     assert str(failed.value) == ("pytest died" if run_raises else uncouple)
     assert (f"run run-1: {uncouple}" in capsys.readouterr().err) is run_raises
+
+
+@pytest.mark.parametrize("run_raises", [False, True])
+def test_kept_run_stops_its_recorders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_raises: bool
+) -> None:
+    """A kept run stops its recorders, also when its tests did not run, and leaves the rest up."""
+
+    def run_tests(run: runs.Run) -> int:
+        if run_raises:
+            raise RuntimeError("pytest died")
+        return 0
+
+    stub_run(monkeypatch, run_tests)
+    stopped: list[str] = []
+    monkeypatch.setattr(runs, "stop_recorders", lambda run: stopped.append(run.id))
+    monkeypatch.setattr(runs, "teardown", lambda run: pytest.fail("a kept run was torn down"))
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    checkout = refs.Checkout("dev", "0" * 40, tmp_path, "base")
+    run = example_run(tmp_path, "sonos-1")
+    with contextlib.nullcontext() if not run_raises else pytest.raises(RuntimeError):
+        cli._test(
+            config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("bench"), True, 0.0
+        )
+    assert stopped == ["run-1"]
 
 
 def couple(monkeypatch: pytest.MonkeyPatch, held: list[str], *args: str) -> Result:
@@ -331,3 +360,54 @@ def test_release_uncouples_only_while_the_hold_lasts(
     assert result.exit_code == 0, result.output
     assert sets.calls == calls
     assert released == ["hold-1"]
+
+
+@pytest.mark.parametrize(
+    ("session", "held", "inputs"),
+    [
+        ("session-1", ["device:sonos-1", "mic:1", "audio"], ("mic:1",)),
+        ("session-1", ["device:sonos-1", "mic:1"], ()),
+        ("session-1", ["device:sonos-1", "audio"], ()),
+        (None, [], ()),
+    ],
+)
+def test_device_run_records_the_microphone_of_its_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    session: str | None,
+    held: list[str],
+    inputs: tuple[str, ...],
+) -> None:
+    """A device run leases and records the inputs its session holds along with `audio`."""
+    leased: list[str] = []
+    recorded: list[object] = []
+
+    async def status(self: BrokerClient) -> dict[str, object]:
+        return {"leases": [{"id": "session-1", "names": held}]}
+
+    @contextlib.contextmanager
+    def lease_sync(
+        self: BrokerClient, owner: str, ref: str, names: Iterable[str] = (), **kwargs: object
+    ) -> Iterator[HeldLease]:
+        leased.extend(names)
+        yield HeldLease("lease-1")
+
+    def execute(*args: object) -> tuple[runs.Run, refs.Checkout, int]:
+        # the inputs it records, after config, lease, ref, spec, selection and keep
+        recorded.append(args[6])
+        return example_run(tmp_path, "sonos-1"), refs.Checkout("dev", "0" * 40, tmp_path, ""), 0
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    monkeypatch.setattr(BrokerClient, "lease_sync", lease_sync)
+    monkeypatch.setattr(cli, "_execute", execute)
+    if session is None:
+        monkeypatch.delenv("LAB_SESSION", raising=False)
+    else:
+        monkeypatch.setenv("LAB_SESSION", session)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    spec = RunSpec("bench", "bench dev sonos-1 sonos", (), "bench", devices=("sonos-1",))
+
+    assert cli._one_run(config, "dev", spec, None, False) == 0
+
+    assert leased == ["device:sonos-1", *(["mic:1", "audio"] if inputs else [])]
+    assert recorded == [inputs]

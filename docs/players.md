@@ -265,14 +265,15 @@ The WiiM Ultra (firmware Linkplay.5.2.829661) reported an elapsed time of 59.8 s
 `a3t1` ended, which is the length of the `a1t4` track the seek check played just before: the
 same stale-position shape as #6839.
 
-Real devices bootstrap at volume 2: nothing listens to them, so the level only matters for the
-people in the room. The server takes a device's own level when it connects to it, so bootstrap
+Real devices bootstrap at volume 2, quiet for the people in the room; `bench_heard` turns a
+device up to 5 while it listens. The server takes a device's own level when it connects to it, so bootstrap
 sets the level again until the server has reported nothing else for 5 s, and fails the run when
 that takes over 30 s. Not 1: a HomePod at 1 reports 10 at every session start and resume, and the
 server follows it on a resume.
 
-Real devices have no capture, so the checks in `scenarios/checks/bench.py` assert queue state,
-`elapsed_time` and position only. Margins are wider than on the virtual players: 20 s to start
+Real devices have no capture of what the server sends them, so the checks in
+`scenarios/checks/bench.py` assert queue state, `elapsed_time` and position; only `bench_heard`
+listens to what the bench records of a device. Margins are wider than on the virtual players: 20 s to start
 and 20 s past each track's length to advance or end.
 
 Every device runs the same journey: album, pause and resume, seek, stop at end position, next
@@ -336,6 +337,15 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_output_protocol` (`test_output_protocol` in `test_play_stop.py`, on every leased device):
   with `a1t4` playing, the player reports the output of the run's protocol as its active output
   within 10 s (`native` for the device's native protocol), recorded as `active_output_protocol`.
+- `bench_heard` (`test_heard` in `test_play_stop.py`, on every leased device the run records, by
+  its own `capture` or else by its `input`; see Listening in the runbook): unmuted at volume 5,
+  with `a2t4` queued twice so the queue still plays through the silence check when it ignores the
+  stop, the recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
+  whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
+  the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
+  After the stop, still at volume 5, nothing of it is heard later than 5 s on, over 7 s
+  (`silent_s`); then the volume goes back to 2. A device the run does not record skips the test; a
+  recording that is missing, stopped or wrote nothing for 2 s fails it (`no recording <name>`).
 - `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,
   devices in a run over `chromecast` or `sonos`, needs the docker socket of the run): with the live
   source quality of the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed,
@@ -396,6 +406,43 @@ after 12.8 s, without a restart. Both players stayed available with their id, an
 Uncoupled, HomePod 1 answered its probe 35 s after its socket went on. Cut while the set was
 coupled, it came back on another address, which its probe does not cover, and went back to its own
 when the set was uncoupled.
+
+The listening check against `dev` (2026-12-17) on a Behringer UMC1820: an ECM8000 measurement
+microphone on input 1 (+48 V, gain at about 12 o'clock) and five line inputs, each the left channel
+of a device's line out at minimum gain, recorded through `plughw` as one 10-channel stream. The
+microphone's noise in the bench room is acoustic: rumble around 10 Hz at -67 dBFS and -88 dBFS
+between 500 Hz and 2 kHz, some 34 dB above the interface's own floor, so more gain would raise the
+tone and the noise around it alike. A Bookshelf played the tone 33 dB out at volume 5, 50 dB at 10
+and 59 dB at 20, its level then still at -63 dBFS. Played at volume 5 (runs 20261217-000307-bfaa to
+20261217-001534-0238), `a2t4` was:
+
+| Device | Over | Recorded by | Heard after | Level | Prominence | Silent after the stop |
+|---|---|---|---|---|---|---|
+| Apple TV | airplay | HDMI capture | 2.41 s | -40.5 dBFS | 91.1 dB | 0.57 s |
+| AUX-2 | sendspin | line:4 | 0.69 s | -47.4 dBFS | 54.0 dB | 0.21 s |
+| Voice PE | sendspin | line:5 | 0.63 s | -56.7 dBFS | 45.4 dB | 0.22 s |
+| Chromecast Audio | chromecast | line:3 | 3.50 s | -64.0 dBFS | 31.0 dB | 0.00 s |
+| WiiM Pro | airplay | line:2 | 2.50 s | -70.9 dBFS | 44.8 dB | 0.06 s |
+| WiiM Pro | chromecast | line:2 | 7.97 s | -70.9 dBFS | 45.0 dB | 0.02 s |
+| WiiM Pro | dlna | line:2 | 2.30 s | -70.9 dBFS | 43.3 dB | 0.21 s |
+| WiiM Pro | squeezelite | line:2 | 1.74 s | -70.9 dBFS | 46.8 dB | 0.29 s |
+| WiiM Pro | wiim | line:2 | 1.85 s | -70.9 dBFS | 43.3 dB | 0.23 s |
+| Sonos Port | sonos | line:1 | 0.39 s | -87.7 dBFS | 42.8 dB | 0.00 s |
+| SYMFONISK Bookshelf | sonos | mic:1 | 0.51 s | -79.6 dBFS | 31.2 dB | 0.04 s |
+| Nest Hub | chromecast | mic:1 | 3.73 s | -79.0 dBFS | 32.2 dB | 0.05 s |
+| HomePods (pair) | airplay | mic:1 | 3.43 s | -69.3 dBFS | 41.3 dB | 0.64 s |
+| Music Frame | airplay | mic:1 | 3.17 s | -79.2 dBFS | 31.3 dB | 0.10 s |
+| Music Frame | chromecast | mic:1 | 2.58 s | -67.3 dBFS | 43.0 dB | 0.05 s |
+| Edifier MS50A | dlna | mic:1 | 1.45 s | -61.5 dBFS | 49.5 dB | 0.29 s |
+| Edifier MS50A | airplay | mic:1 | 2.32 s | -20.8 dBFS | 73.9 dB | 0.45 s |
+
+Every channel heard only its own device. The Edifier over AirPlay played some 60 dB louder than the
+other speakers at the same volume and 41 dB louder than itself over DLNA, while its own volume read
+2 before and after. An AirPlay session that starts without a volume makes the MS50A restore the
+level it had when it last left AirPlay, and after a power cut that level is 100. Music Assistant
+sent it no start volume until server#9072 (2026-12-17), so this row was measured before that fix.
+Over `wiim` it plays no audio, so that run skips the test. With the temporary USB microphone
+(2026-12-15) the Chromecast Audio was not heard at all, as its output then reached no speaker.
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes

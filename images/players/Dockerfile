@@ -37,11 +37,11 @@ RUN mkdir /sendspin-cpp && tar xzf /tmp/sendspin-cpp.tar.gz -C /sendspin-cpp --s
 FROM debian:trixie-slim
 
 # gstreamer1.0-plugins-good carries the HTTP source and decoders gmediarender needs,
-# which --no-install-recommends would otherwise leave out
+# which --no-install-recommends would otherwise leave out; arecord (alsa-utils) records sound cards
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         gmediarender gstreamer1.0-plugins-good squeezelite snapclient mpd ffmpeg \
-        python3 python3-venv avahi-utils \
+        python3 python3-venv avahi-utils alsa-utils \
     && rm -rf /var/lib/apt/lists/*
 # the Debian package stays for its runtime libraries; /usr/local/bin shadows its binary
 COPY --from=snapclient /snapcast/bin/snapclient /usr/local/bin/snapclient
