@@ -69,6 +69,13 @@ class LabRun:
         heard = self.devices[device].input.replace(":", "-")
         return heard if heard in self.recordings else None
 
+    def member_captures(self, device: str) -> tuple[str, ...]:
+        """Return the recorded captures of a home theater set's members, such as its TV's HDMI.
+
+        A set plays on its speakers, so those stay silent while it plays; none for a device.
+        """
+        return tuple(m for m in self.devices[device].members if m in self.recordings)
+
     def plays_over_protocol(self, player: Player) -> bool:
         """Return whether a player has audio over the run's protocol; true in an unpinned run."""
         return self.protocol is None or output_option(player.to_dict(), self.protocol) is not None

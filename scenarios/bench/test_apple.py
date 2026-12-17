@@ -1,4 +1,9 @@
-"""Apple setups: what the server promises for an Apple TV, a HomePod stereo pair and a set."""
+"""Apple setups: what the server promises for an Apple TV, a HomePod stereo pair and a set.
+
+Where the run records what hears the device, the checks listen too: the wake, the set on its
+HomePods only and the play after a power loss have to be heard, and a set's TV capture hears
+nothing of the set.
+"""
 
 from __future__ import annotations
 
@@ -41,12 +46,12 @@ async def test_set_is_one_player(device: str, ctx: CheckContext, run: LabRun) ->
     await set_is_one_player(ctx, device, entry.deviceids)
 
 
-async def test_standby_wake(device: str, ctx: CheckContext) -> None:
+async def test_standby_wake(device: str, ctx: CheckContext, run: LabRun) -> None:
     """An Apple TV, alone or carrying a set, powers off on command and wakes when played to."""
     if not _is_apple_tv(ctx, device):
         pytest.skip(f"{device} is no Apple TV")
     ctx.record_property("device", device)
-    await standby_wake(ctx, device)
+    await standby_wake(ctx, device, run.heard_on(device), run.member_captures(device))
 
 
 async def test_homepods_only(device: str, ctx: CheckContext, run: LabRun) -> None:
@@ -54,7 +59,7 @@ async def test_homepods_only(device: str, ctx: CheckContext, run: LabRun) -> Non
     if not run.devices[device].members:
         pytest.skip(f"{device} is no home theater set")
     ctx.record_property("device", device)
-    await homepods_only(ctx, device)
+    await homepods_only(ctx, device, run.heard_on(device), run.member_captures(device))
 
 
 @pytest.mark.on_demand
@@ -75,7 +80,7 @@ async def test_speaker_power_loss(device: str, ctx: CheckContext, run: LabRun) -
     ctx.record_property("device", device)
     ctx.record_property("socket_cut", f"{pair} {pair_entry.power[0]}")
     cut = functools.partial(run.power_cycle, pair, pair_entry.power[:1])
-    await speaker_power_loss(ctx, device, run.devices[device], cut)
+    await speaker_power_loss(ctx, device, run.devices[device], cut, run.heard_on(device))
 
 
 def _stereo_pair(run: LabRun, device: str) -> tuple[str, Device] | None:

@@ -131,6 +131,8 @@ BACK_TIMEOUT_S = 180.0
 
 # clear of the harmonics of the mains hum the room microphone picks up
 HEARD_TONE = "a2t4"
+# twice, so the queue still plays through a check that listens after a stop or a switch
+LISTEN_TONES = (HEARD_TONE, HEARD_TONE)
 # at DEVICE_VOLUME the temporary USB room microphone heard a device as little as 1 dB above
 # HEARD_DB, at 5 over 6 dB; see docs/players.md
 HEARD_VOLUME = 5
@@ -632,35 +634,23 @@ async def bench_output_protocol(ctx: CheckContext, device: str, protocol: str) -
 
 
 @check
-async def bench_heard(ctx: CheckContext, device: str, recording: str) -> None:
+async def bench_heard(
+    ctx: CheckContext, device: str, recording: str, silent_on: tuple[str, ...] = ()
+) -> None:
     """Check `recording` hears the device's tone once it plays, and nothing of it after stop.
 
-    Fails without the recording, or when it stopped, as when its sound card went away.
+    The `silent_on` recordings hear nothing of it while it plays, as the TV's capture of a home
+    theater set, which plays on its speakers. Fails without a recording, or when one stopped, as
+    when its sound card went away.
     """
     queue_id = ctx.player_id(device)
-    freq_hz = next(tone.freq_hz for tone in ctx.tones.tracks if tone.id == HEARD_TONE)
-    with ctx.step("recording"):
-        _recorded(ctx, recording, time.time())
+    freq_hz = _heard_freq(ctx)
+    _check_recordings(ctx, recording, *silent_on)
     stopped: float | None = None
     try:
-        features = _player(ctx, queue_id).supported_features
-        if PlayerFeature.VOLUME_MUTE in features:
-            await ctx.client.players.volume_mute(queue_id, False)
-        if PlayerFeature.VOLUME_SET in features:
-            await _set_volume(ctx, queue_id, HEARD_VOLUME)
-        # twice, so the queue still plays through the silence check when the stop is ignored
-        started = await _play(ctx, queue_id, (HEARD_TONE, HEARD_TONE), ())
-        with ctx.step("heard"):
-            heard = await _until_heard(ctx, recording, freq_hz, started)
-            ctx.record_property("heard_s", round(heard - started, 2))
-            windows = await _heard_within(ctx, recording, freq_hz, heard, heard + HEARD_HOLD_S)
-            prominence = statistics.median(w.prominence for w in windows)
-            ctx.record_property("heard_db", round(statistics.median(w.level for w in windows), 1))
-            ctx.record_property("prominence_db", round(prominence, 1))
-            assert prominence >= HEARD_DB, (
-                f"the tone stood {prominence:.1f} dB above the noise around it once heard,"
-                f" under {HEARD_DB:.0f} dB"
-            )
+        await _listen_volume(ctx, queue_id)
+        started = await _play(ctx, queue_id, LISTEN_TONES, ())
+        await _hears(ctx, recording, started, silent_on)
         stopped = time.time()
         await _stop(ctx, queue_id)
         # still at the listening volume, so a device that ignored the stop stays audible
@@ -709,12 +699,23 @@ async def set_is_one_player(ctx: CheckContext, device: str, deviceids: tuple[str
 
 
 @check
-async def standby_wake(ctx: CheckContext, device: str) -> None:
-    """Check an Apple TV powers off on command and playing to it wakes it; restores its power."""
+async def standby_wake(
+    ctx: CheckContext,
+    device: str,
+    recording: str | None = None,
+    silent_on: tuple[str, ...] = (),
+) -> None:
+    """Check an Apple TV powers off on command and playing to it wakes it; restores its power.
+
+    With a `recording` that hears the device, the wake has to be heard there, and on none of the
+    `silent_on` recordings, as `bench_heard` listens.
+    """
     player_id = ctx.player_id(device)
     with ctx.step("advertises_power", STANDBY_ISSUES):
         features = _player(ctx, player_id).supported_features
         assert PlayerFeature.POWER in features, f"{device} has no POWER"
+    if recording:
+        _check_recordings(ctx, recording, *silent_on)
     found = _player(ctx, player_id).powered
     ctx.record_property("powered_before", str(found))
     try:
@@ -722,11 +723,14 @@ async def standby_wake(ctx: CheckContext, device: str) -> None:
         if found is not True:
             with ctx.step("powers_on", STANDBY_ISSUES):
                 await _set_power(ctx, player_id, True)
+        if recording:
+            # while it is on: the server sends the level as the stream starts
+            await _listen_volume(ctx, player_id)
 
         with ctx.step("powers_off", STANDBY_ISSUES):
             ctx.record_property("power_off_s", await _set_power(ctx, player_id, False))
 
-        started = await _play(ctx, player_id, (LONG_TONE,), STANDBY_ISSUES, "wakes")
+        started = await _play(ctx, player_id, LISTEN_TONES, STANDBY_ISSUES, "wakes")
         ctx.record_property("wake_start_s", round(time.time() - started, 1))
         with ctx.step("powered_on", STANDBY_ISSUES):
             await _until_player(
@@ -736,8 +740,12 @@ async def standby_wake(ctx: CheckContext, device: str) -> None:
                 lambda p: p.powered is True and p.playback_state == PlaybackState.PLAYING,
                 COMMAND_TIMEOUT_S,
             )
+        if recording:
+            await _hears(ctx, recording, started, silent_on, "heard_after_wake", STANDBY_ISSUES)
     finally:
         await _stop(ctx, player_id)
+        if recording:
+            await _restore_volume(ctx, player_id)
         if found is not None and _player(ctx, player_id).powered != found:
             await ctx.client.players.power(player_id, found)
             # so the next test's play wakes it
@@ -745,12 +753,21 @@ async def standby_wake(ctx: CheckContext, device: str) -> None:
 
 
 @check
-async def homepods_only(ctx: CheckContext, device: str) -> None:
+async def homepods_only(
+    ctx: CheckContext,
+    device: str,
+    recording: str | None = None,
+    silent_on: tuple[str, ...] = (),
+) -> None:
     """Check "Play on HomePods only" leaves a set without POWER and it plays.
 
-    Switched off while the set plays, the set plays on and has POWER again.
+    Switched off while the set plays, the set plays on and has POWER again. With a `recording`
+    that hears the set's HomePods, they have to be heard on the option, and nothing on the
+    `silent_on` recordings, such as the TV's capture, as `bench_heard` listens.
     """
     player_id = ctx.player_id(device)
+    if recording:
+        _check_recordings(ctx, recording, *silent_on)
     try:
         with ctx.step("option_drops_power", HOMEPODS_ONLY_ISSUES):
             await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, True)
@@ -762,7 +779,13 @@ async def homepods_only(ctx: CheckContext, device: str) -> None:
                 COMMAND_TIMEOUT_S,
             )
 
-        await _play(ctx, player_id, (LONG_TONE,), HOMEPODS_ONLY_ISSUES)
+        if recording:
+            await _listen_volume(ctx, player_id)
+        started = await _play(ctx, player_id, LISTEN_TONES, HOMEPODS_ONLY_ISSUES)
+        if recording:
+            await _hears(
+                ctx, recording, started, silent_on, "heard_on_homepods", HOMEPODS_ONLY_ISSUES
+            )
 
         switched = time.time()
         with ctx.step("option_off_restores_power", HOMEPODS_ONLY_ISSUES):
@@ -789,20 +812,30 @@ async def homepods_only(ctx: CheckContext, device: str) -> None:
     finally:
         await _stop(ctx, player_id)
         await ctx.client.players.set_option(player_id, HOMEPODS_ONLY, False)
+        if recording:
+            await _restore_volume(ctx, player_id)
 
 
 @check
 async def speaker_power_loss(
-    ctx: CheckContext, device: str, entry: Device, cut: Callable[[], Awaitable[float]]
+    ctx: CheckContext,
+    device: str,
+    entry: Device,
+    cut: Callable[[], Awaitable[float]],
+    recording: str | None = None,
 ) -> None:
     """Check a stereo pair, or the set it plays in, stops when one of its HomePods loses power.
 
     `cut` switches that HomePod off and on again and returns the seconds it then needs to boot.
     Once it booted, the player of the device, found by its registry `entry`, is available again
-    and plays.
+    and plays; with a `recording` that hears the device, audibly, as `bench_heard` listens.
     """
     player_id = ctx.player_id(device)
+    if recording:
+        # before the cut, so a missing recording costs no power cycle
+        _check_recordings(ctx, recording)
     booted = 0.0
+    listening = False
     try:
         # two, so the queue still plays when the stop is due
         await _play(ctx, player_id, (LONG_TONE, LONG_TONE), POWER_LOSS_ISSUES)
@@ -833,14 +866,78 @@ async def speaker_power_loss(
             ctx.record_property("player_id_changed", str(found != player_id))
             player_id = found
 
-        started = await _play(ctx, player_id, (LONG_TONE,), POWER_LOSS_ISSUES, "plays_again")
+        if recording:
+            listening = True
+            await _listen_volume(ctx, player_id)
+        started = await _play(ctx, player_id, LISTEN_TONES, POWER_LOSS_ISSUES, "plays_again")
         ctx.record_property("replay_start_s", round(time.time() - started, 1))
+        if recording:
+            await _hears(ctx, recording, started, (), "heard_again", POWER_LOSS_ISSUES)
     finally:
         # a player that has not returned rejects the stop, which would mask the failed step
         with contextlib.suppress(PlayerUnavailableError):
             await _stop(ctx, player_id)
+            if listening:
+                await _restore_volume(ctx, player_id)
         # so the next test finds the HomePod booted
         await _sleep_until(booted)
+
+
+def _heard_freq(ctx: CheckContext) -> float:
+    """Return the frequency of HEARD_TONE."""
+    return next(tone.freq_hz for tone in ctx.tones.tracks if tone.id == HEARD_TONE)
+
+
+def _check_recordings(ctx: CheckContext, *recordings: str) -> None:
+    """In step `recording`, fail unless each recording is there and current."""
+    with ctx.step("recording"):
+        for recording in recordings:
+            _recorded(ctx, recording, time.time())
+
+
+async def _listen_volume(ctx: CheckContext, player_id: str) -> None:
+    """Unmute the player and set it to HEARD_VOLUME, as far as it has the controls."""
+    features = _player(ctx, player_id).supported_features
+    if PlayerFeature.VOLUME_MUTE in features:
+        await ctx.client.players.volume_mute(player_id, False)
+    if PlayerFeature.VOLUME_SET in features:
+        await _set_volume(ctx, player_id, HEARD_VOLUME)
+
+
+async def _hears(
+    ctx: CheckContext,
+    recording: str,
+    started: float,
+    silent_on: tuple[str, ...] = (),
+    step: str = "heard",
+    issues: tuple[str, ...] = (),
+) -> float:
+    """Check in step `step` that `recording` hears HEARD_TONE, played from `started`.
+
+    Once heard, the tone stands HEARD_DB out over HEARD_HOLD_S; meanwhile, from `started` on,
+    the `silent_on` recordings never hear it. Returns when `recording` first heard it.
+    """
+    freq_hz = _heard_freq(ctx)
+    with ctx.step(step, issues):
+        heard = await _until_heard(ctx, recording, freq_hz, started)
+        ctx.record_property("heard_s", round(heard - started, 2))
+        windows = await _heard_within(ctx, recording, freq_hz, heard, heard + HEARD_HOLD_S)
+        prominence = statistics.median(w.prominence for w in windows)
+        ctx.record_property("heard_db", round(statistics.median(w.level for w in windows), 1))
+        ctx.record_property("prominence_db", round(prominence, 1))
+        assert prominence >= HEARD_DB, (
+            f"the tone stood {prominence:.1f} dB above the noise around it once heard,"
+            f" under {HEARD_DB:.0f} dB"
+        )
+        for other in silent_on:
+            windows = await _heard_within(ctx, other, freq_hz, started, heard + HEARD_HOLD_S)
+            loudest = max((w.prominence for w in windows), default=0.0)
+            ctx.record_property(f"prominence_db_{other}", round(loudest, 1))
+            assert loudest < HEARD_DB, (
+                f"{other} heard the tone {loudest:.1f} dB above the noise around it while"
+                f" {recording} heard it"
+            )
+    return heard
 
 
 async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since: float) -> float:
