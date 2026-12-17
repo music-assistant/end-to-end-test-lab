@@ -438,9 +438,11 @@ and 59 dB at 20, its level then still at -63 dBFS. Played at volume 5 (runs 2026
 
 Every channel heard only its own device. The Edifier over AirPlay played some 60 dB louder than the
 other speakers at the same volume and 41 dB louder than itself over DLNA, while its own volume read
-2 before and after: it does not apply the volume it gets over AirPlay as the others do. Over `wiim`
-it plays no audio, so that run skips the test. With the temporary USB microphone (2026-12-15) the
-Chromecast Audio was not heard at all, as its output then reached no speaker.
+2 before and after. An AirPlay session that starts without a volume makes the MS50A restore the
+level it had when it last left AirPlay, and after a power cut that level is 100. Music Assistant
+sent it no start volume until server#9072 (2026-12-17), so this row was measured before that fix.
+Over `wiim` it plays no audio, so that run skips the test. With the temporary USB microphone
+(2026-12-15) the Chromecast Audio was not heard at all, as its output then reached no speaker.
 
 To add a family: add a test with `@pytest.mark.devices("<provider>")` (a provider domain of the
 registry, matched against the run's protocol) to `scenarios/bench/test_bench.py` that takes
