@@ -206,6 +206,28 @@ def test_a_provider_that_needs_a_run_service(config: LabConfig, tmp_path: Path) 
         haos_data.build(config, data, ["tidal-a"])
 
 
+def test_player_providers_of_a_set_stay_out(config: LabConfig, tmp_path: Path) -> None:
+    """A set's DLNA would find the bench's speakers; those every server loads stay."""
+    path = config.accounts["spotify-a"] / "settings.json"
+    settings = json.loads(path.read_text())
+    for domain in ("dlna", "sendspin", "sync_group"):
+        settings["providers"][domain] = _provider(domain, domain, {}) | {"type": "player"}
+    settings["providers"]["spotify_connect"] = _provider("spotify_connect", "sc", {}) | {
+        "type": "plugin"
+    }
+    path.write_text(json.dumps(settings))
+    data = tmp_path / "data"
+    data.mkdir()
+    haos_data.build(config, data, ["spotify-a"])
+    assert sorted(_settings(data)["providers"]) == [
+        "mcp_server",
+        "sendspin",
+        "spotify--a",
+        "spotify_connect",
+        "sync_group",
+    ]
+
+
 def test_a_pairing_sets_its_server_id(config: LabConfig, tmp_path: Path) -> None:
     """The devices' pairing comes along under the server id they were paired under."""
     data = tmp_path / "data"

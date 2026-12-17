@@ -7,16 +7,21 @@ music runs may find a set logged out.
 
 `up` keeps what `down` needs in a private state dir in the session's /tmp, which goes with the
 session: what it seeded and the hold that keeps the slot, the devices and the sets from the
-session's own runs until `down` has stopped the app and released it. The other players the
-devices' providers find on the bench network are disabled, as other sessions may use them. A
-slot that is up takes no second `up` before its `down`, as that would seed the goldens over
-credentials the app renewed.
+session's own runs until `down` has stopped the app and released it. The data dir gets no
+player provider of a set's install but those every server loads, and the other players the app
+finds on the bench network are disabled, as other sessions may use them. A slot that is up takes
+no second `up` before its `down`, as that would seed the goldens over credentials the app
+renewed, and a lock next to the state dir keeps `up` and `down` of a slot from running at once.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 import shutil
-from collections.abc import Sequence
+import time
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +39,9 @@ INSTALL_TIMEOUT_S = 1800.0
 MAX_VOLUME = 30
 SEEDED_FILE = "seeded.json"
 HOLD_FILE = "hold"
+# `down` waits this long for an `up` that is stopping, as after a Ctrl-C
+LOCK_WAIT_S = 60.0
+LOCK_POLL_S = 0.5
 
 
 @dataclass(frozen=True)
@@ -44,13 +52,37 @@ class Started:
     music_assistant: str
     # player ids by device id
     players: dict[str, str]
-    # the names of the other players the devices' providers found, which `up` disabled
+    # the names of the other players the server found, which `up` disabled
     disabled: list[str] = field(default_factory=list)
 
 
 def state_dir(slot: int) -> Path:
     """Return the dir `up` keeps its state in for HAOS VM `slot`."""
     return Path("/tmp") / f"lab-haos-{slot}"
+
+
+@contextlib.contextmanager
+def slot_lock(slot: int, wait: float = 0.0, state: Path | None = None) -> Iterator[None]:
+    """Keep another `up` or `down` of HAOS VM `slot` out for the block; wait at most `wait` s.
+
+    Otherwise a `down` while `up` still seeds would release the hold under it.
+    """
+    state = state or state_dir(slot)
+    fd = os.open(state.with_name(f"{state.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    msg = f"haos:{slot} is busy: another `lab haos up` or `down` of it still runs"
+                    raise haos.HaosError(msg) from None
+                time.sleep(LOCK_POLL_S)
+        yield
+    finally:
+        os.close(fd)
 
 
 def check_down(slot: int, state: Path | None = None) -> None:

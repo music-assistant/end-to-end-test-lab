@@ -35,6 +35,8 @@ AIRPLAY_STREAMING_MODE = "ap2_compat"
 PREFERRED_OUTPUT_KEY = "preferred_output_protocol"
 # player setting for the most a player plays at, in percent
 MAX_VOLUME_KEY = "max_volume"
+# providers whose players are no bench hardware: sync groups and the browser's own player
+LOCAL_PLAYER_PROVIDERS = ("sync_group", "builtin_player")
 # MA provider domain per player kind; sendspin is builtin
 PROVIDER_DOMAINS = {
     "airplay": "airplay",
@@ -138,19 +140,19 @@ async def add_devices(
 async def disable_other_players(
     client: MusicAssistantClient, devices: dict[str, Device], players: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """Disable the players the devices' providers found besides the devices; return their names.
+    """Disable every player the server found besides the devices; return their names.
 
     The bench network has more speakers than a session leases, and the app should not play on
-    one another session has. A player that matches a device is one of its own protocols.
+    one another session has. A player that matches a device is one of its own protocols; sync
+    groups and the browser's own player are no bench hardware.
     """
-    domains = {domain for device in devices.values() for domain in device.providers}
     keep = {player["player_id"] for player in players.values()}
     disabled: list[str] = []
     for player in await client.send_command("players/all"):
         protocols = [o["protocol_domain"] for o in player.get("output_protocols") or ()]
         if (
             player["player_id"] in keep
-            or player["provider"].split("--", 1)[0] not in domains
+            or player["provider"].split("--", 1)[0] in LOCAL_PLAYER_PROVIDERS
             or any(
                 matches(device, player.get("name") or "", player["provider"], protocols)
                 for device in devices.values()

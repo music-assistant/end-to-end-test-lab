@@ -335,16 +335,20 @@ few minutes: server `dev` with frontend `main` was up 216 s after the start, on 
 In the session it runs `lab haos up 1` (the same options, account sets as repeated `--accounts`)
 and, when it ends, `lab haos down 1`. `up` leases the slot, the devices and the sets from the
 session, so the session's own runs wait for them, and keeps that lease as a hold until `down`
-releases it or the session ends; a slot that is up takes no second `up` before its `down`. A set
-such as `hometheater-1` joins as its members, each its own player, so it has to be uncoupled
-first (`lab hw uncouple`). `up` refuses a set whose login instance is open, and YT Music, whose PO
-token server only music runs start. `up`:
+releases it or the session ends; a slot that is up takes no second `up` before its `down`, and
+`up` and `down` of a slot never run at once: `up` refuses while another runs, and `down` waits up
+to a minute for an `up` that is stopping, as after a Ctrl-C. A set such as `hometheater-1` joins
+as its members, each its own player, so it has to be uncoupled first (`lab hw uncouple`). `up`
+refuses a set whose login instance is open, and YT Music, whose PO token server only music runs
+start. `up`:
 
 1. builds a data dir like a run's: the golden of runs without an account set, under a new server
    id, or the first account set's golden, under its server id, with the credential providers of
    the other sets added. Their credentials are encrypted again with the first set's
-   `encryption_key`, as each set's settings have their own. The pairing of the session's devices
-   goes in as for a run.
+   `encryption_key`, as each set's settings have their own. A player provider a set's install
+   has, such as DLNA, stays out, as it would find every speaker on the bench network; Sendspin
+   and sync groups, which every server loads, stay. The pairing of the session's devices goes in
+   as for a run.
 2. waits for the VM's Home Assistant and Supervisor to finish starting up (the session is ready
    once the VM has an address, a minute or two before that), then takes a partial backup of the
    app and `/media` through Supervisor, downloads it, swaps in that
@@ -357,9 +361,9 @@ token server only music runs start. `up`:
    players, which start at volume 2 and then get `max_volume`. In that order: the server scales a
    capped player's volume onto the device's range, so a device that rounds its level, as a
    Chromecast does, never reports 2 under a cap of 30.
-5. disables the other players those providers found on the bench network, such as a speaker
-   another session holds, and prints their names. A speaker the app finds later stays enabled:
-   disable it in MA's settings before playing on it.
+5. disables every other player the app found on the bench network, such as a speaker another
+   session holds, and prints their names; sync groups stay. A speaker the app finds later stays
+   enabled: disable it in MA's settings before playing on it.
 
 A provider may renew its credentials while the app runs: Tidal renewed its tokens on the first
 start, and Spotify renews its refresh token, after which the old one stops working. `down` stops

@@ -40,6 +40,8 @@ ENCRYPTION_KEY = "encryption_key"
 # providers that need a service a run starts beside the server, which the app does not get:
 # YT Music's PO token server
 NEEDS_RUN_SERVICES = ("ytmusic",)
+# the player providers every server loads by default; a server without them adds them back
+DEFAULT_PLAYER_PROVIDERS = ("sendspin", "sync_group")
 # what a set's golden keeps that the app does not need: logs, backups and caches
 SKIP = (
     "musicassistant.log*",
@@ -105,6 +107,7 @@ def build(
         seeded.providers[account_sets[0]] = _credential_providers(settings)
         for name in account_sets[1:]:
             seeded.providers[name] = _add_set(settings, first, config.accounts[name], data_dir)
+    _drop_player_providers(settings)
     if needing := sorted(
         {conf.get("domain") for conf in settings.get("providers", {}).values()}
         & set(NEEDS_RUN_SERVICES)
@@ -115,6 +118,21 @@ def build(
     if paired is not None:
         seed.store_pairing(data_dir, paired)
     return seeded
+
+
+def _drop_player_providers(settings: dict[str, Any]) -> None:
+    """Drop the player providers a set's install has, but those every server loads anyway.
+
+    One such as DLNA would find every speaker on the bench network; the session's devices get
+    the providers they need once the app runs.
+    """
+    providers: dict[str, Any] = settings.get("providers", {})
+    for instance_id in [
+        iid
+        for iid, conf in providers.items()
+        if conf.get("type") == "player" and conf.get("domain") not in DEFAULT_PLAYER_PROVIDERS
+    ]:
+        del providers[instance_id]
 
 
 def write_back(config: LabConfig, seeded: Seeded, app_settings: dict[str, Any]) -> list[str]:

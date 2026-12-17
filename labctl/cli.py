@@ -508,7 +508,7 @@ def haos_up(
     members = leased(config.devices, devices)
     players = {device: config.devices[device] for device in members}
     src = Path(__file__).resolve().parent.parent
-    with _cli_errors():
+    with _cli_errors(), haos_session.slot_lock(slot):
         haos_session.check_down(slot)
         paired = pairing.of_devices(config.pairings, members)
         tones = seed.ensure_tones(config, src)
@@ -549,7 +549,8 @@ def haos_up(
 @click.pass_obj
 def haos_down(config: LabConfig, slot: int) -> None:
     """Stop the app on HAOS SLOT, put its account sets' credentials back, release what `up` held."""
-    with _cli_errors():
+    # an `up` that is stopping, as after a Ctrl-C, gets a moment to let go
+    with _cli_errors(), haos_session.slot_lock(slot, haos_session.LOCK_WAIT_S):
         written = asyncio.run(haos_session.down(config, slot))
         if (hold := haos_session.hold_of(slot)) is not None:
             try:

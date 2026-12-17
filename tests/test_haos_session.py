@@ -2,6 +2,8 @@
 
 import json
 import stat
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -99,3 +101,31 @@ async def test_down_after_a_failed_up(config: LabConfig, tmp_path: Path) -> None
     state = tmp_path / "state"
     state.mkdir()
     assert await haos_session.down(config, 1, state) is None
+
+
+def test_one_up_or_down_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second `up` or `down` of a slot refuses, or waits, while one runs."""
+    monkeypatch.setattr(haos_session, "LOCK_POLL_S", 0.01)
+    state = tmp_path / "state"
+    with haos_session.slot_lock(1, state=state):
+        with pytest.raises(haos.HaosError, match="haos:1 is busy"):
+            with haos_session.slot_lock(1, state=state):
+                pass
+        # another slot is free
+        with haos_session.slot_lock(2, state=tmp_path / "other"):
+            pass
+    released = threading.Event()
+
+    def hold() -> None:
+        with haos_session.slot_lock(1, state=state):
+            released.wait(5)
+            time.sleep(0.1)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    time.sleep(0.05)
+    released.set()
+    # waits for the holder to let go
+    with haos_session.slot_lock(1, 5.0, state):
+        pass
+    holder.join()

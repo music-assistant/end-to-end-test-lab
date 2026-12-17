@@ -549,6 +549,27 @@ def test_haos_down_releases_the_hold(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert "credentials back in their sets: spotify-a/spotify--a" in result.output
 
 
+def test_haos_down_while_up_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`haos down` waits for an `up` that still runs, then gives up and keeps everything."""
+    state = tmp_path / "lab-haos-1"
+    state.mkdir()
+    (state / haos_session.HOLD_FILE).write_text("child-1")
+
+    async def down(config: LabConfig, slot: int) -> list[str] | None:
+        raise AssertionError("`up` still runs")
+
+    monkeypatch.setattr(haos_session, "down", down)
+    monkeypatch.setattr(haos_session, "state_dir", lambda slot: tmp_path / f"lab-haos-{slot}")
+    monkeypatch.setattr(haos_session, "LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(haos_session, "LOCK_POLL_S", 0.01)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    with haos_session.slot_lock(1):
+        result = CliRunner().invoke(cli.haos_down, ["1"], obj=config)
+    assert result.exit_code != 0
+    assert "haos:1 is busy" in result.output
+    assert (state / haos_session.HOLD_FILE).exists()
+
+
 @pytest.mark.parametrize(
     ("error", "kept"), [("unknown lease child-1", False), ("labd is restarting", True)]
 )

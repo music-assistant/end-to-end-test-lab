@@ -311,7 +311,7 @@ async def test_add_devices_with_a_cap_already() -> None:
 
 
 async def test_disable_other_players() -> None:
-    """Players the devices' providers found besides the devices are disabled, the rest stay."""
+    """Every player besides the devices is disabled, but sync groups."""
 
     def player(player_id: str, name: str, provider: str) -> dict[str, Any]:
         return {"player_id": player_id, "name": name, "provider": provider, "output_protocols": []}
@@ -327,8 +327,10 @@ async def test_disable_other_players() -> None:
         player("ap2", "Kitchen", "airplay--x1"),
         # named as the Frame, but over a provider the Frame does not have
         player("dl2", "Frame", "dlna--w1"),
-        # a provider the devices do not have, so the app has not loaded it
+        # a provider the devices do not have, as one a set's install brought along
         player("so1", "Living room", "sonos--z1"),
+        # a sync group is no bench hardware
+        player("sg1", "Everywhere", "sync_group--s1"),
     ]
     saved: list[tuple[str, dict[str, Any]]] = []
 
@@ -345,5 +347,9 @@ async def test_disable_other_players() -> None:
         {"frame-1": FRAME, "edifier-1": edifier},
         {"frame-1": FRAME_PLAYER, "edifier-1": edifier_player},
     )
-    assert disabled == ["Frame", "Kitchen"]
-    assert saved == [("ap2", {"enabled": False}), ("dl2", {"enabled": False})]
+    assert disabled == ["Frame", "Kitchen", "Living room"]
+    assert saved == [
+        ("ap2", {"enabled": False}),
+        ("dl2", {"enabled": False}),
+        ("so1", {"enabled": False}),
+    ]
