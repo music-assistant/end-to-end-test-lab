@@ -30,3 +30,24 @@ def test_heard_on(recordings: tuple[str, ...], device: str, heard_on: str | None
         "r1", "http://ma", "tok", (), Path("/c"), Path("/m"), DEVICES, recordings=recordings
     )
     assert run.heard_on(device) == heard_on
+
+
+@pytest.mark.parametrize(
+    ("recordings", "device", "captures"),
+    [
+        (("tv-1", "mic-1"), "theater-1", ("tv-1",)),
+        (("mic-1",), "theater-1", ()),
+        (("tv-1", "mic-1"), "tv-1", ()),
+    ],
+)
+def test_member_captures(
+    recordings: tuple[str, ...], device: str, captures: tuple[str, ...]
+) -> None:
+    """A set's members' recorded captures stay silent while it plays; a device has none."""
+    devices = DEVICES | {
+        "theater-1": Device(("airplay",), "Theater", members=("tv-1", "pair-1"), input="mic:1")
+    }
+    run = LabRun(
+        "r1", "http://ma", "tok", (), Path("/c"), Path("/m"), devices, recordings=recordings
+    )
+    assert run.member_captures(device) == captures

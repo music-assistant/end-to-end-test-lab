@@ -1,7 +1,8 @@
 """Bench play and stop: every leased device plays a tone over the run's protocol and goes idle.
 
 Where the bench records a device, by its own capture or the bench input that hears it, such as a
-microphone in its room, the recording has to hear it play and stop.
+microphone in its room, the recording has to hear it play and stop. A home theater set's TV
+capture hears nothing of it meanwhile, as the set plays on its speakers.
 """
 
 from __future__ import annotations
@@ -40,4 +41,4 @@ async def test_heard(device: str, ctx: CheckContext, run: LabRun) -> None:
         heard_by = run.devices[device].input
         pytest.skip(f"the run records no {heard_by}" if heard_by else f"no input hears {device}")
     ctx.record_property("device", device)
-    await bench_heard(ctx, device, recording)
+    await bench_heard(ctx, device, recording, run.member_captures(device))

@@ -344,8 +344,11 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
   the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
   After the stop, still at volume 5, nothing of it is heard later than 5 s on, over 7 s
-  (`silent_s`); then the volume goes back to 2. A device the run does not record skips the test; a
-  recording that is missing, stopped or wrote nothing for 2 s fails it (`no recording <name>`).
+  (`silent_s`); then the volume goes back to 2. On a home theater set, the captures of its members
+  that the run records, its TV's HDMI, hear nothing of the tone from the play until 3 s after it
+  was first heard: no window stands 15 dB out (`prominence_db_<name>`, the loudest). A device the
+  run does not record skips the test; a recording that is missing, stopped or wrote nothing for 2 s
+  fails it (`no recording <name>`).
 - `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,
   devices in a run over `chromecast` or `sonos`, needs the docker socket of the run): with the live
   source quality of the run's protocol at `lossless_compressed` (FLAC; the default, uncompressed,
@@ -372,14 +375,20 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   only for a set with a HomePod pair.
 - `standby_wake` (`test_apple.py`, on a device whose player the server reports as an Apple TV: the
   Apple TV alone and the set): the player has `POWER`; switched on first when it is not, a power
-  off reports `powered` false within 10 s (`power_off_s`), and `a1t4` then wakes it: the queue
-  plays within 20 s (`wake_start_s`) and the player reports powered and playing within 10 s. It
-  waits 10 s after each power change, as tvOS ignores a power command for a few seconds after the
-  last one, and switches the player back as it found it (`powered_before`).
+  off reports `powered` false within 10 s (`power_off_s`), and `a2t4`, queued twice, then wakes it:
+  the queue plays within 20 s (`wake_start_s`) and the player reports powered and playing within
+  10 s. It waits 10 s after each power change, as tvOS ignores a power command for a few seconds
+  after the last one, and switches the player back as it found it (`powered_before`). Where the
+  run records what hears the device, the Apple TV's HDMI capture or the set's `input`, the player
+  goes to volume 5 before the power off and the wake has to be heard as `bench_heard` hears a
+  tone, within 20 s of the play (`heard_after_wake`), with the set's TV capture silent; the volume
+  goes back to 2 after.
 - `homepods_only` (`test_apple.py`, on a set): with the player option `homepods_only` ("Play on
-  HomePods only") on, `POWER` goes within 10 s and `a1t4` plays; switched off while it plays,
-  `POWER` is back within 10 s and the queue does not leave playing for 10 s. The option goes off at
-  the end.
+  HomePods only") on, `POWER` goes within 10 s and `a2t4`, queued twice, plays; switched off while
+  it plays, `POWER` is back within 10 s and the queue does not leave playing for 10 s. The option
+  goes off at the end. Where the run records the set's `input`, the set plays at volume 5 and the
+  HomePods have to be heard there as `bench_heard` hears a tone, with nothing on the TV's capture
+  (`heard_on_homepods`), before the option goes off; the volume goes back to 2 after.
 - `speaker_power_loss` (`test_speaker_power_loss` in `test_apple.py`, marked `on_demand`, so only
   in `lab run --on-demand`; on a stereo pair on two or more sockets whose first feeds no other
   device of the run, and on a set with such a pair):
@@ -387,8 +396,11 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
   pair's first socket, the one of the HomePod at its `probe`, off and on again (`socket_cut`,
   `power_off_s`); the queue leaves playing within 60 s of the cut (`stopped_s`). Once `boot_s` has
   passed after the socket went on, the device's player, found by its registry name, is available
-  within 180 s (`available_s`, counted from the socket going on; `player_id_changed`) and `a1t4`
-  plays within 20 s (`replay_start_s`). The test may take 600 s.
+  within 180 s (`available_s`, counted from the socket going on; `player_id_changed`) and `a2t4`,
+  queued twice, plays within 20 s (`replay_start_s`). Where the run records what hears the pair or
+  the set, it first checks that recording, so a missing one costs no power cut, and plays the
+  replay at volume 5, which has to be heard as `bench_heard` hears a tone (`heard_again`); the
+  volume goes back to 2 after. The test may take 600 s.
 
 The Apple setup checks against `dev` (2026-12-15): the pair and the set were one player at the
 first look (runs 20261215-100354-5c52 and 20261215-095120-8585). The power off was reported after
