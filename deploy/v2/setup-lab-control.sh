@@ -191,6 +191,9 @@ EOF
 cat > /etc/systemd/system/lab-haos-template.service <<EOF
 [Unit]
 Description=Music Assistant lab: bring the HAOS template up to date
+# a run the timer missed starts at boot: after /etc/pve is up and the guests have started
+Requires=pve-cluster.service
+After=pve-cluster.service pve-guests.service
 
 [Service]
 Type=oneshot
