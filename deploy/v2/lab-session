@@ -18,7 +18,7 @@
 # capitals, `-` as `_`). It prints the container's address and then its ssh host key, each on a line
 # of its own.
 # HAOS VM n is VM LAB_HAOS_FIRST_ID+n (default 300+n), a linked clone of the newest HAOS template
-# with LAB_HAOS_MEMORY, on the lab network, which gives it an address by DHCP. `haos create` starts
+# (by the build time in its name) with LAB_HAOS_MEMORY, on the lab network, which gives it an address by DHCP. `haos create` starts
 # it and prints that address once it has one. `list` prints the numbers of the session containers,
 # then `haos:<n>` for each HAOS VM.
 set -euo pipefail
@@ -28,6 +28,10 @@ MAX_SESSIONS=16
 MAX_HAOS=16
 BENCH=/etc/lab/bench.env
 DEVICES=/etc/lab/devices
+QEMU_CONFS=/etc/pve/qemu-server
+# the VM ids of HAOS templates, below the session templates' container ids from 1000
+HAOS_TEMPLATE_FIRST=900
+HAOS_TEMPLATE_LAST=999
 # the audio, dialout and video groups of Debian, in the session template
 AUDIO_GID=29
 DIALOUT_GID=20
@@ -116,10 +120,30 @@ run_network() {
   echo "$block $block/29"
 }
 
-# Print the ids of the HAOS templates, oldest first.
+# Print the ids of the HAOS templates, oldest first: by the build time their name ends in, as
+# haos_template_name gives it; a template from before those names comes first.
 haos_templates() {
-  grep -ls '^tags:.*haos-template' /etc/pve/qemu-server/*.conf | xargs -r grep -l '^template: 1' \
-    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n || true
+  local conf
+  for conf in "$QEMU_CONFS"/*.conf; do
+    grep -qs '^tags:.*haos-template' "$conf" && grep -qs '^template: 1' "$conf" || continue
+    printf '%s %s\n' "$(sed -n 's/^name: //p' "$conf")" "$(basename "$conf" .conf)"
+  done | LC_ALL=C sort | cut -d' ' -f2
+}
+
+# Print the name of a HAOS template built now, which orders it among the others.
+haos_template_name() {
+  echo "haos-template-$(date +%Y%m%d%H%M)"
+}
+
+# Print the lowest id from HAOS_TEMPLATE_FIRST to HAOS_TEMPLATE_LAST that no VM or container has,
+# for a new HAOS template: a refresh every night would soon run past them with the next id each time.
+haos_template_id() {
+  local id
+  for id in $(seq "$HAOS_TEMPLATE_FIRST" "$HAOS_TEMPLATE_LAST"); do
+    qm status "$id" >/dev/null 2>&1 || pct status "$id" >/dev/null 2>&1 || { echo "$id"; return 0; }
+  done
+  echo "no free id from $HAOS_TEMPLATE_FIRST to $HAOS_TEMPLATE_LAST for a HAOS template" >&2
+  return 1
 }
 
 # Print VM $1's address on the lab network, from its guest agent; nothing while it has none.

@@ -144,13 +144,15 @@ the session, and the container gone at its end.
   the Debian template;
 - `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host, the
   tunnel connector and `lab-esphome`, which keeps the bench's ESPHome devices connected; on the
-  host, the `lab-session` helper and the nightly template timer;
+  host, the `lab-session` helper and the nightly timers of the session and HAOS templates;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
   every night and once at setup;
 - `lab-session`: the host helper that clones and destroys session containers and HAOS VMs;
 - `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary;
 - `make-haos-template.sh`: a new `haos-template` from the official HAOS image, set up by
-  `setup-haos.py`, whenever the bench owner runs it.
+  `setup-haos.py`, whenever the bench owner runs it;
+- `refresh-haos-template.sh`: the HAOS template brought up to date with `setup-haos.py --update`,
+  every night.
 
 ## Network
 
@@ -335,7 +337,8 @@ other devices go ahead, and runs up to `capacity` runs side by side.
 - **Template.** A HAOS VM, onboarded with the owner `lab`, with the MA dev app installed. The app
   is not started, so each clone starts it on a fresh data dir. The owner's password and a
   long-lived access token are on the shared volume, readable by `lab` only.
-  `make-haos-template.sh` builds a new one, and the newest one wins.
+  `make-haos-template.sh` builds a new one, and the newest one wins. Every night
+  `refresh-haos-template.sh` brings it up to date as a new template with the same owner and token.
 - **Clone.** For each `haos:<n>` a session holds, the scheduler has the host's helper clone the
   newest template as VM 300+n and start it, before the session's container. A linked clone takes
   seconds; HAOS takes its address from the lab network's DHCP, and `ready` and the container

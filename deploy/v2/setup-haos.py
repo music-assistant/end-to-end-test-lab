@@ -2,12 +2,17 @@
 """Onboard a fresh HAOS and install the Music Assistant dev app; print a long-lived access token.
 
 Usage: setup-haos.py <address> <password file> [<ESPHome device> <its key file>] ...
+       setup-haos.py --update <address> <token file>
 
 The owner user is `lab`, with the password in the file. The dev app is installed but not started,
 and starts only when asked, so each clone of this HAOS starts it on a fresh data dir. Each ESPHome
 device, by address or hostname, is added as a discovered one is, with the encryption key it has
 from the key file, which every clone shares. make-haos-template.sh runs this on the bench host,
 which needs python3-websocket.
+
+With --update, it installs the updates Supervisor offers for itself, Home Assistant Core, HAOS and
+the dev app on an onboarded HAOS, as the owner with the token in the file, and prints one line per
+update: refresh-haos-template.sh runs it on a clone of the template.
 """
 
 from __future__ import annotations
@@ -30,14 +35,30 @@ USER = "lab"
 BOOT_TIMEOUT_S = 1800.0
 TOKEN_DAYS = 3650
 ESPHOME_PORT = 6053
+# each update, with Core's restart or HAOS's reboot that it brings, and the dev app's image build
+UPDATE_TIMEOUT_S = 1800.0
+# an update call that takes longer goes on in Supervisor, which the version then tells
+CALL_TIMEOUT_S = 120.0
+POLL_S = 10.0
+# what --update brings up to date, in Supervisor's order: Core and HAOS need a current Supervisor;
+# Core's and the app's update go on in Supervisor's background, the others return when done
+IN_BACKGROUND = {"backup": False, "background": True}
+PARTS = (
+    ("Supervisor", "/supervisor/info", "/supervisor/update", None),
+    ("Home Assistant Core", "/core/info", "/core/update", IN_BACKGROUND),
+    ("HAOS", "/os/info", "/os/update", None),
+    (APP, f"/addons/{APP}/info", f"/store/addons/{APP}/update", IN_BACKGROUND),
+)
 
 
 class HomeAssistant:
     """Home Assistant's WebSocket API, logged in with an access token."""
 
-    def __init__(self, url: str, access_token: str) -> None:
-        """Connect to the Home Assistant at `url` and log in."""
-        self._ws = websocket.create_connection(f"ws://{url.removeprefix('http://')}/api/websocket")
+    def __init__(self, url: str, access_token: str, timeout: float | None = None) -> None:
+        """Connect to the Home Assistant at `url` and log in; `timeout` bounds each reply."""
+        self._ws = websocket.create_connection(
+            f"ws://{url.removeprefix('http://')}/api/websocket", timeout=timeout
+        )
         self._id = 0
         json.loads(self._ws.recv())
         self._ws.send(json.dumps({"type": "auth", "access_token": access_token}))
@@ -78,7 +99,11 @@ class HomeAssistant:
 
 
 def main() -> None:
-    """Set up the HAOS at the address given and print its token."""
+    """Set up the HAOS at the address given and print its token, or update it with --update."""
+    if sys.argv[1:2] == ["--update"]:
+        address, token_file = sys.argv[2:]
+        update(f"http://{address}", Path(token_file).read_text().strip())
+        return
     address, password_file, *esphome = sys.argv[1:]
     pairs = zip(esphome[::2], esphome[1::2], strict=True)
     keys = {host: Path(file).read_text().strip() for host, file in pairs}
@@ -107,6 +132,66 @@ def main() -> None:
     for host, key in keys.items():
         _add_esphome(url, token, host, key)
     print(token)
+
+
+def update(url: str, access_token: str) -> None:
+    """Install every update Supervisor offers, in PARTS' order, and print each one."""
+    # Core answers before its Supervisor integration is up
+    ha = _updated(url, access_token, "/supervisor/info", None)
+    try:
+        # what Supervisor knows of new versions, and of the app repository's
+        ha.supervisor("post", "/reload_updates", timeout=CALL_TIMEOUT_S)
+        ha.supervisor("post", "/store/reload", timeout=CALL_TIMEOUT_S)
+        for name, info_endpoint, update_endpoint, data in PARTS:
+            info = ha.supervisor("get", info_endpoint)
+            if not info.get("update_available"):
+                _log(f"{name} {info['version']} is current")
+                continue
+            old, new = info["version"], info["version_latest"]
+            _log(f"updating {name} {old} to {new}")
+            try:
+                ha.supervisor("post", update_endpoint, data, timeout=None)
+            except (OSError, websocket.WebSocketException, SystemExit) as err:
+                # Supervisor restarts and HAOS reboots under the call, which Supervisor shields,
+                # and a call past CALL_TIMEOUT_S goes on there: the version tells how it went
+                _log(f"the update call ended with {err!r}")
+            ha.close()
+            ha = _updated(url, access_token, info_endpoint, new)
+            print(f"{name} {old} -> {new}", flush=True)
+    finally:
+        ha.close()
+
+
+def _updated(url: str, access_token: str, info_endpoint: str, version: str | None) -> HomeAssistant:
+    """Wait until `info_endpoint` answers, with `version` if given; return a fresh connection."""
+    deadline = time.monotonic() + UPDATE_TIMEOUT_S
+    while True:
+        ha = _connected(url, access_token, deadline)
+        try:
+            reported = ha.supervisor("get", info_endpoint)["version"]
+            if version is None or reported == version:
+                return ha
+        except (OSError, websocket.WebSocketException, SystemExit):
+            # Supervisor restarting, or Core still starting its integrations
+            pass
+        ha.close()
+        if time.monotonic() > deadline:
+            wanted = "answer" if version is None else f"report {version}"
+            msg = f"{info_endpoint} did not {wanted} within {UPDATE_TIMEOUT_S:.0f} s"
+            raise SystemExit(msg)
+        time.sleep(POLL_S)
+
+
+def _connected(url: str, access_token: str, deadline: float) -> HomeAssistant:
+    """Log in to Home Assistant once it answers, by `deadline`."""
+    while True:
+        try:
+            return HomeAssistant(url, access_token, CALL_TIMEOUT_S)
+        except (OSError, websocket.WebSocketException) as err:
+            if time.monotonic() > deadline:
+                msg = f"Home Assistant at {url} did not answer: {err!r}"
+                raise SystemExit(msg) from err
+            time.sleep(POLL_S)
 
 
 def _wait_for_onboarding(url: str) -> None:

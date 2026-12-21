@@ -186,7 +186,29 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-systemctl daemon-reload && systemctl enable -q --now lab-template.timer
+# the HAOS template brought up to date every night, after the MA dev app's nightly, whose version
+# bump lands at about 04:00 UTC; a bench without a HAOS template has nothing to refresh
+cat > /etc/systemd/system/lab-haos-template.service <<EOF
+[Unit]
+Description=Music Assistant lab: bring the HAOS template up to date
+
+[Service]
+Type=oneshot
+ExecStart=$(realpath "$(dirname "${BASH_SOURCE[0]}")")/refresh-haos-template.sh
+EOF
+cat > /etc/systemd/system/lab-haos-template.timer <<'EOF'
+[Unit]
+Description=Music Assistant lab: bring the HAOS template up to date every night
+
+[Timer]
+OnCalendar=*-*-* 04:30 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload && systemctl enable -q --now lab-template.timer lab-haos-template.timer
 
 pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemctl try-restart ssh
   systemctl daemon-reload && systemctl enable -q lab-scheduler && systemctl restart lab-scheduler
