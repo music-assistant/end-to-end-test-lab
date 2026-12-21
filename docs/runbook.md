@@ -432,7 +432,9 @@ boot downloads Home Assistant Core, and the install builds the app's image.
   clone of an older template no longer takes the one in the file; a refresh keeps it.
 - A template takes the lowest free VM id from 900 to 999 that no session's HAOS VM may take, and
   its name carries the second it was built, in UTC (`haos-template-<YYYYMMDDHHMMSS>`): the newest
-  by that name is the one sessions clone.
+  by that name is the one sessions clone. A build or refresh whose template does not sort as the
+  newest, as when the clock went back, removes it again and fails, so the older template and its
+  token stay.
 - An older template goes once no clone uses it, else at the next build or refresh, which also
   waits for a session's clone being made of it. A build that fails removes its VM. One build or
   refresh runs at a time.

@@ -59,8 +59,9 @@ work=$(mktemp -d /var/tmp/haos-template.XXXXXX)
 created=0
 # a build that does not finish goes, with the memory it holds
 cleanup() {
+  local conf="/etc/pve/qemu-server/$vmid.conf"
   rm -rf "$work"
-  if ((created)) && ! grep -qs '^template: 1' "/etc/pve/qemu-server/$vmid.conf"; then
+  if ((created)) && [ -e "$conf" ] && ! grep -qs '^template: 1' "$conf"; then
     qm stop "$vmid" >/dev/null 2>&1 || true
     qm destroy "$vmid" --purge >/dev/null 2>&1 || true
   fi
@@ -96,6 +97,12 @@ token=$(python3 -I "$HERE/setup-haos.py" "$ip" "$SECRETS/haos-password" "${devic
 qm shutdown "$vmid" --timeout 300
 qm set "$vmid" --tags lab-v2,haos-template >/dev/null
 qm template "$vmid"
+# the token goes with the template sessions clone: the older one, with the older token, stays that
+if ! haos_template_is_newest "$vmid"; then
+  qm destroy "$vmid" --purge >/dev/null
+  echo "HAOS template $vmid does not sort as the newest by its name; removed it, kept the others" >&2
+  exit 1
+fi
 printf '%s\n' "$token" | secret haos-token
 echo "HAOS template $vmid ready, HAOS $version"
 retire_haos_templates

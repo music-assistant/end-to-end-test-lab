@@ -84,9 +84,9 @@ qm template "$vmid"
 echo "HAOS template $vmid ready, from $template"
 echo "  was: ${made_with:-not recorded}"
 echo "  now: $now_with"
-# the older templates go only for one that sorts as the newest
-if [ "$(haos_templates | tail -1)" != "$vmid" ]; then
-  echo "HAOS template $vmid does not sort as the newest by its name; kept the others" >&2
+if ! haos_template_is_newest "$vmid"; then
+  qm destroy "$vmid" --purge >/dev/null
+  echo "HAOS template $vmid does not sort as the newest by its name; removed it, kept the others" >&2
   exit 1
 fi
 retire_haos_templates

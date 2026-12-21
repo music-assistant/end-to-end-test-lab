@@ -151,6 +151,12 @@ haos_template_id() {
   return 1
 }
 
+# Succeed when VM $1 is the newest HAOS template. A build's template that is not, as when the clock
+# went back, would never be cloned, and retire_haos_templates would remove it.
+haos_template_is_newest() {
+  [ "$(haos_templates | tail -1)" = "$1" ]
+}
+
 # Remove the HAOS templates but the newest; one that a clone still uses stays until next time.
 retire_haos_templates() {
   local newest old

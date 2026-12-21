@@ -182,6 +182,18 @@ def test_haos_templates_of_one_name_by_id(tmp_path: Path) -> None:
     assert result.stdout == "999\n1000\n"
 
 
+def test_haos_template_is_newest(tmp_path: Path) -> None:
+    """Only the template that sorts last by its build time is the newest, whatever its id."""
+    confs = tmp_path / "qemu-server"
+    confs.mkdir()
+    _vm_conf(confs, 900, "haos-template-20261223053000", "haos-template;lab-v2")
+    _vm_conf(confs, 901, "haos-template-20261222053000", "haos-template;lab-v2")
+    newest = "haos_template_is_newest 901 || echo old; haos_template_is_newest 900"
+    script = f'QEMU_CONFS="{confs}"; {newest}'
+    result = helper(tmp_path, BENCH, script)
+    assert (result.returncode, result.stdout) == (0, "old\n")
+
+
 def test_haos_template_name_orders_by_time(tmp_path: Path) -> None:
     """A new template's name carries the second it was built, in UTC."""
     script = 'date() { [ "$1" = -u ] && echo 20261222053000; }; haos_template_name'
