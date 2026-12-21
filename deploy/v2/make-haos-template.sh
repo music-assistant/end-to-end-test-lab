@@ -3,7 +3,8 @@
 # HAOS image for KVM, onboarded with the owner `lab` and with the Music Assistant dev app installed
 # by setup-haos.py. The owner's password, kept across rebuilds, and a long-lived access token go
 # to SECRETS, readable by `lab` only. New clones come from the newest template; an older one goes
-# once no clone uses it.
+# once no clone uses it. refresh-haos-template.sh keeps the template up to date every night, with
+# the same token; build anew only to start over.
 # The bench config, /etc/lab/bench.env, gives the lab network the VM is on, with an address from
 # the network's DHCP, LAB_HAOS_MEMORY, its memory in MB (default 4096), and LAB_HAOS_ESPHOME, the
 # ESPHome devices its Home Assistant adds (by address or hostname, none by default). Each of those
@@ -18,10 +19,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 read_bench
 SECRETS=/srv/lab/secrets
 LAB_CONTROL="${LAB_CONTROL:-100}"
+# one build or refresh of the HAOS template at a time
+exec 9>/run/lock/lab-haos-template.lock
+flock -n 9 || { echo "a HAOS template build or refresh runs already" >&2; exit 1; }
 # `lab` (uid 1000) as the unprivileged containers map it
 LAB_UID=101000
-# templates take VM ids from 900 up
-FIRST_ID=900
 RELEASES=https://github.com/home-assistant/operating-system/releases/download
 
 # Write stdin to the file $1 in SECRETS, which only `lab` can read.
@@ -51,18 +53,15 @@ for host in "${esphome[@]}"; do
 done
 ((${#esphome[@]} == 0)) || pct exec "$LAB_CONTROL" -- systemctl restart lab-esphome
 
-last=$(haos_templates | tail -1)
-vmid=$(( ${last:-0} >= FIRST_ID ? last + 1 : FIRST_ID ))
-while qm status "$vmid" >/dev/null 2>&1 || pct status "$vmid" >/dev/null 2>&1; do
-  vmid=$((vmid + 1))
-done
+vmid=$(haos_template_id)
 
 work=$(mktemp -d /var/tmp/haos-template.XXXXXX)
 created=0
 # a build that does not finish goes, with the memory it holds
 cleanup() {
+  local conf="/etc/pve/qemu-server/$vmid.conf"
   rm -rf "$work"
-  if ((created)) && ! grep -qs '^template: 1' "/etc/pve/qemu-server/$vmid.conf"; then
+  if ((created)) && [ -e "$conf" ] && ! grep -qs '^template: 1' "$conf"; then
     qm stop "$vmid" >/dev/null 2>&1 || true
     qm destroy "$vmid" --purge >/dev/null 2>&1 || true
   fi
@@ -73,7 +72,7 @@ image="$work/haos_ova-$version.qcow2"
 curl -fsSL -o "$image.xz" "$RELEASES/$version/haos_ova-$version.qcow2.xz"
 xz -d "$image.xz"
 # the host's CPU: without --cpu, qm makes it a kvm64, which lacks the x86-64-v2 that MA needs
-qm create "$vmid" --name haos-template --ostype l26 --machine q35 --bios ovmf \
+qm create "$vmid" --name "$(haos_template_name)" --ostype l26 --machine q35 --bios ovmf \
   --efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 --scsihw virtio-scsi-single \
   --scsi0 "local-lvm:0,import-from=$image,discard=on,ssd=1" --boot order=scsi0 \
   --cpu host --cores 2 --memory "$LAB_HAOS_MEMORY" --agent enabled=1 \
@@ -98,11 +97,12 @@ token=$(python3 -I "$HERE/setup-haos.py" "$ip" "$SECRETS/haos-password" "${devic
 qm shutdown "$vmid" --timeout 300
 qm set "$vmid" --tags lab-v2,haos-template >/dev/null
 qm template "$vmid"
+# the token goes with the template sessions clone: the older one, with the older token, stays that
+if ! haos_template_is_newest "$vmid"; then
+  qm destroy "$vmid" --purge >/dev/null
+  echo "HAOS template $vmid does not sort as the newest by its name; removed it, kept the others" >&2
+  exit 1
+fi
 printf '%s\n' "$token" | secret haos-token
 echo "HAOS template $vmid ready, HAOS $version"
-
-# a template that a clone still uses stays until the next build
-for old in $(haos_templates); do
-  [ "$old" = "$vmid" ] && continue
-  if qm destroy "$old" --purge >/dev/null 2>&1; then echo "removed HAOS template $old"; fi
-done
+retire_haos_templates

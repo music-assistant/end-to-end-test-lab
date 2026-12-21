@@ -18,9 +18,9 @@
 # capitals, `-` as `_`). It prints the container's address and then its ssh host key, each on a line
 # of its own.
 # HAOS VM n is VM LAB_HAOS_FIRST_ID+n (default 300+n), a linked clone of the newest HAOS template
-# with LAB_HAOS_MEMORY, on the lab network, which gives it an address by DHCP. `haos create` starts
-# it and prints that address once it has one. `list` prints the numbers of the session containers,
-# then `haos:<n>` for each HAOS VM.
+# (by the build time in its name) with LAB_HAOS_MEMORY, on the lab network, which gives it an
+# address by DHCP. `haos create` starts it and prints that address once it has one. `list` prints
+# the numbers of the session containers, then `haos:<n>` for each HAOS VM.
 set -euo pipefail
 
 FIRST_CTID=200
@@ -28,6 +28,13 @@ MAX_SESSIONS=16
 MAX_HAOS=16
 BENCH=/etc/lab/bench.env
 DEVICES=/etc/lab/devices
+QEMU_CONFS=/etc/pve/qemu-server
+# the VM ids of HAOS templates, below the session templates' container ids from 1000
+HAOS_TEMPLATE_FIRST=900
+HAOS_TEMPLATE_LAST=999
+# held shared while a session's HAOS VM is cloned from the newest template, and exclusive while
+# older templates are removed, so no clone loses its template between picking and cloning it
+HAOS_TEMPLATES_LOCK=/run/lock/lab-haos-templates.lock
 # the audio, dialout and video groups of Debian, in the session template
 AUDIO_GID=29
 DIALOUT_GID=20
@@ -116,10 +123,51 @@ run_network() {
   echo "$block $block/29"
 }
 
-# Print the ids of the HAOS templates, oldest first.
+# Print the ids of the HAOS templates, oldest first: by the build time their name ends in, as
+# haos_template_name gives it, then by id; a template from before those names comes first.
 haos_templates() {
-  grep -ls '^tags:.*haos-template' /etc/pve/qemu-server/*.conf | xargs -r grep -l '^template: 1' \
-    | xargs -rn1 basename | sed 's/\.conf$//' | sort -n || true
+  local conf
+  for conf in "$QEMU_CONFS"/*.conf; do
+    grep -qs '^tags:.*haos-template' "$conf" && grep -qs '^template: 1' "$conf" || continue
+    printf '%s %s\n' "$(sed -n 's/^name: //p' "$conf")" "$(basename "$conf" .conf)"
+  done | LC_ALL=C sort -k1,1 -k2,2n | cut -d' ' -f2
+}
+
+# Print the name of a HAOS template built now, in UTC, which orders it among the others.
+haos_template_name() {
+  echo "haos-template-$(date -u +%Y%m%d%H%M%S)"
+}
+
+# Print the lowest id from HAOS_TEMPLATE_FIRST to HAOS_TEMPLATE_LAST that no VM or container has
+# and no session's HAOS VM may take, for a new HAOS template: a refresh every night would soon run
+# past them with the next id each time.
+haos_template_id() {
+  local id first="${LAB_HAOS_FIRST_ID:-300}"
+  for id in $(seq "$HAOS_TEMPLATE_FIRST" "$HAOS_TEMPLATE_LAST"); do
+    ((id > first && id <= first + MAX_HAOS)) && continue
+    qm status "$id" >/dev/null 2>&1 || pct status "$id" >/dev/null 2>&1 || { echo "$id"; return 0; }
+  done
+  echo "no free id from $HAOS_TEMPLATE_FIRST to $HAOS_TEMPLATE_LAST for a HAOS template" >&2
+  return 1
+}
+
+# Succeed when VM $1 is the newest HAOS template. A build's template that is not, as when the clock
+# went back, would never be cloned, and retire_haos_templates would remove it.
+haos_template_is_newest() {
+  [ "$(haos_templates | tail -1)" = "$1" ]
+}
+
+# Remove the HAOS templates but the newest; one that a clone still uses stays until next time.
+retire_haos_templates() {
+  local newest old
+  exec 8>"$HAOS_TEMPLATES_LOCK"
+  flock -x 8
+  newest=$(haos_templates | tail -1)
+  for old in $(haos_templates); do
+    [ "$old" = "$newest" ] && continue
+    if qm destroy "$old" --purge >/dev/null 2>&1; then echo "removed HAOS template $old"; fi
+  done
+  exec 8>&-
 }
 
 # Print VM $1's address on the lab network, from its guest agent; nothing while it has none.
@@ -280,9 +328,12 @@ EOF
       create)
         lease="${args[3]:-}"
         [[ "$lease" =~ ^[0-9a-f]{8}$ ]] || { echo "bad lease id" >&2; exit 2; }
+        exec 8>"$HAOS_TEMPLATES_LOCK"
+        flock -s 8
         template=$(haos_templates | tail -1)
         [ -n "$template" ] || { echo "no HAOS template" >&2; exit 1; }
         qm clone "$template" "$vmid" --name "haos-${args[2]}" >/dev/null
+        exec 8>&-
         # a clone that fails halfway goes again, before anything could use it
         trap 'qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null 2>&1' ERR
         qm set "$vmid" --memory "$LAB_HAOS_MEMORY" \

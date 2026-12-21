@@ -145,6 +145,83 @@ def test_vm_address_without_agent(tmp_path: Path) -> None:
     assert helper(tmp_path, BENCH, script).stdout == ""
 
 
+def _vm_conf(confs: Path, vmid: int, name: str, tags: str, *, template: bool = True) -> None:
+    lines = [f"name: {name}", f"tags: {tags}", *(["template: 1"] if template else [])]
+    (confs / f"{vmid}.conf").write_text("\n".join(lines) + "\n")
+
+
+def test_haos_templates_by_build_time(tmp_path: Path) -> None:
+    """Templates go oldest first by the build time in their name, not by id, which refreshes reuse.
+
+    One from before those names comes first; a clone and a VM that is no template are no templates.
+    """
+    confs = tmp_path / "qemu-server"
+    confs.mkdir()
+    _vm_conf(confs, 901, "haos-template", "haos-template;lab-v2")
+    _vm_conf(confs, 900, "haos-template-20261223053000", "haos-template;lab-v2")
+    _vm_conf(confs, 902, "haos-template-20261222053000", "haos-template;lab-v2")
+    _vm_conf(confs, 903, "haos-template-20261224053000", "lab-v2", template=False)
+    _vm_conf(confs, 301, "haos-1", "haos-clone;lab-v2", template=False)
+    result = helper(tmp_path, BENCH, f'QEMU_CONFS="{confs}"; haos_templates')
+    assert result.stdout == "901\n902\n900\n"
+
+
+def test_haos_templates_none(tmp_path: Path) -> None:
+    """A bench without a HAOS template lists none, and that is no failure."""
+    result = helper(tmp_path, BENCH, f'QEMU_CONFS="{tmp_path}"; set -o pipefail; haos_templates')
+    assert (result.returncode, result.stdout) == (0, "")
+
+
+def test_haos_templates_of_one_name_by_id(tmp_path: Path) -> None:
+    """Templates of one name, as from before the build times, go by id as a number."""
+    confs = tmp_path / "qemu-server"
+    confs.mkdir()
+    _vm_conf(confs, 1000, "haos-template", "haos-template;lab-v2")
+    _vm_conf(confs, 999, "haos-template", "haos-template;lab-v2")
+    result = helper(tmp_path, BENCH, f'QEMU_CONFS="{confs}"; haos_templates')
+    assert result.stdout == "999\n1000\n"
+
+
+def test_haos_template_is_newest(tmp_path: Path) -> None:
+    """Only the template that sorts last by its build time is the newest, whatever its id."""
+    confs = tmp_path / "qemu-server"
+    confs.mkdir()
+    _vm_conf(confs, 900, "haos-template-20261223053000", "haos-template;lab-v2")
+    _vm_conf(confs, 901, "haos-template-20261222053000", "haos-template;lab-v2")
+    newest = "haos_template_is_newest 901 || echo old; haos_template_is_newest 900"
+    script = f'QEMU_CONFS="{confs}"; {newest}'
+    result = helper(tmp_path, BENCH, script)
+    assert (result.returncode, result.stdout) == (0, "old\n")
+
+
+def test_haos_template_name_orders_by_time(tmp_path: Path) -> None:
+    """A new template's name carries the second it was built, in UTC."""
+    script = 'date() { [ "$1" = -u ] && echo 20261222053000; }; haos_template_name'
+    assert helper(tmp_path, BENCH, script).stdout == "haos-template-20261222053000\n"
+
+
+def test_haos_template_id_takes_the_lowest_free(tmp_path: Path) -> None:
+    """A new template takes the lowest id from 900 that no VM or container has."""
+    script = (
+        'qm() { [ "$2" = 900 ] || [ "$2" = 902 ]; }; pct() { [ "$2" = 901 ]; }; haos_template_id'
+    )
+    assert helper(tmp_path, BENCH, script).stdout == "903\n"
+
+
+def test_haos_template_id_leaves_the_sessions_haos_ids(tmp_path: Path) -> None:
+    """A template takes no id a session's HAOS VM may get, from LAB_HAOS_FIRST_ID + 1 on."""
+    bench = f"{BENCH}LAB_HAOS_FIRST_ID=899\n"
+    script = "qm() { false; }; pct() { false; }; haos_template_id"
+    assert helper(tmp_path, bench, script).stdout == "916\n"
+
+
+def test_haos_template_id_none_free(tmp_path: Path) -> None:
+    """With every id up to 999 taken there is no id for a template."""
+    result = helper(tmp_path, BENCH, "qm() { true; }; haos_template_id")
+    assert result.returncode == 1
+    assert "no free id from 900 to 999" in result.stderr
+
+
 def test_haos_esphome(tmp_path: Path) -> None:
     """ESPHome devices for the HAOS template go by address or hostname, apart by spaces."""
     bench = f"{BENCH}LAB_HAOS_ESPHOME='10.50.0.86 ha-voice-8mb-7e955c.local'\n"
