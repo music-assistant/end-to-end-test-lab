@@ -45,7 +45,8 @@ vmid=$(haos_template_id)
 created=0
 # a refresh that does not finish, or finds nothing to update, goes, with the memory it holds
 cleanup() {
-  if ((created)) && ! grep -qs '^template: 1' "/etc/pve/qemu-server/$vmid.conf"; then
+  local conf="/etc/pve/qemu-server/$vmid.conf"
+  if ((created)) && [ -e "$conf" ] && ! grep -qs '^template: 1' "$conf"; then
     qm stop "$vmid" >/dev/null 2>&1 || true
     qm destroy "$vmid" --purge >/dev/null 2>&1 || true
   fi
@@ -83,4 +84,9 @@ qm template "$vmid"
 echo "HAOS template $vmid ready, from $template"
 echo "  was: ${made_with:-not recorded}"
 echo "  now: $now_with"
+# the older templates go only for one that sorts as the newest
+if [ "$(haos_templates | tail -1)" != "$vmid" ]; then
+  echo "HAOS template $vmid does not sort as the newest by its name; kept the others" >&2
+  exit 1
+fi
 retire_haos_templates
