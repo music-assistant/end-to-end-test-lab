@@ -62,7 +62,7 @@ def plan(
     elif gate_areas:
         domains = ",".join(_domains(listed))
         purpose = areas.purpose("gate", ref, ",".join(gate_areas), domains, keep=keep)
-        roles = _with_core(listed) if listed else areas.gate_roles(gate_areas)
+        roles = _narrowed(listed, gate_areas) if listed else areas.gate_roles(gate_areas)
         # --providers picks only the players, so a narrowed run keeps the areas' audio source
         roles = areas.with_source(roles, gate_areas)
         marker = areas.gate_expression(gate_areas)
@@ -167,6 +167,12 @@ def _by_protocol(passes: tuple[tuple[str, str], ...]) -> dict[str, tuple[str, ..
     for device_id, protocol in sorted(passes, key=lambda p: (p[1], p[0])):
         devices.setdefault(protocol, []).append(device_id)
     return {protocol: tuple(ids) for protocol, ids in devices.items()}
+
+
+def _narrowed(listed: tuple[str, ...], gate_areas: tuple[str, ...]) -> tuple[str, ...]:
+    """Return core's role and the journey areas' roles ahead of `listed`."""
+    journeys = tuple(area for area in gate_areas if area in areas.JOURNEY_AREAS)
+    return tuple(dict.fromkeys((*areas.gate_roles(journeys), *listed)))
 
 
 def _with_core(roles: tuple[str, ...]) -> tuple[str, ...]:

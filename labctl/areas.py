@@ -20,6 +20,9 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     # no player: the tag test set only reads files
     "tags": (),
 }
+# areas whose one journey runs on core's role, with the area's other roles as its partners; a gate
+# narrowed by --providers keeps core's role, so it boots these areas whole
+JOURNEY_AREAS = ("players", "bridge")
 # MA provider domain per virtual player kind; --providers takes the domain or the kind
 PLAYER_DOMAINS = {
     "sendspin": "sendspin",
