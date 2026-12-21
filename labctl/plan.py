@@ -60,12 +60,13 @@ def plan(
         purpose = areas.purpose("all", ref, keep=keep)
         specs.append(RunSpec("all", purpose, areas.all_roles(), "gate", everything, rerun=True))
     elif gate_areas:
-        domains = ",".join(_domains(listed))
-        purpose = areas.purpose("gate", ref, ",".join(gate_areas), domains, keep=keep)
+        domains = _domains(listed)
+        purpose = areas.purpose("gate", ref, ",".join(gate_areas), ",".join(domains), keep=keep)
         roles = _narrowed(listed, gate_areas) if listed else areas.gate_roles(gate_areas)
         # --providers picks only the players, so a narrowed run keeps the areas' audio source
         roles = areas.with_source(roles, gate_areas)
-        marker = areas.gate_expression(gate_areas)
+        # most areas run on fixed roles, so the listed players get their own journeys
+        marker = areas.gate_expression(gate_areas, domains)
         specs.append(RunSpec("gate", purpose, roles, marker, gate_areas, rerun=True))
     elif selected.passes:
         # without virtual roles only the bench scenarios have a player to run on
