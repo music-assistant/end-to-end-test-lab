@@ -340,13 +340,15 @@ Devices bootstrap at volume 2 and the volume checks stay at 3 or below, then set
 - `bench_heard` (`test_heard` in `test_play_stop.py`, on every leased device the run records, by
   its own `capture` or else by its `input`; see Listening in the runbook): unmuted at volume 5,
   with `a2t4` queued twice so the queue still plays through the silence check when it ignores the
-  stop, the recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): a window of 4096 samples
-  whose level at the tone stands 15 dB above the median of the spectrum within 250 Hz of it. Over
-  the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`, `prominence_db`).
-  After the stop, still at volume 5, nothing of it is heard later than 5 s on, over 7 s
-  (`silent_s`); then the volume goes back to 2. On a home theater set, the captures of its members
-  that the run records, its TV's HDMI, hear nothing of the tone from the play until 3 s after it
-  was first heard: no window stands 15 dB out (`prominence_db_<name>`, the loudest). A device the
+  stop, the recording hears `a2t4` (1324 Hz) within 20 s of the play (`heard_s`): 6 windows of
+  4096 samples in a row (0.51 s) whose level at the tone stands 15 dB above the median of the
+  spectrum within 250 Hz of it, longer than a sound of the room stands out there (see Listening in
+  the runbook). Over the 3 s after, the tone stands at least 15 dB out in the median (`heard_db`,
+  `prominence_db`). After the stop, still at volume 5, it is not heard so later than 5 s on, over
+  7 s (`silent_s`, the last window of the last such row); then the volume goes back to 2. On a home
+  theater set, the captures of its members that the run records, its TV's HDMI, hear nothing of
+  the tone from the play until 3 s after it was first heard: no single window stands 15 dB out
+  (`prominence_db_<name>`, the loudest), as a digital capture hears no room. A device the
   run does not record skips the test; a recording that is missing, stopped or wrote nothing for 2 s
   fails it (`no recording <name>`).
 - `source_released` (`scenarios/checks/sources.py`; `test_source_released` in `test_sources.py`,

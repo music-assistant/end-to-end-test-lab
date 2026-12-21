@@ -7,7 +7,7 @@ import contextlib
 import dataclasses
 import statistics
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING
 
 import pytest
@@ -136,8 +136,11 @@ LISTEN_TONES = (HEARD_TONE, HEARD_TONE)
 # at DEVICE_VOLUME the temporary USB room microphone heard a device as little as 1 dB above
 # HEARD_DB, at 5 over 6 dB; see docs/players.md
 HEARD_VOLUME = 5
-# a tone this far above the noise around its frequency is heard; noise alone stayed under 11 dB
+# a tone this far above the noise around its frequency for HEARD_ROW windows in a row is heard
 HEARD_DB = 15.0
+# 0.51 s at 48 kHz; on the room microphone, sounds of the room stood HEARD_DB out at the tone's
+# frequency for at most 4 windows in a row (24 runs, 2026-12-15 to 21), a device's tone for seconds
+HEARD_ROW = 6
 # listened to after the tone was first heard, for its level
 HEARD_HOLD_S = 3.0
 # a stopped device falls silent within SILENT_WITHIN_S and stays so for SILENT_MIN_S after
@@ -650,14 +653,16 @@ async def bench_heard(
     try:
         await _listen_volume(ctx, queue_id)
         started = await _play(ctx, queue_id, LISTEN_TONES, ())
-        await _hears(ctx, recording, started, silent_on)
+        heard = await _hears(ctx, recording, started, silent_on)
         stopped = time.time()
         await _stop(ctx, queue_id)
         # still at the listening volume, so a device that ignored the stop stays audible
         with ctx.step("silent_after_stop"):
             end = stopped + SILENT_WITHIN_S + SILENT_MIN_S
-            windows = await _heard_within(ctx, recording, freq_hz, stopped, end)
-            last = max((w.t0 for w in windows if w.prominence >= HEARD_DB), default=stopped)
+            # from when it was first heard, so the row the tone played in up to the stop is whole
+            windows = await _heard_within(ctx, recording, freq_hz, heard, end)
+            last = last_heard(windows)
+            last = stopped if last is None else last
             ctx.record_property("silent_s", round(max(last - stopped, 0.0), 2))
             assert last < stopped + SILENT_WITHIN_S, (
                 f"{recording} still heard the tone {last - stopped:.1f} s after stop"
@@ -940,21 +945,58 @@ async def _hears(
     return heard
 
 
+def held(windows: Sequence[Narrowband]) -> list[float]:
+    """Return how far the tone stood out of the noise over HEARD_ROW windows from each window on.
+
+    In dB, the least of those windows; the tone is heard where that is HEARD_DB or more. The last
+    HEARD_ROW - 1 windows, which have too few after them, get none.
+    """
+    return [
+        min(w.prominence for w in windows[i : i + HEARD_ROW])
+        for i in range(len(windows) - HEARD_ROW + 1)
+    ]
+
+
+def first_heard(windows: Sequence[Narrowband]) -> float | None:
+    """Return when `windows` first hear the tone: the start of the first row it is heard in."""
+    levels = held(windows)
+    return next(
+        (w.t0 for w, level in zip(windows, levels, strict=False) if level >= HEARD_DB), None
+    )
+
+
+def last_heard(windows: Sequence[Narrowband]) -> float | None:
+    """Return when `windows` last hear the tone: the start of the last window of its last row."""
+    rows = [i for i, level in enumerate(held(windows)) if level >= HEARD_DB]
+    return windows[rows[-1] + HEARD_ROW - 1].t0 if rows else None
+
+
 async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since: float) -> float:
     """Wait until `recording` hears `freq_hz` after `since`; return the time it was first heard."""
     deadline = since + START_TIMEOUT_S
     while True:
         capture = _recorded(ctx, recording, since)
-        windows = [w for w in capture.narrowband(freq_hz) if since <= w.t0 <= deadline]
-        heard = next((w.t0 for w in windows if w.prominence >= HEARD_DB), None)
-        if heard is not None:
+        window_s = WINDOW / capture.rate
+        # a row that starts by the deadline ends up to HEARD_ROW - 1 windows after it
+        until = deadline + (HEARD_ROW - 1) * window_s
+        windows = [w for w in capture.narrowband(freq_hz) if since <= w.t0 <= until]
+        heard = first_heard(windows)
+        if heard is not None and heard <= deadline:
             return heard
-        # once the recording covers every window that starts by the deadline
-        if capture.written > deadline + WINDOW / capture.rate:
-            loudest = max((w.prominence for w in windows), default=0.0)
+        # once the recording covers every row that starts by the deadline
+        if capture.written > until + window_s:
+            loudest = max(
+                (
+                    level
+                    for w, level in zip(windows, held(windows), strict=False)
+                    if w.t0 <= deadline
+                ),
+                default=0.0,
+            )
             msg = (
                 f"{recording} did not hear the tone within {START_TIMEOUT_S:.0f} s of the play:"
-                f" at most {loudest:.1f} dB above the noise around it, under {HEARD_DB:.0f} dB"
+                f" at most {loudest:.1f} dB above the noise around it over {HEARD_ROW} windows"
+                f" in a row, under {HEARD_DB:.0f} dB"
             )
             raise AssertionError(msg)
         await asyncio.sleep(POLL_S)
