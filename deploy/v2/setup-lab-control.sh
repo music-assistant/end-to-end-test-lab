@@ -114,9 +114,12 @@ install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-session" /usr/local/sbin/lab-
 install -d -m 755 /etc/lab
 [ -f /etc/lab/devices ] || cat > /etc/lab/devices <<'EOF'
 # Bench hardware a session's container gets for a resource name it holds: <name> <path>, with the
-# stable path on this host. A name without a line, such as a network speaker, gets nothing.
+# stable path on this host, a line per device. A name without a line, such as a network speaker,
+# gets nothing.
 # audio /dev/snd/by-id/usb-BEHRINGER_UMC1820-00
 # device:voicepe-1 /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-if00
+# device:appletv-1 /dev/snd/by-id/usb-MACROSILICON_UGREEN_25854-02
+# device:appletv-1 /dev/v4l/by-id/usb-MACROSILICON_UGREEN_25854-video-index0
 EOF
 host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
 grep -qF "$host_key" /root/.ssh/authorized_keys \

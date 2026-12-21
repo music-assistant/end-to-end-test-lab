@@ -1,4 +1,4 @@
-"""The host's lab-session helper: its bench config and the addresses it gives a session."""
+"""The host's lab-session helper: its bench config, and the addresses and devices of a session."""
 
 import subprocess
 from pathlib import Path
@@ -150,3 +150,86 @@ def test_haos_esphome(tmp_path: Path) -> None:
     bench = f"{BENCH}LAB_HAOS_ESPHOME='10.50.0.86 ha-voice-8mb-7e955c.local'\n"
     result = helper(tmp_path, bench, "echo $LAB_HAOS_ESPHOME")
     assert result.stdout == "10.50.0.86 ha-voice-8mb-7e955c.local\n"
+
+
+# links and the nodes they lead to; the sound cards have numbers no host has, so the helper finds
+# none of their pcm and hw nodes
+UMC = "/dev/snd/by-id/usb-BEHRINGER_UMC1820_AA76BBE1-00"
+GRABBER_SOUND = "/dev/snd/by-id/usb-MACROSILICON_UGREEN_25854-02"
+GRABBER_VIDEO = "/dev/v4l/by-id/usb-MACROSILICON_UGREEN_25854-video-index0"
+NODES = {
+    UMC: "/dev/snd/controlC98",
+    GRABBER_SOUND: "/dev/snd/controlC99",
+    GRABBER_VIDEO: "/dev/video0",
+    "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0": "/dev/video2",
+    "/dev/v4l/by-id/usb-UMC-video-index0": "/dev/snd/controlC98",
+}
+
+
+def add_devices(tmp_path: Path, devices: str, *names: str) -> subprocess.CompletedProcess[str]:
+    """Run `add_devices` for `names` with DEVICES `devices`; print `devices` and `environment`."""
+    devices_file = tmp_path / "devices"
+    devices_file.write_text(devices)
+    cases = "".join(f"'{link}') echo {node} ;; " for link, node in NODES.items())
+    script = (
+        f'DEVICES="{devices_file}"; devices=(); environment=()\n'
+        f'device_node() {{ case "$1" in {cases}*) return 1 ;; esac; }}\n'
+        f"for name in {' '.join(names)}; do add_devices $name; done\n"
+        'echo "${devices[*]:-}"; echo "${environment[*]:-}"'
+    )
+    return helper(tmp_path, BENCH, script)
+
+
+def test_devices_of_a_session(tmp_path: Path) -> None:
+    """Every line of a name brings its hardware, each node once; a video device names its node."""
+    devices = (
+        f"audio {UMC}\n"
+        f"device:appletv-1 {GRABBER_SOUND}\n"
+        f"device:appletv-1 {GRABBER_VIDEO}\n"
+        "# device:appletv-1 /dev/v4l/by-id/usb-other-video-index0\n"
+    )
+    result = add_devices(tmp_path, devices, "audio", "device:appletv-1", "device:sonos-1")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "/dev/snd/controlC98,gid=29,mode=0660 /dev/snd/timer,gid=29,mode=0660"
+        " /dev/snd/controlC99,gid=29,mode=0660 /dev/video0,gid=44,mode=0660",
+        "LAB_VIDEO_APPLETV_1=/dev/video0",
+    ]
+
+
+def test_video_device_by_path(tmp_path: Path) -> None:
+    """A video device's /dev/v4l/by-path link passes too, with the video group."""
+    link = "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0"
+    result = add_devices(tmp_path, f"device:tv-2 {link}\n", "device:tv-2")
+    assert result.stdout.splitlines() == [
+        "/dev/video2,gid=44,mode=0660",
+        "LAB_VIDEO_TV_2=/dev/video2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("devices", "error"),
+    [
+        (
+            f"device:appletv-1 {GRABBER_VIDEO}\n"
+            "device:appletv-1 /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0\n",
+            "device:appletv-1 has more than one video device",
+        ),
+        (f"audio {GRABBER_VIDEO}\n", "a video device needs a device:<id>, not audio"),
+        (
+            "device:appletv-1 /dev/v4l/by-id/usb-UMC-video-index0\n",
+            "/dev/v4l/by-id/usb-UMC-video-index0 is not a video device",
+        ),
+        (
+            "device:appletv-1 /dev/v4l/by-id/usb-gone-video-index0\n",
+            "bad device path /dev/v4l/by-id/usb-gone-video-index0",
+        ),
+        ("device:appletv-1 /dev/v4l/by-id/../../video0\n", "bad device path"),
+        ("device:appletv-1 /dev/video0\n", "bad device path /dev/video0"),
+    ],
+)
+def test_bad_devices(tmp_path: Path, devices: str, error: str) -> None:
+    """A video device that is not one, not a device's or a second of a name is refused."""
+    result = add_devices(tmp_path, devices, "audio", "device:appletv-1")
+    assert (result.returncode, result.stdout) == (2, "")
+    assert error in result.stderr

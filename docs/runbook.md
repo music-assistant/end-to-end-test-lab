@@ -231,9 +231,21 @@ LAB_SSH_HOST=lab-<session> LAB_SRC=/opt/lab bin/lab run ...
 The container gets the bench hardware the session holds as device nodes. The bench owner maps it
 in `/etc/lab/devices` on the Proxmox host, out of reach of the sessions, one `<name> <path>` per
 line: `audio` to the audio interface's `/dev/snd/by-id/` or `/dev/snd/by-path/` link, and
-`device:<id>` to a USB serial device's `/dev/serial/by-id/` link. A name without a line, such as a
-network speaker, brings nothing. Inside, the nodes keep their host names, such as `/dev/ttyACM0`,
-not the links. `lab` reaches them through the `audio` and `dialout` groups.
+`device:<id>` to a USB serial device's `/dev/serial/by-id/` link, a sound card's link or a video
+capture device's `/dev/v4l/by-id/` or `/dev/v4l/by-path/` link. A name gets a line for each of its
+devices, a `device:<id>` at most one video device; a name without a line, such as a network
+speaker, brings nothing. On the bench, the Apple TV gets the sound and video of its HDMI capture
+card:
+
+```
+audio /dev/snd/by-id/usb-BEHRINGER_UMC1820_AA76BBE1-00
+device:appletv-1 /dev/snd/by-id/usb-MACROSILICON_UGREEN_25854-02
+device:appletv-1 /dev/v4l/by-id/usb-MACROSILICON_UGREEN_25854-video-index0
+```
+
+Inside, the nodes keep their host names, such as `/dev/ttyACM0` or `/dev/video0`, not the links,
+and `/etc/environment` gives a device's video device as `LAB_VIDEO_<ID>` (`LAB_VIDEO_APPLETV_1`).
+`lab` reaches them through the `audio`, `dialout` and `video` groups.
 
 From outside the bench, both go through the bench's Cloudflare Tunnel and Access, with your own
 login. Once:
@@ -750,6 +762,7 @@ hometheater-1 = { provider = "airplay", name = "Home Cinema", members = ["applet
 - `deviceids` are the AirPlay device ids a member announces as `deviceid` in its `_airplay._tcp` TXT records, one per speaker. The lab finds the members by them, not by address: a HomePod of a pair may change its address. The set gets those of its members, the TV first.
 - `remote` names the lab's own remote pairing with the TV, independent of the one MA uses: a JSON object with the pyatv credentials of the TV's Companion and AirPlay protocols under `companion` and `airplay`. Pair each once with pyatv, such as `atvremote --id <TV device id> --protocol companion pair`, and store the credentials it prints; pyatv's pair-setup needs `srptools` 1.0.1, connecting works with the current release. The file holds credentials: keep it in the secrets dir, mode 600. The lab names the file and its keys in errors, never a value.
 - `capture` is the ALSA capture device the TV's HDMI goes into. tvOS ignores `menu` and app launches while no HDMI sink is present, so the lab records the card's audio into nothing from a few seconds before it wakes the TV until the keys are done; without a recording the keys change nothing. A session that holds `device:appletv-1` gets the card's nodes through `/etc/lab/devices` (see Sessions). A TV on a display needs no `capture`.
+- To see the TV's screen, `lab hw screenshot appletv-1` in a session that holds `device:appletv-1` writes one frame of the card's picture as a JPEG and prints its path: `appletv-1-<UTC time>.jpg` in the current directory, or `--out <file>`. It needs the card's video device in `/etc/lab/devices` (see Sessions).
 - The set has no lease name of its own. A run of the set leases its members, starts its server with their pairings and powers their sockets. It runs the bench scenarios once, over `airplay`, on the one player `name`. `devices` and `devices:<domain>` never select the set, and a run of the set next to one of its members is refused.
 
 Next to the bench scenarios, `scenarios/bench/test_apple.py` checks what the server promises for each setup: the pair and the set are each one multi-channel player with a stereo layout, and no other player has the AirPlay protocol of one of their `deviceids`; the Apple TV, alone or as the set, powers off on command and wakes when it is played to; and the set on "Play on HomePods only" has no power control and plays, and plays on with power control back when the option goes off. Each test skips on the setups and devices it does not cover. Where the run records what hears the device (see Listening), they listen too: the Apple TV's wake has to come out of its HDMI, the set's wake and its play on HomePods only have to be heard on the set's `input` with the TV's HDMI silent, and the play after a power loss has to be heard.
@@ -780,7 +793,7 @@ lab hw uncouple hometheater-1
 
 A lab left coupled: book all members, run `lab hw uncouple hometheater-1` and check `lab hw status`. A `recording hw:... failed` error means the session cannot record the capture card (`arecord -l` lists it); nothing toggles until it is back. The card can hang off USB: `lsusb` on the bench host then lacks `2b89:5854` and `dmesg` shows errors -71, -110 and -62 for its port. A port reset does not bring it back, a replug on the bench host does. A HomePod can drop off the network after an uncouple, with no ping and no TXT record, which `lab hw status` does not count against uncoupled. `lab hw power-cycle homepods-1` brings it back; on the bench that also cuts socket 4, and with it the TV and three other devices.
 
-A tvOS update can move the rows of Settings. Automatic updates are off on the bench TV, so this happens only when the bench owner updates it. The key path is `TOGGLE` in `labctl/hometheater.py`, recorded on `TVOS_VERSION`. Each step in Settings first presses `up` past the top of its list and then `down` to its row, so it does not depend on where the focus was left. After an update, count the rows again on a display, update the steps and `TVOS_VERSION`, and check both directions with `lab hw couple` and `lab hw uncouple`. The first step picks the leftmost profile on the profile picker the TV shows after a longer standby; on the Home screen it opens a splash that the next step covers. Never start with `menu` or `home`: on the picker they start a screensaver that nothing dismisses.
+A tvOS update can move the rows of Settings. Automatic updates are off on the bench TV, so this happens only when the bench owner updates it. The key path is `TOGGLE` in `labctl/hometheater.py`, recorded on `TVOS_VERSION`. Each step in Settings first presses `up` past the top of its list and then `down` to its row, so it does not depend on where the focus was left. After an update, count the rows again on a display or with `lab hw screenshot appletv-1`, update the steps and `TVOS_VERSION`, and check both directions with `lab hw couple` and `lab hw uncouple`. The first step picks the leftmost profile on the profile picker the TV shows after a longer standby; on the Home screen it opens a splash that the next step covers. Never start with `menu` or `home`: on the picker they start a screensaver that nothing dismisses.
 
 To reproduce a user's setup:
 

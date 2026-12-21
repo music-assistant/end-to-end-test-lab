@@ -31,6 +31,7 @@ from labctl import (
     pairing,
     refs,
     runs,
+    screen,
     seed,
 )
 from labctl.analyze import Manifest
@@ -433,6 +434,19 @@ def hw_couple(config: LabConfig, set_id: str) -> None:
 def hw_uncouple(config: LabConfig, set_id: str) -> None:
     """Uncouple a home theater set of this session: the TV plays on its own speakers again."""
     _ensure_set(config, set_id, coupled=False)
+
+
+@hw_group.command("screenshot")
+@click.argument("device")
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="JPEG to write; default <device>-<UTC time>.jpg in the current directory.",
+)
+def hw_screenshot(device: str, out: Path | None) -> None:
+    """Take a screenshot of a device of this session, from the capture card its HDMI goes into."""
+    with _cli_errors():
+        click.echo(screen.screenshot(device, out))
 
 
 @cli.group("haos")
