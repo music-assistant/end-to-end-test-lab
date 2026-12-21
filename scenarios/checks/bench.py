@@ -976,13 +976,23 @@ async def _until_heard(ctx: CheckContext, recording: str, freq_hz: float, since:
     deadline = since + START_TIMEOUT_S
     while True:
         capture = _recorded(ctx, recording, since)
-        windows = [w for w in capture.narrowband(freq_hz) if since <= w.t0 <= deadline]
+        window_s = WINDOW / capture.rate
+        # a row that starts by the deadline ends up to HEARD_ROW - 1 windows after it
+        until = deadline + (HEARD_ROW - 1) * window_s
+        windows = [w for w in capture.narrowband(freq_hz) if since <= w.t0 <= until]
         heard = first_heard(windows)
-        if heard is not None:
+        if heard is not None and heard <= deadline:
             return heard
-        # once the recording covers every window that starts by the deadline
-        if capture.written > deadline + WINDOW / capture.rate:
-            loudest = max(held(windows), default=0.0)
+        # once the recording covers every row that starts by the deadline
+        if capture.written > until + window_s:
+            loudest = max(
+                (
+                    level
+                    for w, level in zip(windows, held(windows), strict=False)
+                    if w.t0 <= deadline
+                ),
+                default=0.0,
+            )
             msg = (
                 f"{recording} did not hear the tone within {START_TIMEOUT_S:.0f} s of the play:"
                 f" at most {loudest:.1f} dB above the noise around it over {HEARD_ROW} windows"
