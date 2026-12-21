@@ -255,8 +255,10 @@ wrapper around the scheduler can come later.
 There is no whole-lab claim: a session leases only what it needs, so the queue stays short. Sessions
 run side by side when their leases do not overlap; otherwise a request waits.
 
-- **Hardware.** USB and audio devices go only into the container of the session that leased them.
-  The bench owner maps resource names to them in `/etc/lab/devices` on the host.
+- **Hardware.** USB, audio and video devices go only into the container of the session that leased
+  them. The bench owner maps resource names to them in `/etc/lab/devices` on the host. The Apple
+  TV's HDMI capture card brings its picture too: see the TV's screen with
+  `lab hw screenshot appletv-1`.
 - **Network speakers.** These cannot be fenced off that way. Another session's speakers are off limits
   by the house rules in `AGENTS.md`.
 
