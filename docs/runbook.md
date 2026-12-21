@@ -448,11 +448,18 @@ Every night at 04:30 UTC, after the MA dev app's nightly version lands at about 
 `lab-haos-template` timer on the host runs `deploy/v2/refresh-haos-template.sh`: a full clone of
 the newest template boots on the lab network, and `setup-haos.py --update` installs the updates
 Supervisor offers, in its order: Supervisor, Home Assistant Core, HAOS and the dev app, each
-waited for until its new version reports, through Core's restart and HAOS's reboot. The clone then
-becomes the newest template, with the owner, password and token it had, so the token in the file
-and running clones of the older template keep working. With nothing to update the clone goes; a
-refresh that fails leaves the template as it was. `journalctl -u lab-haos-template` shows the
-updates of the last night; `systemctl start lab-haos-template` runs one now.
+waited for until its new version runs, through Core's restart and, for HAOS, which Supervisor
+installs in the other boot slot, a reboot into it. The clone then becomes the newest template,
+with the owner, password and token it had, so the token in the file and running clones of the
+older template keep working.
+
+- The template's description records the versions it was made with. A refresh that ends with the
+  same versions drops its clone; Supervisor updating itself as the clone starts counts as a
+  change. A template from `make-haos-template.sh` records none, so its first refresh replaces it.
+- The refresh's VM comes on top of the bench's budget of one HAOS VM next to sessions, so it waits
+  for the next night when the host has less than `LAB_HAOS_MEMORY` + 2 GB available.
+- A refresh that fails leaves the template as it was. `journalctl -u lab-haos-template` shows the
+  last night's; `systemctl start lab-haos-template` runs one now.
 - The build installs `python3-websocket` on the host if it is missing.
 
 ## Account sets

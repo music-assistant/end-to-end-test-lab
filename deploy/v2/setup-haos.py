@@ -11,8 +11,10 @@ from the key file, which every clone shares. make-haos-template.sh runs this on 
 which needs python3-websocket.
 
 With --update, it installs the updates Supervisor offers for itself, Home Assistant Core, HAOS and
-the dev app on an onboarded HAOS, as the owner with the token in the file, and prints one line per
-update: refresh-haos-template.sh runs it on a clone of the template.
+the dev app on an onboarded HAOS, as the owner with the token in the file, logs each one, and
+prints `<part> <version>` for each part once done: refresh-haos-template.sh runs it on a clone of
+the template and compares that with what the template was made with, so an update Supervisor made
+of itself as it started counts too.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +44,8 @@ UPDATE_TIMEOUT_S = 1800.0
 CALL_TIMEOUT_S = 120.0
 POLL_S = 10.0
 # what --update brings up to date, in Supervisor's order: Core and HAOS need a current Supervisor;
-# Core's and the app's update go on in Supervisor's background, the others return when done
+# Core's and the app's update go on in Supervisor's background, the others return when done, and
+# HAOS's runs after a reboot
 IN_BACKGROUND = {"backup": False, "background": True}
 PARTS = (
     ("Supervisor", "/supervisor/info", "/supervisor/update", None),
@@ -142,26 +146,63 @@ def main() -> None:
 
 
 def update(url: str, access_token: str) -> None:
-    """Install every update Supervisor offers, in PARTS' order, and print each one."""
+    """Install every update Supervisor offers, in PARTS' order; print each part's version after."""
     _reload(url, access_token)
+    versions = []
     for name, info_endpoint, update_endpoint, data in PARTS:
         ha, info = _running(url, access_token, info_endpoint)
+        new = info["version_latest"] if info.get("update_available") else None
         try:
-            if not info.get("update_available"):
-                _log(f"{name} {info['version']} is current")
-                continue
-            old, new = info["version"], info["version_latest"]
-            _log(f"updating {name} {old} to {new}")
-            try:
-                ha.supervisor("post", update_endpoint, data, timeout=None)
-            except (OSError, websocket.WebSocketException, SystemExit) as err:
-                # Supervisor restarts and HAOS reboots under the call, which Supervisor shields,
-                # and a call past CALL_TIMEOUT_S goes on there: the version tells how it went
-                _log(f"the update call ended with {err!r}")
+            if new is not None:
+                _log(f"updating {name} {_version(name, info)} to {new}")
+                try:
+                    ha.supervisor("post", update_endpoint, data, timeout=None)
+                except (OSError, websocket.WebSocketException, SystemExit) as err:
+                    # Supervisor restarts under the call, which it shields, and a call past
+                    # CALL_TIMEOUT_S goes on there: the version tells how it went
+                    _log(f"the update call ended with {err!r}")
         finally:
             ha.close()
-        _running(url, access_token, info_endpoint, new)[0].close()
-        print(f"{name} {old} -> {new}", flush=True)
+        if new is not None:
+            if name == "HAOS":
+                _reboot_into(url, access_token, new)
+            ha, info = _running(url, access_token, info_endpoint, _runs(name, new))
+            ha.close()
+        _log(f"{name} {_version(name, info)}")
+        versions.append(f"{name} {_version(name, info)}")
+    print("\n".join(versions), flush=True)
+
+
+def _version(name: str, info: dict[str, Any]) -> str:
+    """Return the version of a part that runs: HAOS's is its booted slot's, not one to boot into."""
+    if name == "HAOS":
+        slot = info.get("boot_slots", {}).get(info.get("boot"), {})
+        if slot.get("version"):
+            return str(slot["version"])
+    return str(info["version"])
+
+
+def _runs(name: str, version: str) -> Callable[[dict[str, Any]], bool]:
+    """Return whether a part's info says it runs `version`."""
+    return lambda info: _version(name, info) == version
+
+
+def _reboot_into(url: str, access_token: str, version: str) -> None:
+    """Reboot HAOS into `version` once Supervisor has installed it in the other boot slot."""
+
+    def installed(info: dict[str, Any]) -> bool:
+        return version in (info.get("version_pending"), _version("HAOS", info))
+
+    ha, info = _running(url, access_token, "/os/info", installed)
+    try:
+        if _version("HAOS", info) != version:
+            _log(f"rebooting into HAOS {version}")
+            ha.supervisor("post", "/host/reboot", timeout=CALL_TIMEOUT_S)
+    except (OSError, websocket.WebSocketException, SystemExit) as err:
+        # the reboot takes the connection with it
+        _log(f"the reboot call ended with {err!r}")
+    finally:
+        ha.close()
 
 
 def _reload(url: str, access_token: str) -> None:
@@ -186,9 +227,12 @@ def _reload(url: str, access_token: str) -> None:
 
 
 def _running(
-    url: str, access_token: str, info_endpoint: str = "/info", version: str | None = None
+    url: str,
+    access_token: str,
+    info_endpoint: str = "/info",
+    done: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[HomeAssistant, dict[str, Any]]:
-    """Wait until Supervisor runs and `info_endpoint` answers, with `version` if given.
+    """Wait until Supervisor runs and `info_endpoint` answers, with an answer `done` takes if given.
 
     Return a fresh connection and the answer. Core answers before its Supervisor integration is
     up, and Supervisor refuses updates while it starts up; Supervisor restarts, Core restarts and
@@ -200,14 +244,13 @@ def _running(
         try:
             if ha.supervisor("get", "/info").get("state", "running") == "running":
                 info: dict[str, Any] = ha.supervisor("get", info_endpoint)
-                if version is None or info["version"] == version:
+                if done is None or done(info):
                     return ha, info
         except (OSError, websocket.WebSocketException, SystemExit):
             pass
         ha.close()
         if time.monotonic() > deadline:
-            wanted = "answer" if version is None else f"report {version}"
-            msg = f"{info_endpoint} did not {wanted} within {UPDATE_TIMEOUT_S:.0f} s"
+            msg = f"{info_endpoint} did not answer as it should within {UPDATE_TIMEOUT_S:.0f} s"
             raise SystemExit(msg)
         time.sleep(POLL_S)
 

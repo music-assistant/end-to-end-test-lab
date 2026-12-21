@@ -8,6 +8,8 @@
 # runs this every night, after the dev app's nightly; make-haos-template.sh builds a template
 # anew, with a new token.
 # The bench config, /etc/lab/bench.env, gives the lab network and LAB_HAOS_MEMORY, as for the build.
+# The template records in its description the versions it was made with; one from
+# make-haos-template.sh has none, so its first refresh makes a new template either way.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +17,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lab-session"
 read_bench
 SECRETS=/srv/lab/secrets
+# room left for the bench besides the refresh's VM: the budget holds one HAOS VM next to sessions,
+# and a session's HAOS clone may be up
+HEADROOM_MB=2048
 # one build or refresh of the HAOS template at a time
 exec 9>/run/lock/lab-haos-template.lock
 flock -n 9 || { echo "a HAOS template build or refresh runs already" >&2; exit 1; }
@@ -28,6 +33,12 @@ fi
   || { echo "no $SECRETS/haos-token for HAOS template $template" >&2; exit 1; }
 python3 -c 'import websocket' 2>/dev/null \
   || DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-websocket >/dev/null
+need=$((LAB_HAOS_MEMORY + HEADROOM_MB))
+free=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+if ((free < need)); then
+  echo "$free MB free, under the $need MB a refresh needs; the next night tries again"
+  exit 0
+fi
 
 vmid=$(haos_template_id)
 
@@ -57,16 +68,19 @@ for _ in $(seq 120); do
 done
 [ -n "$ip" ] || { echo "VM $vmid got no address on the lab network" >&2; exit 1; }
 echo "at $ip; updating it"
-updates=$(python3 -I "$HERE/setup-haos.py" --update "$ip" "$SECRETS/haos-token")
-if [ -z "$updates" ]; then
-  echo "HAOS template $template is up to date"
+versions=$(python3 -I "$HERE/setup-haos.py" --update "$ip" "$SECRETS/haos-token")
+now_with="${versions//$'\n'/, }"
+made_with=$(qm config "$template" | sed -n 's/^description: //p')
+if [ "$now_with" = "$made_with" ]; then
+  echo "HAOS template $template is up to date: $now_with"
   retire_haos_templates
   exit 0
 fi
 
 qm shutdown "$vmid" --timeout 300
-qm set "$vmid" --tags lab-v2,haos-template >/dev/null
+qm set "$vmid" --tags lab-v2,haos-template --description "$now_with" >/dev/null
 qm template "$vmid"
-echo "HAOS template $vmid ready, from $template with:"
-echo "  ${updates//$'\n'/$'\n'  }"
+echo "HAOS template $vmid ready, from $template"
+echo "  was: ${made_with:-not recorded}"
+echo "  now: $now_with"
 retire_haos_templates
