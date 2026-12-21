@@ -430,10 +430,12 @@ boot downloads Home Assistant Core, and the install builds the app's image.
 - The owner's password is in `/srv/lab/secrets/haos-password`, kept across builds, and the token
   in `/srv/lab/secrets/haos-token`, both readable by `lab` only. Each build makes a new token, so a
   clone of an older template no longer takes the one in the file; a refresh keeps it.
-- A template takes the lowest free VM id from 900 to 999, and its name carries the minute it was
-  built (`haos-template-<YYYYMMDDHHMM>`): the newest by that name is the one sessions clone.
-- An older template goes once no clone uses it, else at the next build or refresh. A build that
-  fails removes its VM. One build or refresh runs at a time.
+- A template takes the lowest free VM id from 900 to 999 that no session's HAOS VM may take, and
+  its name carries the second it was built, in UTC (`haos-template-<YYYYMMDDHHMMSS>`): the newest
+  by that name is the one sessions clone.
+- An older template goes once no clone uses it, else at the next build or refresh, which also
+  waits for a session's clone being made of it. A build that fails removes its VM. One build or
+  refresh runs at a time.
 - The VM's memory is `LAB_HAOS_MEMORY` in the bench config, in MB (default 4096).
 - `LAB_HAOS_ESPHOME` in the bench config lists ESPHome devices, such as a Voice PE, by address or
   hostname. The build gives each an encryption key of its own, saved in

@@ -3,9 +3,10 @@
 # updates Supervisor offers for itself, Home Assistant Core, HAOS and the MA dev app (through
 # setup-haos.py --update) and becomes the newest template. The owner, its password and its token
 # in SECRETS stay, so clones of the older template keep working; that template goes once no clone
-# uses it. With nothing to update the clone goes and the template stays. A bench without a HAOS
-# template has nothing to refresh. The lab-haos-template timer runs this every night, after the
-# dev app's nightly; make-haos-template.sh builds a template anew, with a new token.
+# uses it. With nothing to update the clone goes and the template stays; older unused ones go
+# either way. A bench without a HAOS template has nothing to refresh. The lab-haos-template timer
+# runs this every night, after the dev app's nightly; make-haos-template.sh builds a template
+# anew, with a new token.
 # The bench config, /etc/lab/bench.env, gives the lab network and LAB_HAOS_MEMORY, as for the build.
 set -euo pipefail
 
@@ -59,6 +60,7 @@ echo "at $ip; updating it"
 updates=$(python3 -I "$HERE/setup-haos.py" --update "$ip" "$SECRETS/haos-token")
 if [ -z "$updates" ]; then
   echo "HAOS template $template is up to date"
+  retire_haos_templates
   exit 0
 fi
 
@@ -67,9 +69,4 @@ qm set "$vmid" --tags lab-v2,haos-template >/dev/null
 qm template "$vmid"
 echo "HAOS template $vmid ready, from $template with:"
 echo "  ${updates//$'\n'/$'\n'  }"
-
-# a template that a clone still uses stays until the next refresh or build
-for old in $(haos_templates); do
-  [ "$old" = "$vmid" ] && continue
-  if qm destroy "$old" --purge >/dev/null 2>&1; then echo "removed HAOS template $old"; fi
-done
+retire_haos_templates

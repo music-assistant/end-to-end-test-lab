@@ -60,9 +60,9 @@ class HomeAssistant:
             f"ws://{url.removeprefix('http://')}/api/websocket", timeout=timeout
         )
         self._id = 0
-        json.loads(self._ws.recv())
+        self._recv()
         self._ws.send(json.dumps({"type": "auth", "access_token": access_token}))
-        if (reply := json.loads(self._ws.recv()))["type"] != "auth_ok":
+        if (reply := self._recv())["type"] != "auth_ok":
             msg = f"WebSocket login failed: {reply}"
             raise SystemExit(msg)
 
@@ -70,7 +70,7 @@ class HomeAssistant:
         """Send a command and return its result."""
         self._id += 1
         self._ws.send(json.dumps({"id": self._id, **message}))
-        while (reply := json.loads(self._ws.recv())).get("id") != self._id:
+        while (reply := self._recv()).get("id") != self._id:
             pass
         if not reply["success"]:
             msg = f"{message['type']} {message.get('endpoint', '')} failed: {reply['error']}"
@@ -96,6 +96,13 @@ class HomeAssistant:
     def close(self) -> None:
         """Close the connection."""
         self._ws.close()
+
+    def _recv(self) -> Any:
+        """Return the next message; Home Assistant closing the connection, as it restarts, fails."""
+        if not (data := self._ws.recv()):
+            msg = "Home Assistant closed the connection"
+            raise websocket.WebSocketConnectionClosedException(msg)
+        return json.loads(data)
 
 
 def main() -> None:
@@ -136,14 +143,10 @@ def main() -> None:
 
 def update(url: str, access_token: str) -> None:
     """Install every update Supervisor offers, in PARTS' order, and print each one."""
-    # Core answers before its Supervisor integration is up
-    ha = _updated(url, access_token, "/supervisor/info", None)
-    try:
-        # what Supervisor knows of new versions, and of the app repository's
-        ha.supervisor("post", "/reload_updates", timeout=CALL_TIMEOUT_S)
-        ha.supervisor("post", "/store/reload", timeout=CALL_TIMEOUT_S)
-        for name, info_endpoint, update_endpoint, data in PARTS:
-            info = ha.supervisor("get", info_endpoint)
+    _reload(url, access_token)
+    for name, info_endpoint, update_endpoint, data in PARTS:
+        ha, info = _running(url, access_token, info_endpoint)
+        try:
             if not info.get("update_available"):
                 _log(f"{name} {info['version']} is current")
                 continue
@@ -155,24 +158,51 @@ def update(url: str, access_token: str) -> None:
                 # Supervisor restarts and HAOS reboots under the call, which Supervisor shields,
                 # and a call past CALL_TIMEOUT_S goes on there: the version tells how it went
                 _log(f"the update call ended with {err!r}")
+        finally:
             ha.close()
-            ha = _updated(url, access_token, info_endpoint, new)
-            print(f"{name} {old} -> {new}", flush=True)
-    finally:
-        ha.close()
+        _running(url, access_token, info_endpoint, new)[0].close()
+        print(f"{name} {old} -> {new}", flush=True)
 
 
-def _updated(url: str, access_token: str, info_endpoint: str, version: str | None) -> HomeAssistant:
-    """Wait until `info_endpoint` answers, with `version` if given; return a fresh connection."""
+def _reload(url: str, access_token: str) -> None:
+    """Have Supervisor fetch what it knows of new versions, and the app repository's.
+
+    The fetch can start Supervisor's own update, which restarts it under the next call.
+    """
+    deadline = time.monotonic() + UPDATE_TIMEOUT_S
+    while True:
+        ha, _ = _running(url, access_token)
+        try:
+            ha.supervisor("post", "/reload_updates", timeout=CALL_TIMEOUT_S)
+            ha.supervisor("post", "/store/reload", timeout=CALL_TIMEOUT_S)
+            return
+        except (OSError, websocket.WebSocketException, SystemExit) as err:
+            if time.monotonic() > deadline:
+                msg = f"Supervisor did not reload its updates within {UPDATE_TIMEOUT_S:.0f} s"
+                raise SystemExit(msg) from err
+        finally:
+            ha.close()
+        time.sleep(POLL_S)
+
+
+def _running(
+    url: str, access_token: str, info_endpoint: str = "/info", version: str | None = None
+) -> tuple[HomeAssistant, dict[str, Any]]:
+    """Wait until Supervisor runs and `info_endpoint` answers, with `version` if given.
+
+    Return a fresh connection and the answer. Core answers before its Supervisor integration is
+    up, and Supervisor refuses updates while it starts up; Supervisor restarts, Core restarts and
+    HAOS reboots on the way.
+    """
     deadline = time.monotonic() + UPDATE_TIMEOUT_S
     while True:
         ha = _connected(url, access_token, deadline)
         try:
-            reported = ha.supervisor("get", info_endpoint)["version"]
-            if version is None or reported == version:
-                return ha
+            if ha.supervisor("get", "/info").get("state", "running") == "running":
+                info: dict[str, Any] = ha.supervisor("get", info_endpoint)
+                if version is None or info["version"] == version:
+                    return ha, info
         except (OSError, websocket.WebSocketException, SystemExit):
-            # Supervisor restarting, or Core still starting its integrations
             pass
         ha.close()
         if time.monotonic() > deadline:

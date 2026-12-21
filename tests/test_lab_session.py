@@ -158,9 +158,9 @@ def test_haos_templates_by_build_time(tmp_path: Path) -> None:
     confs = tmp_path / "qemu-server"
     confs.mkdir()
     _vm_conf(confs, 901, "haos-template", "haos-template;lab-v2")
-    _vm_conf(confs, 900, "haos-template-202612230530", "haos-template;lab-v2")
-    _vm_conf(confs, 902, "haos-template-202612220530", "haos-template;lab-v2")
-    _vm_conf(confs, 903, "haos-template-202612240530", "lab-v2", template=False)
+    _vm_conf(confs, 900, "haos-template-20261223053000", "haos-template;lab-v2")
+    _vm_conf(confs, 902, "haos-template-20261222053000", "haos-template;lab-v2")
+    _vm_conf(confs, 903, "haos-template-20261224053000", "lab-v2", template=False)
     _vm_conf(confs, 301, "haos-1", "haos-clone;lab-v2", template=False)
     result = helper(tmp_path, BENCH, f'QEMU_CONFS="{confs}"; haos_templates')
     assert result.stdout == "901\n902\n900\n"
@@ -172,10 +172,20 @@ def test_haos_templates_none(tmp_path: Path) -> None:
     assert (result.returncode, result.stdout) == (0, "")
 
 
+def test_haos_templates_of_one_name_by_id(tmp_path: Path) -> None:
+    """Templates of one name, as from before the build times, go by id as a number."""
+    confs = tmp_path / "qemu-server"
+    confs.mkdir()
+    _vm_conf(confs, 1000, "haos-template", "haos-template;lab-v2")
+    _vm_conf(confs, 999, "haos-template", "haos-template;lab-v2")
+    result = helper(tmp_path, BENCH, f'QEMU_CONFS="{confs}"; haos_templates')
+    assert result.stdout == "999\n1000\n"
+
+
 def test_haos_template_name_orders_by_time(tmp_path: Path) -> None:
-    """A new template's name carries the minute it was built."""
-    result = helper(tmp_path, BENCH, "date() { echo 202612220530; }; haos_template_name")
-    assert result.stdout == "haos-template-202612220530\n"
+    """A new template's name carries the second it was built, in UTC."""
+    script = 'date() { [ "$1" = -u ] && echo 20261222053000; }; haos_template_name'
+    assert helper(tmp_path, BENCH, script).stdout == "haos-template-20261222053000\n"
 
 
 def test_haos_template_id_takes_the_lowest_free(tmp_path: Path) -> None:
@@ -184,6 +194,13 @@ def test_haos_template_id_takes_the_lowest_free(tmp_path: Path) -> None:
         'qm() { [ "$2" = 900 ] || [ "$2" = 902 ]; }; pct() { [ "$2" = 901 ]; }; haos_template_id'
     )
     assert helper(tmp_path, BENCH, script).stdout == "903\n"
+
+
+def test_haos_template_id_leaves_the_sessions_haos_ids(tmp_path: Path) -> None:
+    """A template takes no id a session's HAOS VM may get, from LAB_HAOS_FIRST_ID + 1 on."""
+    bench = f"{BENCH}LAB_HAOS_FIRST_ID=899\n"
+    script = "qm() { false; }; pct() { false; }; haos_template_id"
+    assert helper(tmp_path, bench, script).stdout == "916\n"
 
 
 def test_haos_template_id_none_free(tmp_path: Path) -> None:

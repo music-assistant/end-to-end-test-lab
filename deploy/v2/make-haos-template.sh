@@ -98,9 +98,4 @@ qm set "$vmid" --tags lab-v2,haos-template >/dev/null
 qm template "$vmid"
 printf '%s\n' "$token" | secret haos-token
 echo "HAOS template $vmid ready, HAOS $version"
-
-# a template that a clone still uses stays until the next build
-for old in $(haos_templates); do
-  [ "$old" = "$vmid" ] && continue
-  if qm destroy "$old" --purge >/dev/null 2>&1; then echo "removed HAOS template $old"; fi
-done
+retire_haos_templates
