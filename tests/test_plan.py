@@ -59,6 +59,12 @@ def test_streams_with_players() -> None:
     assert spec.roles == ("slim-1", "sendspin-1", "source-1")
 
 
+def test_journeys_with_players() -> None:
+    """Listed players narrow a gate, but a journey on core's role keeps the partners it needs."""
+    [spec] = specs(Providers(kinds=("sendspin",)), gate_areas=("streams", "players"))
+    assert spec.roles == ("slim-1", "slim-2", "sendspin-1", "source-1")
+
+
 def test_players_alone() -> None:
     """Player providers alone run core plus their journeys, also with -k."""
     assert specs(Providers(kinds=("airplay",)), test_expr="next") == (
