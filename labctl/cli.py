@@ -24,6 +24,7 @@ from labctl import (
     bootstrap,
     canary,
     flakes,
+    frontend,
     haos,
     haos_session,
     hardware,
@@ -77,6 +78,11 @@ def cli(ctx: click.Context) -> None:
     is_flag=True,
     help="Add the on-demand bench scenarios, such as a device losing power; pick them with -k.",
 )
+@click.option(
+    "--frontend",
+    "frontend_ref",
+    help="Serve the frontend at this ref: main, a branch, a sha or pr/<n>; default the pinned one.",
+)
 @click.pass_obj
 def run(
     config: LabConfig,
@@ -88,6 +94,7 @@ def run(
     test_expr: str | None,
     keep: bool,
     on_demand: bool,
+    frontend_ref: str | None,
 ) -> None:
     """Run scenarios on a ref: a gate, a smoke, music, bench or the deep run, see the runbook."""
     selected = _parse_providers(config, provider_csv) if provider_csv else areas.Providers()
@@ -111,7 +118,9 @@ def run(
         _check_pairings(config, specs)
         _check_hardware(config)
     try:
-        exit_code = _run_all(config, ref, specs, test_expr, keep)
+        # built before the lease, so the build holds no slot
+        served = _prepare_frontend(config, frontend_ref) if frontend_ref else None
+        exit_code = _run_all(config, ref, specs, test_expr, keep, served)
     except subprocess.CalledProcessError as err:
         raise click.ClickException(f"{' '.join(err.cmd)} failed: {err.stderr or ''}") from err
     except (RuntimeError, OSError, BrokerError) as err:
@@ -586,17 +595,31 @@ def main() -> None:
     cli()
 
 
+def _prepare_frontend(config: LabConfig, ref: str) -> frontend.Frontend:
+    """Resolve a frontend ref and build it unless the cache has it; print which it was."""
+    started = time.monotonic()
+
+    def building(sha: str, version: str) -> None:
+        click.echo(f"frontend {ref} at {sha[:12]} ({version}): not cached, building")
+
+    served, built = frontend.prepare(config, ref, building)
+    how = f"built in {time.monotonic() - started:.0f} s" if built else "cached"
+    click.echo(f"frontend {ref} at {served.sha[:12]} ({served.version}), {how}")
+    return served
+
+
 def _run_all(
     config: LabConfig,
     ref: str,
     specs: tuple[RunSpec, ...],
     test_expr: str | None,
     keep: bool,
+    served: frontend.Frontend | None = None,
 ) -> int:
-    """Lease and run each planned run in order; return the worst exit code."""
+    """Lease and run each planned run in order, serving `served`; return the worst exit code."""
     worst = 0
     for spec in specs:
-        exit_code = _one_run(config, ref, spec, test_expr, keep)
+        exit_code = _one_run(config, ref, spec, test_expr, keep, served)
         # a set whose providers no music scenario covers collects nothing
         if spec.deep and spec.account_set is not None and exit_code == NO_TESTS_COLLECTED:
             exit_code = 0
@@ -604,7 +627,14 @@ def _run_all(
     return worst
 
 
-def _one_run(config: LabConfig, ref: str, spec: RunSpec, test_expr: str | None, keep: bool) -> int:
+def _one_run(
+    config: LabConfig,
+    ref: str,
+    spec: RunSpec,
+    test_expr: str | None,
+    keep: bool,
+    served: frontend.Frontend | None = None,
+) -> int:
     """Lease and run one planned run, with one rerun of its failures for a gate."""
     names = [account_resource(spec.account_set)] if spec.account_set else []
     names += [device_resource(device) for device in leased(config.devices, spec.devices)]
@@ -616,7 +646,9 @@ def _one_run(config: LabConfig, ref: str, spec: RunSpec, test_expr: str | None, 
         spec.purpose, ref, names, on_queued=_print_position, on_booting=_print_booting
     ) as lease:
         selection = runs.Selection(spec.marker, test_expr)
-        run, checkout, exit_code = _execute(config, lease, ref, spec, selection, keep, inputs)
+        run, checkout, exit_code = _execute(
+            config, lease, ref, spec, selection, keep, inputs, served
+        )
         # a kept run stays up as it failed, for debugging
         if spec.rerun and exit_code == 1 and not keep:
             if (run.dir / "junit.xml").exists():
@@ -634,10 +666,11 @@ def _execute(
     selection: runs.Selection,
     keep: bool,
     inputs: tuple[str, ...] = (),
+    served: frontend.Frontend | None = None,
 ) -> tuple[runs.Run, refs.Checkout, int]:
     """Check out `ref`, create a run and test it; return the run, checkout and pytest's exit."""
     started = time.monotonic()
-    run, checkout = _create_run(config, ref, spec, inputs)
+    run, checkout = _create_run(config, ref, spec, inputs, served)
     broker_lease = lease.id if spec.on_demand else None
     exit_code = _test(
         config, lease, run, checkout, spec.account_set, selection, keep, started, broker_lease
@@ -646,15 +679,23 @@ def _execute(
 
 
 def _create_run(
-    config: LabConfig, ref: str, spec: RunSpec, inputs: tuple[str, ...] = ()
+    config: LabConfig,
+    ref: str,
+    spec: RunSpec,
+    inputs: tuple[str, ...] = (),
+    served: frontend.Frontend | None = None,
 ) -> tuple[runs.Run, refs.Checkout]:
-    """Check out `ref` and create a run for `spec` that records the bench `inputs`."""
+    """Check out `ref` and create a run for `spec` that records the bench `inputs`.
+
+    With `served`, the run's server serves that frontend build.
+    """
     account_set = spec.account_set
     if account_set is not None and accounts.is_open(config, account_set):
         msg = f"account set {account_set} has a login instance, freeze it first"
         raise RuntimeError(msg)
     account_data = config.accounts[account_set] if account_set else None
     with refs.checkout(config, ref) as checkout:
+        checkout = replace(checkout, frontend=served)
         run = runs.create(
             config,
             checkout,
@@ -721,7 +762,9 @@ def _test(
     on = f", devices {','.join(run.devices)}" if run.devices else ""
     on += f" over {run.protocol}" if run.protocol else ""
     on += f", accounts {account_set}" if account_set else ""
-    click.echo(f"run {run.id}: {checkout.ref} at {checkout.sha[:12]}, roles {roles}{on}")
+    served = checkout.frontend
+    ui = f", frontend {served.ref} at {served.sha[:12]} ({served.version})" if served else ""
+    click.echo(f"run {run.id}: {checkout.ref} at {checkout.sha[:12]}{ui}, roles {roles}{on}")
     cliairplay = refs.fetch_cliairplay(checkout.worktree, config.cache_dir)
     runs.prepare_worktree(checkout.worktree, cliairplay)
     ma_image, base_digest = runs.build_ma_image(checkout.image)
@@ -738,7 +781,14 @@ def _test(
         token = accounts.token(config, account_set)
     seed.store_autoplay_off(run.data_dir)
     project = runs.render_compose(
-        run, config, checkout.worktree, ma_image, token, selection, broker_lease
+        run,
+        config,
+        checkout.worktree,
+        ma_image,
+        token,
+        selection,
+        broker_lease,
+        served.package if served else None,
     )
     runs.write_compose(run, project)
     exit_code: int | None = None

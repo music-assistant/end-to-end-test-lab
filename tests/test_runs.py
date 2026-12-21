@@ -1,6 +1,7 @@
 """Compose rendering and run summary totals."""
 
 import dataclasses
+import json
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -13,6 +14,7 @@ from labctl import runs
 from labctl.analyze import SOURCE_TONE_HZ
 from labctl.config import AudioInput, BrokerConfig, HardwareConfig, LabConfig
 from labctl.devices import Device, from_env
+from labctl.frontend import Frontend
 from labctl.refs import Checkout
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
@@ -278,6 +280,39 @@ def test_run_json_round_trip(config: LabConfig) -> None:
     runs.write_compose(run, runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE))
     loaded = runs.load(config, run.id)
     assert (loaded.areas, loaded.deep, loaded.purpose) == (("queue",), True, "gate dev queue")
+
+
+def test_frontend_build_is_served(config: LabConfig) -> None:
+    """A run on a frontend ref mounts its build where the server's entrypoint looks for it."""
+    run = runs.Run("r1", config.runs_dir / "r1", ("slim-1",))
+    package = Path("/srv/lab/cache/frontend/f00/music_assistant_frontend")
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE, frontend=package)
+    volumes = project["services"]["ma"]["volumes"]
+    assert f"{package}:/frontend/music_assistant_frontend:ro" in volumes
+    pinned = render(config, "slim")["ma"]["volumes"]
+    assert not any("/frontend" in volume for volume in pinned)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("served", "recorded"),
+    [
+        (None, None),
+        (
+            Frontend("pr/12", "f" * 40, "2.17.409-3-gfff", Path("/p")),
+            {"ref": "pr/12", "sha": "f" * 40, "version": "2.17.409-3-gfff"},
+        ),
+    ],
+)
+def test_frontend_is_recorded(
+    config: LabConfig, served: Frontend | None, recorded: dict[str, str] | None
+) -> None:
+    """run.json and summary.json record the frontend's ref, sha and version, null without one."""
+    checkout = Checkout("dev", "a" * 40, Path("/wt"), "img", served)
+    run = runs.create(config, checkout, ("slim-1",))
+    summary = runs.write_summary(run, checkout, "digest", 1.0, 0)
+    assert json.loads((run.dir / runs.RUN_META).read_text())["frontend"] == recorded
+    assert summary["frontend"] == recorded
+    assert json.loads((run.dir / "summary.json").read_text())["frontend"] == recorded
 
 
 def test_runs_mount_docker_socket(config: LabConfig, tmp_path: Path) -> None:

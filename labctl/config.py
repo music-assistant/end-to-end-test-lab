@@ -17,6 +17,8 @@ DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
 TONE_SOURCES = ("tones/generate.py", "tones/manifest.json")
 # virtual player kinds a run starts as `<kind>-<n>` roles
 PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd", "cast")
+# the frontend `lab run --frontend` builds, unless [refs] frontend_upstream names another
+FRONTEND_UPSTREAM = "https://github.com/music-assistant/frontend.git"
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,8 @@ class LabConfig:
     power: PowerConfig = field(default_factory=PowerConfig)
     # webhook the lab POSTs its notifications to, as JSON with `title` and `message`
     notify_url: str | None = None
+    # the frontend repo `lab run --frontend` builds from, see labctl/frontend.py
+    frontend_upstream: str = FRONTEND_UPSTREAM
 
     @property
     def runs_dir(self) -> Path:
@@ -125,8 +129,13 @@ class LabConfig:
 
     @property
     def cache_dir(self) -> Path:
-        """Shared caches: uv wheels, cliairplay binaries."""
+        """Shared caches: uv wheels, cliairplay binaries, frontend builds."""
         return self.root / "cache"
+
+    @property
+    def frontend_mirror(self) -> Path:
+        """Bare mirror of the frontend repo, for runs on a frontend ref."""
+        return self.root / "frontend.git"
 
     @property
     def flakes_file(self) -> Path:
@@ -187,6 +196,7 @@ def load_config(path: Path | None = None) -> LabConfig:
             boot_s=float(power.get("boot_s", PowerConfig.boot_s)),
         ),
         notify_url=raw.get("notify", {}).get("webhook_url") or None,
+        frontend_upstream=raw["refs"].get("frontend_upstream", FRONTEND_UPSTREAM),
     )
 
 

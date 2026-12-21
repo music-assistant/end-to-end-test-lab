@@ -4,9 +4,26 @@
 set -euo pipefail
 PY=/app/venv/bin/python
 PYAV_WHEELS=/usr/local/share/pyav-wheels
+# a run on a frontend ref mounts its build here
+FRONTEND=/frontend
 export UV_CACHE_DIR=/cache/uv
 # same as the official image build: keep urllib3-future out of the urllib3 namespace
 export URLLIB3_NO_OVERRIDE=1
+
+# /src is read-only, which rules out an editable install (it writes egg-info into the source).
+# The server serves whatever music_assistant_frontend imports as, so a run's frontend build goes
+# ahead of the one the venv installed from the ref's pin; mounted over that one, it would fail
+# the pin's install, which touches it.
+set_python_path() {
+    export PYTHONPATH=/src
+    if [ -d "$FRONTEND/music_assistant_frontend" ]; then
+        export PYTHONPATH="$FRONTEND:/src"
+        echo "lab: serving the frontend build in $FRONTEND/music_assistant_frontend"
+    fi
+}
+
+# sourced by the tests for its functions
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 uv pip install --python "$PY" --index-strategy unsafe-best-match \
     --no-binary urllib3-future -r /src/requirements_all.txt
@@ -28,6 +45,5 @@ if [ -n "$frontend_pin" ] && ! grep -qx "$frontend_pin" /src/requirements_all.tx
     uv pip install --python "$PY" "$frontend_pin"
 fi
 
-# /src is read-only, which rules out an editable install (it writes egg-info into the source)
-export PYTHONPATH=/src
+set_python_path
 exec /usr/local/bin/entrypoint.sh --data-dir /data --cache-dir /data/.cache
