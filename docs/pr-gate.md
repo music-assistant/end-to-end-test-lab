@@ -6,8 +6,8 @@ PR ready.
 Paths are relative to `server/music_assistant/`. Rows are matched top to bottom, the first match
 wins. A path that matches no row runs `core` only. A row with areas and a `--providers` entry is
 two runs, for example `lab run --ref pr/<n> --areas streams` and
-`lab run --ref pr/<n> --providers squeezelite`: next to `--areas`, `--providers` only picks the
-players the areas run on.
+`lab run --ref pr/<n> --providers squeezelite`: next to `--areas`, `--providers` narrows the areas
+to those players, so the areas' other roles would go untested.
 
 A device run tests a player provider on every registered device that speaks it, in one run of its
 own: `lab run --ref pr/<n> --providers devices:<domain>` pins each of those devices to that

@@ -53,6 +53,12 @@ def test_areas_with_players() -> None:
     assert (spec.purpose, spec.roles) == ("gate dev queue airplay", ("slim-1", "airplay-1"))
 
 
+def test_areas_with_players_run_their_journeys() -> None:
+    """A gate narrowed by player providers runs their journeys, so the listed players see a test."""
+    [spec] = specs(Providers(kinds=("airplay",)), gate_areas=("library",))
+    assert spec.marker == "gate and (area_core or area_library or provider_airplay)"
+
+
 def test_streams_with_players() -> None:
     """Listed players narrow a streams gate, which keeps the audio source it plays on them."""
     [spec] = specs(Providers(kinds=("sendspin",)), gate_areas=("streams",))
