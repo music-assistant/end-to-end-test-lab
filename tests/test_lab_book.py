@@ -166,13 +166,14 @@ def _module() -> ModuleType:
 
 
 async def _lab_book(home: Path, *args: str) -> asyncio.subprocess.Process:
-    """Start bin/lab-book with `home` as its home directory."""
+    """Start bin/lab-book with `home` as its home directory and no jump host of the caller's."""
+    env = {key: value for key, value in os.environ.items() if key != "LAB_JUMP"}
     return await asyncio.create_subprocess_exec(
         sys.executable,
         str(LAB_BOOK),
         *args,
         stdout=asyncio.subprocess.PIPE,
-        env={**os.environ, "HOME": str(home)},
+        env={**env, "HOME": str(home)},
     )
 
 

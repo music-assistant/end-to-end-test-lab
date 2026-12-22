@@ -191,9 +191,10 @@ LAB_RUN_START=10.50.0.128
 LAB_HAOS_MEMORY=4096
 LAB_HAOS_FIRST_ID=300
 LAB_HAOS_ESPHOME=
-# optional: the bench's hostname on its Cloudflare Tunnel, where maintainers reach the scheduler;
-# the jump host is at the same name with -ssh after the first label
-LAB_PUBLIC_HOSTNAME=lab-<bench>.music-assistant.io
+# optional: the bench's hostname on its Cloudflare Tunnel, where maintainers reach the scheduler,
+# such as lab-<bench>.music-assistant.io; the jump host is at the same name with -ssh after the
+# first label
+LAB_PUBLIC_HOSTNAME=
 ```
 
 HAOS VMs take their address from the lab network's DHCP.

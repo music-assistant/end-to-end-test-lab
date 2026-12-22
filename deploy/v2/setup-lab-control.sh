@@ -230,10 +230,12 @@ if [ -n "${LAB_PUBLIC_HOSTNAME:-}" ]; then
     *) echo "LAB_PUBLIC_HOSTNAME=$LAB_PUBLIC_HOSTNAME is not a full hostname" >&2; exit 1 ;;
   esac
   ssh_hostname="${LAB_PUBLIC_HOSTNAME%%.*}-ssh.${LAB_PUBLIC_HOSTNAME#*.}"
-  routes=$(pct exec "$CTID" -- bash -c 'new=$(cat)
+  routes=$(pct exec "$CTID" -- bash -c 'set -euo pipefail
+    new=$(cat)
     if [ "$new" = "$(cat /etc/cloudflared/config.yml 2>/dev/null)" ]; then echo unchanged; exit; fi
     install -d -m 700 /etc/cloudflared
-    printf "%s\n" "$new" > /etc/cloudflared/config.yml
+    printf "%s\n" "$new" > /etc/cloudflared/config.yml.new
+    mv /etc/cloudflared/config.yml.new /etc/cloudflared/config.yml
     echo changed' <<EOF
 # Routes of this bench's tunnel, kept here rather than in the Cloudflare dashboard.
 # A route set in the dashboard would take their place.
