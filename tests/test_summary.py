@@ -145,6 +145,51 @@ def test_failed_browser_test_names_its_files(tmp_path: Path) -> None:
     ]
 
 
+PAIR = "/src/scenarios/frontend/test_groups.py::test_leader_leaves_playing_group[pair]"
+TRIO = "/src/scenarios/frontend/test_groups.py::test_leader_leaves_playing_group[trio]"
+PROBED = "move_or_join_offer measured: shown 0x, 0.0 ms in the DOM, painted in 0 frames"
+# two browser tests that ran the offer probe, the second failed
+PROBE_JUNIT = f"""<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="3">
+<testcase classname="scenarios.frontend.test_groups" name="test_leader_leaves_playing_group[pair]">
+<properties><property name="area" value="frontend"/>
+<property name="offer_probe" value="measured"/><property name="probe" value="{PROBED}"/>
+</properties></testcase>
+<testcase classname="scenarios.frontend.test_groups" name="test_leader_leaves_playing_group[trio]">
+<properties><property name="area" value="frontend"/>
+<property name="failed_checkpoint" value="leader_leaves_playing.member_plays"/>
+<property name="probe" value="move_or_join_offer not measurable: no test ids"/>
+</properties><failure/></testcase>
+<testcase classname="scenarios.gate.test_core" name="test_core[slim-1]">
+<properties><property name="area" value="core"/></properties></testcase>
+</testsuite></testsuites>
+"""
+
+
+def test_green_with_probe(tmp_path: Path) -> None:
+    """A green run lists what each probe read, which only reports."""
+    path = tmp_path / "junit.xml"
+    path.write_text(PROBE_JUNIT.replace("</properties><failure/>", "</properties>"))
+    assert format_run(summary(0), path).splitlines() == [
+        "run r1: green (3 tests, 61 s)",
+        f"  PROBE {PAIR}  {PROBED}",
+        f"  PROBE {TRIO}  move_or_join_offer not measurable: no test ids",
+    ]
+
+
+def test_red_with_probe(tmp_path: Path) -> None:
+    """A red run lists the probes' readings after the areas, of passed and failed tests."""
+    path = tmp_path / "junit.xml"
+    path.write_text(PROBE_JUNIT)
+    assert format_run(summary(1), path).splitlines()[1:] == [
+        "area frontend: 1/2 passed",
+        f"  FAIL {TRIO}  checkpoint leader_leaves_playing.member_plays  issues -",
+        "area core: 1/1 passed",
+        f"  PROBE {PAIR}  {PROBED}",
+        f"  PROBE {TRIO}  move_or_join_offer not measurable: no test ids",
+    ]
+
+
 def test_format_runs(tmp_path: Path) -> None:
     """Newest first within range and ref; an unfinished run and a boot failure read apart."""
     runs: dict[str, tuple[str, dict[str, Any] | None]] = {

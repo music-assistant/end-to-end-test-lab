@@ -33,7 +33,7 @@ def test_frontend_is_opt_in() -> None:
     assert areas.FRONTEND_AREA not in areas.all_areas()
     assert areas.all_areas() == ("core", "queue", "streams", "players", "bridge", "library", "tags")
     assert areas.all_expression() == "gate and not (area_frontend)"
-    assert areas.gate_roles(("frontend",)) == ("slim-1", "sendspin-1")
+    assert areas.gate_roles(("frontend",)) == ("slim-1", "sendspin-1", "sendspin-2", "sendspin-3")
 
 
 def test_all_roles() -> None:

@@ -9,6 +9,7 @@ import pytest
 from playwright.async_api import Page, expect
 
 from scenarios.checks.context import step
+from scenarios.frontend.player_bar import named
 
 pytestmark = [
     pytest.mark.gate,
@@ -48,25 +49,19 @@ async def test_ui_smoke(
     with step(record_property, "ui_smoke.players_listed"):
         # Discover opens with a row of the players
         for name in names:
-            await expect(main.get_by_role("button", name=_named(name))).to_be_visible()
+            await expect(main.get_by_role("button", name=named(name))).to_be_visible()
     with step(record_property, "ui_smoke.player_selected"):
         await expect(footer).to_contain_text(re.compile("|".join(map(re.escape, names))))
         text = await footer.inner_text()
-        shown = [name for name in names if re.search(_named(name), text)]
+        shown = [name for name in names if re.search(named(name), text)]
         assert len(shown) == 1, f"the player bar shows {shown}"
         other = next(name for name in names if name != shown[0])
         # the player bar's own selector opens the list of players
-        await footer.get_by_role("button", name=_named(shown[0])).click()
+        await footer.get_by_role("button", name=named(shown[0])).click()
         players_dialog = page.get_by_role("dialog", name="Players")
-        await players_dialog.get_by_role("button", name=_named(other)).click()
+        await players_dialog.get_by_role("button", name=named(other)).click()
     with step(record_property, "ui_smoke.player_bar_follows"):
-        await expect(footer.get_by_role("button", name=_named(other))).to_be_visible()
-        await expect(footer).not_to_contain_text(_named(shown[0]))
+        await expect(footer.get_by_role("button", name=named(other))).to_be_visible()
+        await expect(footer).not_to_contain_text(named(shown[0]))
     with step(record_property, "ui_smoke.no_page_errors"):
         assert page_errors == []
-
-
-def _named(player: str) -> re.Pattern[str]:
-    """Match an accessible name or text that holds the player name `player` as a whole word."""
-    # lab-slim-1 is no part of lab-slim-10
-    return re.compile(rf"(?<![\w-]){re.escape(player)}(?![\w-])")

@@ -94,12 +94,12 @@ def test_all() -> None:
 
 
 def test_frontend_area() -> None:
-    """The opt-in frontend area runs when --areas names it, with core, on its two players."""
+    """The opt-in frontend area runs when --areas names it, with core, on its four players."""
     assert specs(gate_areas=("frontend",)) == (
         RunSpec(
             "gate",
             "gate dev frontend",
-            ("slim-1", "sendspin-1"),
+            ("slim-1", "sendspin-1", "sendspin-2", "sendspin-3"),
             "gate and (area_core or area_frontend)",
             ("frontend",),
             rerun=True,
@@ -108,9 +108,9 @@ def test_frontend_area() -> None:
 
 
 def test_frontend_area_with_players() -> None:
-    """Listed players narrow a frontend gate, which keeps the two players it switches between."""
+    """Listed players narrow a frontend gate, which keeps the players it switches and groups."""
     [spec] = specs(Providers(kinds=("airplay",)), gate_areas=("frontend",))
-    assert spec.roles == ("slim-1", "sendspin-1", "airplay-1")
+    assert spec.roles == ("slim-1", "sendspin-1", "sendspin-2", "sendspin-3", "airplay-1")
     assert spec.marker == "gate and (area_core or area_frontend or provider_airplay)"
 
 
