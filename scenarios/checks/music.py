@@ -342,6 +342,17 @@ async def spotify_connect_plays(ctx: CheckContext, role: str) -> None:
         await ctx.client.players.stop(player_id)
 
 
+def connect_device_state(listed: list[dict[str, Any]], device_id: str) -> str:
+    """Describe the Connect device and the active ones in the account's device list."""
+    device = next((entry for entry in listed if entry["id"] == device_id), None)
+    active = [entry["name"] for entry in listed if entry["is_active"]] or "none"
+    if device is None:
+        listing = "the account no longer lists the device"
+    else:
+        listing = f"the account lists the device, is_active {device['is_active']}"
+    return f"{listing}; active devices: {active}"
+
+
 async def _connect_heard(
     ctx: CheckContext, role: str, token: str, device_id: str, uri: str, suffix: str
 ) -> None:
@@ -353,12 +364,23 @@ async def _connect_heard(
 
     with ctx.step(f"plays{suffix}"):
         # the plugin plays as a source of the player, so its queue stays idle
-        await ctx.events.wait_for(
-            EventType.PLAYER_UPDATED,
-            lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
-            CONNECT_START_TIMEOUT_S,
-            since=started,
-        )
+        try:
+            await ctx.events.wait_for(
+                EventType.PLAYER_UPDATED,
+                lambda e: e.object_id == player_id and e.data.get("playback_state") == "playing",
+                CONNECT_START_TIMEOUT_S,
+                since=started,
+            )
+        except AssertionError as err:
+            # tells a play Spotify never handed to the device from one the server missed
+            try:
+                listed = await spotify_web_api.devices(token)
+            except Exception as api_err:
+                # the timeout stays the failure, whatever the lookup ran into
+                err.add_note(f"device list unavailable: {api_err!r}")
+            else:
+                err.add_note(connect_device_state(listed, device_id))
+            raise
 
     with ctx.step(f"heard{suffix}"):
         first: float | None = None
