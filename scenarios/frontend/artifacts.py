@@ -131,8 +131,7 @@ def settle(recording: Recording, kept: Path | None, run_dir: Path) -> dict[str, 
         for source, target in ((recording.screenshot, SCREENSHOT), (recording.video, VIDEO)):
             if source is not None and source.is_file():
                 _keep(recording, source, kept / target)
-        console = "".join(f"{line}\n" for line in recording.console)
-        (kept / CONSOLE).write_text(console.replace(recording.token, TOKEN_MASK))
+        _keep_console(recording, kept / CONSOLE)
         return {
             name: str((kept / file).relative_to(run_dir))
             for name, file in PROPERTIES.items()
@@ -160,6 +159,20 @@ def _keep_trace(recording: Recording, target: Path) -> None:
         recording.note(f"lab: no trace, masking it failed: {err!r}")
         return
     _keep(recording, masked, target)
+
+
+def _keep_console(recording: Recording, target: Path) -> None:
+    """Write the masked console log in the scratch directory, then keep it as `target`.
+
+    It is the file the lab notes its own failures in, so one it fails to write goes unnoted.
+    """
+    console = recording.scratch / CONSOLE
+    try:
+        lines = "".join(f"{line}\n" for line in recording.console)
+        console.write_text(lines.replace(recording.token, TOKEN_MASK))
+    except OSError:
+        return
+    _keep(recording, console, target)
 
 
 def _keep(recording: Recording, source: Path, target: Path) -> None:

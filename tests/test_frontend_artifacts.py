@@ -172,6 +172,31 @@ def test_file_that_fails_to_copy_stays_out(
     assert "lab: no video.webm: " in (kept / "console.log").read_text()
 
 
+def test_console_that_fails_to_copy_stays_out(
+    recording: artifacts.Recording, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A console log the disk has no room for is not kept half; the other files are named."""
+    copyfile = shutil.copyfile
+
+    def full_for_console(source: Path, target: Path) -> Path:
+        if Path(source).name == "console.log":
+            Path(target).write_text("half")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return copyfile(source, target)
+
+    monkeypatch.setattr(shutil, "copyfile", full_for_console)
+    kept = kept_dir(run_dir)
+
+    settled = artifacts.settle(recording, kept, run_dir)
+
+    assert set(settled) == {"browser_trace", "browser_screenshot", "browser_video"}
+    assert sorted(path.name for path in kept.iterdir()) == [
+        "screenshot.png",
+        "trace.zip",
+        "video.webm",
+    ]
+
+
 def test_interrupted_settle_leaves_no_raw_trace(
     recording: artifacts.Recording, run_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
