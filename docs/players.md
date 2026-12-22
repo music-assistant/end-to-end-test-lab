@@ -422,8 +422,9 @@ coupled, it came back on another address, which its probe does not cover, and we
 when the set was uncoupled.
 
 The listening check against `dev` (2026-12-17) on a Behringer UMC1820: an ECM8000 measurement
-microphone on input 1 (+48 V, gain at about 12 o'clock) and five line inputs, each the left channel
-of a device's line out at minimum gain, recorded through `plughw` as one 10-channel stream. The
+microphone on input 1 (+48 V, gain at about 12 o'clock) and five line inputs, each one channel of a
+device's line out at minimum gain (the right one of the AUX-2, the left one of the others),
+recorded through `plughw` as one 10-channel stream. The
 microphone's noise in the bench room is acoustic: rumble around 10 Hz at -67 dBFS and -88 dBFS
 between 500 Hz and 2 kHz, some 34 dB above the interface's own floor, so more gain would raise the
 tone and the noise around it alike. A Bookshelf played the tone 33 dB out at volume 5, 50 dB at 10
