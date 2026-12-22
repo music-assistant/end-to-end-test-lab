@@ -22,8 +22,8 @@ nightly, agents that gate PRs, and anyone reproducing a player bug against virtu
 
 | Path | Purpose |
 |---|---|
-| `labctl/` | broker (`labd`), CLI (`labctl`), leases, refs, run lifecycle, bootstrap, pacer, Sendspin client, analyzer |
-| `images/ma/` | lab server image: official image + git, gcc and g++, entrypoint reconciles requirements and runs the mounted checkout |
+| `labctl/` | broker (`labd`), CLI (`labctl`), leases, refs, frontend builds, run lifecycle, bootstrap, pacer, Sendspin client, analyzer |
+| `images/ma/` | lab server image: official image + git, gcc and g++, entrypoint reconciles requirements and runs the mounted checkout, with a mounted frontend build when there is one |
 | `images/players/` | one image with every virtual player (gmediarender, squeezelite, snapclient, mpd, aiosendspin client) and the Sendspin audio source, plus the MPD config |
 | `images/shairport/` | config mounted into the official shairport-sync image for the AirPlay role |
 | `tones/` | tone library generator and manifest |

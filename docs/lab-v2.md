@@ -307,7 +307,7 @@ capture and HAOS.
 
 | Component | Notes |
 |---|---|
-| MA server | at a ref (`dev`, `pr/<n>`, a sha), on a fresh data dir |
+| MA server | at a ref (`dev`, `pr/<n>`, a sha), on a fresh data dir, optionally serving a frontend ref built once per sha |
 | virtual player | one per kind and role, as in v1 ([players.md](players.md)) |
 | music source | a frozen account set, or a local library container (Jellyfin, Plex) |
 | bench device | a real speaker from the registry |

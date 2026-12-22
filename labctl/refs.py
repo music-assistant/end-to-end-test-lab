@@ -1,4 +1,7 @@
-"""Server checkouts: bare mirror, one worktree per sha, base image choice, cliairplay."""
+"""Server checkouts: bare mirror, one worktree per sha, base image choice, cliairplay.
+
+The frontend has a bare mirror of its own, which `labctl/frontend.py` resolves its refs through.
+"""
 
 from __future__ import annotations
 
@@ -12,9 +15,13 @@ import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import Request, urlopen
 
 from labctl.config import LabConfig
+
+if TYPE_CHECKING:
+    from labctl.frontend import Frontend
 
 CLIAIRPLAY_RELEASES = "https://github.com/music-assistant/airplay-cli/releases/download"
 
@@ -27,6 +34,8 @@ class Checkout:
     sha: str
     worktree: Path
     image: str
+    # the frontend build the server serves instead of the one it pins
+    frontend: Frontend | None = None
 
 
 @contextlib.contextmanager
@@ -60,19 +69,28 @@ def locked(config: LabConfig) -> Iterator[None]:
 
 
 def sync_mirror(upstream: str, mirror: Path) -> None:
-    """Clone the bare mirror on first use, fetch it afterwards."""
+    """Clone the bare mirror on first use, fetch it from `upstream` afterwards."""
     # A --mirror clone fetches refs/* so refs/pull/<n>/head comes along.
     if mirror.exists():
+        # a changed upstream, such as a fork in lab.toml, takes effect at once; the prune drops
+        # the refs only the old one had
+        if _git(mirror, "remote", "get-url", "origin") != upstream:
+            _git(mirror, "remote", "set-url", "origin", upstream)
         _git(mirror, "fetch", "--prune", "origin")
     else:
         _git(None, "clone", "--mirror", upstream, str(mirror))
 
 
 def resolve(mirror: Path, ref: str) -> str:
-    """Resolve `dev`, `stable`, a branch, a sha or `pr/<n>` to a full sha."""
+    """Resolve a branch such as `dev` or `main`, a sha or `pr/<n>` to a full sha."""
     if match := re.fullmatch(r"pr/(\d+)", ref):
         ref = f"refs/pull/{match[1]}/head"
     return _git(mirror, "rev-parse", "--verify", f"{ref}^{{commit}}")
+
+
+def describe(mirror: Path, sha: str) -> str:
+    """Return the newest tag reachable from `sha`, with the commits since, or the short sha."""
+    return _git(mirror, "describe", "--tags", "--always", sha)
 
 
 def ensure_worktree(mirror: Path, refs_dir: Path, sha: str) -> Path:

@@ -16,6 +16,8 @@ keep_ttl_s = 14400               # how long a run kept with --keep holds its lea
 [refs]
 mirror = "/srv/lab/server.git"
 upstream = "https://github.com/music-assistant/server.git"
+# the frontend `lab run --frontend <ref>` builds; its mirror is frontend.git in the lab root
+frontend_upstream = "https://github.com/music-assistant/frontend.git"
 
 [images]
 # Official server images the lab layers its entrypoint on. Pin nightly by digest so a run

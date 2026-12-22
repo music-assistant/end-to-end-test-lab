@@ -11,7 +11,17 @@ from typing import Any
 import pytest
 from click.testing import CliRunner, Result
 
-from labctl import accounts, bootstrap, cli, haos_session, hometheater, refs, runs, seed
+from labctl import (
+    accounts,
+    bootstrap,
+    cli,
+    frontend,
+    haos_session,
+    hometheater,
+    refs,
+    runs,
+    seed,
+)
 from labctl import devices as devices_module
 from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
@@ -106,6 +116,125 @@ def test_run_refuses_devices_paired_under_different_server_ids(
 
     assert result.exit_code == 1
     assert "Error: devices tv-1, tv-2 were paired under different server ids" in result.output
+
+
+@pytest.mark.parametrize("built", [True, False])
+def test_run_serves_a_frontend_ref(monkeypatch: pytest.MonkeyPatch, built: bool) -> None:
+    """`--frontend` builds or finds the ref once, before any lease, for every run it starts."""
+    served = frontend.Frontend("pr/12", "f" * 40, "2.17.409-3-gfffffff", Path("/p"))
+    calls: list[object] = []
+
+    def prepare(
+        config: LabConfig, ref: str, on_build: Callable[[str, str], None]
+    ) -> tuple[frontend.Frontend, bool]:
+        calls.append(ref)
+        if built:
+            on_build(served.sha, served.version)
+        return served, built
+
+    def run_all(*args: object) -> int:
+        calls.append(args[-1])
+        return 0
+
+    monkeypatch.setattr(frontend, "prepare", prepare)
+    monkeypatch.setattr(cli, "_run_all", run_all)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev", "--frontend", "pr/12"], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert calls == ["pr/12", served]
+    lines = result.output.splitlines()
+    if built:
+        assert (
+            lines[0] == "frontend pr/12 at ffffffffffff (2.17.409-3-gfffffff): not cached, building"
+        )
+        assert lines[1].startswith(
+            "frontend pr/12 at ffffffffffff (2.17.409-3-gfffffff), built in "
+        )
+    else:
+        assert lines == ["frontend pr/12 at ffffffffffff (2.17.409-3-gfffffff), cached"]
+
+
+@pytest.mark.parametrize("ref", ["", "  "])
+def test_run_rejects_an_empty_frontend_ref(monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
+    """A `--frontend` that names no ref is a usage error, before any build or lease."""
+    monkeypatch.setattr(frontend, "prepare", lambda *args: pytest.fail("built a frontend"))
+    monkeypatch.setattr(cli, "_run_all", lambda *args: pytest.fail("the run went ahead"))
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev", "--frontend", ref], obj=config)
+
+    assert result.exit_code == 2
+    assert "Invalid value for --frontend: names no ref" in result.output
+
+
+def test_run_without_a_frontend_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without `--frontend` the runs serve the frontend the server pins."""
+    served: list[object] = []
+
+    def run_all(*args: object) -> int:
+        served.append(args[-1])
+        return 0
+
+    monkeypatch.setattr(frontend, "prepare", lambda *args: pytest.fail("built a frontend"))
+    monkeypatch.setattr(cli, "_run_all", run_all)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev"], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert served == [None]
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_run_mounts_and_names_its_frontend(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    lost: bool,
+) -> None:
+    """A run on a frontend ref mounts its own copy of the build and names it in its header.
+
+    A build that left the cache while the run waited for its lease is built again.
+    """
+    stub_run(monkeypatch, lambda run: 0)
+    mounted: list[object] = []
+    pinned: list[object] = []
+
+    def render_compose(*args: object) -> dict[str, object]:
+        mounted.append(args[-1])
+        return {}
+
+    def pin(
+        config: LabConfig,
+        served: frontend.Frontend,
+        target: Path,
+        on_build: Callable[[str, str], None],
+    ) -> Path:
+        pinned.append(target)
+        if lost:
+            on_build(served.sha, served.version)
+        return target / frontend.PACKAGE
+
+    monkeypatch.setattr(runs, "render_compose", render_compose)
+    monkeypatch.setattr(frontend, "pin", pin)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    served = frontend.Frontend("main", "f" * 40, "2.17.409-11-gfffffff", tmp_path / "package")
+    checkout = refs.Checkout("dev", "0" * 40, tmp_path, "base", served)
+    run = example_run(tmp_path, "sonos-1")
+
+    cli._test(config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("music"), False, 0.0)
+
+    assert pinned == [run.frontend_dir]
+    assert mounted == [run.frontend_dir / frontend.PACKAGE]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
+        "run run-1: dev at 000000000000, frontend main at ffffffffffff (2.17.409-11-gfffffff),"
+        " roles -, devices sonos-1, accounts a"
+    )
+    rebuilt = "run run-1: frontend main at ffffffffffff left the cache, building"
+    assert (lines[1] == rebuilt) is lost
 
 
 class FakeSets:

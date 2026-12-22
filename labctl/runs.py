@@ -59,6 +59,8 @@ TONES_MOUNT = f"{MUSIC_PATH}/tones"
 EXTRA_MOUNT = f"{MUSIC_PATH}/extra"
 # without an account set: the files of the tag test set, a music folder of their own
 TAGS_MOUNT = "/tags"
+# a frontend build the server serves instead of the one it pins, see images/ma/entrypoint.sh
+FRONTEND_MOUNT = "/frontend/music_assistant_frontend"
 # what a run mounts from the lab repo, copied per run so a sync of the repo cannot change it
 # mid-run; the tests container imports labctl from /src and reads pytest's config there
 RUN_SRC = (
@@ -164,6 +166,11 @@ class Run:
         return self.dir / "tones"
 
     @property
+    def frontend_dir(self) -> Path:
+        """With --frontend: the run's own copy of the build it serves, hard links into the cache."""
+        return self.dir / "frontend"
+
+    @property
     def src_dir(self) -> Path:
         """The run's copy of the lab repo files it mounts (RUN_SRC)."""
         return self.dir / "src"
@@ -209,6 +216,7 @@ def create(
     meta = {
         "sha": checkout.sha,
         "ref": checkout.ref,
+        "frontend": checkout.frontend.record() if checkout.frontend else None,
         "purpose": purpose,
         "areas": list(areas),
         "deep": deep,
@@ -248,7 +256,9 @@ def load(config: LabConfig, run_id: str) -> Run:
     run_dir = config.runs_dir / run_id
     services = yaml.safe_load((run_dir / "compose.yml").read_text())["services"]
     roles = tuple(role for role in services["tests"]["environment"]["LAB_ROLES"].split(",") if role)
-    [data] = [v.removesuffix(":/data") for v in services["ma"]["volumes"] if v.endswith(":/data")]
+    # a frontend build is a mount in long syntax
+    volumes = [v for v in services["ma"]["volumes"] if isinstance(v, str)]
+    [data] = [v.removesuffix(":/data") for v in volumes if v.endswith(":/data")]
     account_data = None if Path(data) == run_dir / "data" else Path(data)
     # run.json of runs older than gate areas, devices, purposes, protocols or recordings lacks
     # those keys
@@ -336,13 +346,20 @@ def render_compose(
     token: str,
     selection: Selection,
     broker_lease: str | None = None,
+    frontend: Path | None = None,
 ) -> dict[str, Any]:
     """Return the compose project for a run as a plain dict.
 
     With `broker_lease`, the scenarios reach labd and may power-cycle the run's devices under it.
+    With `frontend`, a built frontend package, the server serves that one.
     """
     # loopback only: bootstrap on the VM reaches MA, nothing outside the VM does
     ma = ma_service(config, ma_image, worktree, run.data_dir, f"127.0.0.1::{MA_PORT}")
+    if frontend is not None:
+        # a missing build fails the run instead of docker making an empty directory of it, which
+        # would serve the pinned frontend unnoticed
+        mount = {"type": "bind", "source": str(frontend), "target": FRONTEND_MOUNT}
+        ma["volumes"].append({**mount, "read_only": True, "bind": {"create_host_path": False}})
     if run.hardware:
         # macvlan has no port publishing: the VM reaches the server at its LAN address
         del ma["ports"]
@@ -697,6 +714,7 @@ def write_summary(
         "run_id": run.id,
         "ref": checkout.ref,
         "sha": checkout.sha,
+        "frontend": checkout.frontend.record() if checkout.frontend else None,
         "purpose": run.purpose,
         "image": digest,
         "roles": list(run.roles),

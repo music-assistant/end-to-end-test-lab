@@ -15,6 +15,7 @@ lab run --ref pr/7244 --all                                   # PR gate: every a
 lab run --ref dev --providers spotify                         # music run on the Spotify account set
 lab run --ref dev --deep                                      # daily deep run: virtual players, then every account set
 lab run --ref dev --providers sonos-1 -k play_stop            # real device on the bench, see Hardware
+lab run --ref dev --frontend pr/3663 --keep                   # the server serves a frontend ref, see Frontend refs
 lab runs                                                      # recent runs: purpose, exit code, rerun
 lab summary <run id>                                          # failures per area, checkpoint, rerun outcome
 lab status                                                    # leases and queue
@@ -36,7 +37,7 @@ VM is the same procedure from step 3 on.
 ## Running tests
 
 ```
-lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k <expr>] [--keep] [--on-demand]
+lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k <expr>] [--keep] [--on-demand] [--frontend <ref>]
 ```
 
 - `--ref` is required.
@@ -48,6 +49,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
 - `--on-demand` adds the on-demand bench scenarios to the device runs. They do what a run must not do unasked, such as cutting a device's power, so other runs leave them out; pick them with `-k`. See Apple setups.
+- `--frontend` is a frontend ref: `main`, a branch, a sha or `pr/<n>`. The server then serves a frontend built from it instead of the one the server ref pins, see [Frontend refs](#frontend-refs).
 
 The flags pick what runs:
 
@@ -59,7 +61,7 @@ The flags pick what runs:
 - `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin, and `cast-1` for the live source release) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
 - Nothing of the above: a smoke run, `-m smoke`, no rerun.
 
-With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, devices go only with `sendspin` players, `--keep` with devices takes one protocol, and `--on-demand` needs devices. Several runs exit with the worst exit code; each prints its own id.
+With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, devices go only with `sendspin` players, `--keep` with devices takes one protocol, and `--on-demand` needs devices. `--frontend` goes with every mode, and every run of the command serves the same build. Several runs exit with the worst exit code; each prints its own id.
 
 Every run has a purpose, which the lease, `run.json` and `summary.json` carry and `lab status` and `lab runs` show: `gate <ref> <areas> [<domains>]`, `all <ref>`, `deep <ref>` and `deep <ref> <set>` for its music runs, `music <ref> <set>`, `smoke <ref>` or `bench <ref> <ids>`, plus ` keep` with `--keep`. A gate's rerun has the same purpose.
 
@@ -67,7 +69,7 @@ Which areas a PR needs is in [pr-gate.md](pr-gate.md).
 
 Ref forms are `dev`, `stable`, any branch name, a sha, or `pr/<n>` (fetched from `refs/pull/<n>/head`). The mirror is fetched on every run. The base image follows from the sha: a sha on `stable` but not on `dev`, or forked from `stable` more recently than from `dev`, runs on the stable image, anything else on the nightly digest in `lab.toml`. The ref's checkout is mounted read-only at `/src`, and the server container installs the ref's `requirements_all.txt` at start through a shared uv cache.
 
-The CLI prints the run id and sha, how long bootstrap took, and a closing line with the exit code, JUnit totals, duration and output directory. The exit code of `lab run` is pytest's: 0 passed, 1 test failures, 5 nothing collected. Each test fails when it overruns its layer's budget (`pytest.mark.timeout` in the directory's `pytestmark`, else 900 s from `pyproject.toml`), and the run goes on with the next test; the `ctx` fixture stops the test's player at teardown, since a test killed by its budget runs its own `finally` only after the client has closed. A tests container still running after 2 h is killed and `lab run` exits 124. If labd dropped the run's lease during the run (it expired or was released), `lab run` still writes `summary.json` and then fails with `lease <id> was lost during the run`.
+The CLI prints the run id and sha (and the frontend's ref, sha and version with `--frontend`), how long bootstrap took, and a closing line with the exit code, JUnit totals, duration and output directory. The exit code of `lab run` is pytest's: 0 passed, 1 test failures, 5 nothing collected. Each test fails when it overruns its layer's budget (`pytest.mark.timeout` in the directory's `pytestmark`, else 900 s from `pyproject.toml`), and the run goes on with the next test; the `ctx` fixture stops the test's player at teardown, since a test killed by its budget runs its own `finally` only after the client has closed. A tests container still running after 2 h is killed and `lab run` exits 124. If labd dropped the run's lease during the run (it expired or was released), `lab run` still writes `summary.json` and then fails with `lease <id> was lost during the run`.
 
 Ctrl-C tears the run down (unless `--keep`) and then releases the lease.
 
@@ -90,18 +92,19 @@ prints per run either `run <id>: green (<n> tests, <s> s)`, or a header with ref
 A run leaves `/srv/lab/runs/<run id>/` (the id is a UTC timestamp plus a suffix):
 
 ```
-summary.json      run_id, ref, sha, purpose, base image digest the build used (from its provenance), roles, areas, deep, duration_s, exit_code, junit totals; a rerun gate run adds rerun_run_id and reruns
+summary.json      run_id, ref, sha, frontend (ref, sha and version with --frontend, else null), purpose, base image digest the build used (from its provenance), roles, areas, deep, duration_s, exit_code, junit totals; a rerun gate run adds rerun_run_id and reruns
 junit.xml         pytest results
 ma.log            server log, written at teardown
 players.log       player and pacer container logs with timestamps, written at teardown; a snapclient or squeezelite that died or hung is diagnosed here
 captures/         <role>.pcm, .stamps and .json per role: the audio received, per-write timestamps (a Sendspin role adds how many ns after its play-at time a chunk arrived), format
 compose.yml       the rendered compose project, named lab-<run id>
-run.json          ref, sha (so gc keeps the worktree), purpose, areas, deep, devices and protocol; written first, before any slow step. Kept runs add the hold id
+run.json          ref, sha (so gc keeps the worktree), frontend, purpose, areas, deep, devices and protocol; written first, before any slow step. Kept runs add the hold id
 src/              copy of what the run mounts from the lab repo (labctl, scenarios, pyproject.toml, tone manifest, mpd and shairport configs)
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
 tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
 tags/             not in music runs: files of the tag test set, read-only at /tags in the server and /run/tags in the tests container; the check empties it again
+frontend/         with --frontend: the run's copy of its frontend build, hard links into cache/frontend/<sha>, read-only at /frontend/music_assistant_frontend in the server
 ```
 
 When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role no failed or errored test ran on (the `[<role>]` of its node id) or used (its `role` properties, recorded when a check addresses a role or reads its capture), so a green run keeps none. A run that failed before pytest, an interrupted or killed pytest and a `--keep` run keep all of them.
@@ -150,6 +153,21 @@ Timings, warm (images, worktree, golden and uv cache present), wall clock from t
 - All six roles: 64 to 68 s.
 - One role each: airplay 41 s, dlna 37 s, snap 30 s, mpd 26 s, slim 23 s.
 - A cold uv cache adds about 30 s at server start, a warm one 2.5 s.
+
+### Frontend refs
+
+`--frontend <ref>` resolves the ref through a bare mirror of the frontend repo, `frontend.git` in the lab root (`[refs] frontend_upstream` in `lab.toml`, default `https://github.com/music-assistant/frontend.git`; a mirror follows a changed upstream at its next fetch, as the server's does), fetched on every such run, with the server's ref forms: `main`, a branch, a sha or `pr/<n>`. It builds the frontend once per sha into `cache/frontend/<sha>/music_assistant_frontend` in the lab root, before the run leases, and prints `frontend <ref> at <sha> (<version>)` with `built in <n> s` or `cached`. The version is the newest release tag before the sha with the commits since (`git describe --tags`), such as `2.17.409-11-g65033527e`, as `package.json` always says `0.0.0`.
+
+- `--frontend` builds and runs the ref's own code on the bench, with network access, as `--ref` does with the server's, so run a frontend ref only when you would run it as a server ref (see the trust model in [lab-v2.md](lab-v2.md#access)).
+- The build runs in a throwaway `node:22` container (the frontend's release workflow builds on Node 22) as the user who runs `lab`, with nothing mounted but its workspace and no secrets: `corepack pnpm install --frozen-lockfile`, then `vite build`. The `build` script's `vue-tsc --noEmit` only checks types and takes about two thirds of the time, so the lab skips it while the script is `vue-tsc --noEmit && vite build` and `package.json` has no `prebuild` or `postbuild` script, and runs `pnpm build` otherwise. It needs github.com and its release assets, registry.npmjs.org, fonts.googleapis.com and fonts.gstatic.com.
+- The container gets at most 4 GB of memory, swap included (`--memory 4g --memory-swap 4g`), so a runaway build hits its own limit instead of squeezing the session's runs; a build it stops fails with exit 137. The build reserves no broker capacity: it needs no devices and runs before the lease.
+- The workspace, the tree of the sha from the mirror with its dependencies, takes about 650 MB in `/var/tmp`, on the host's or session's own disk: the build peaks at about 3.6 GB of memory and filled a session's swap from its tmpfs `/tmp`. The build's output goes to a log file next to it, out of the container's reach. Both go after the build, also after a failure, or a SIGTERM or SIGHUP (a dropped ssh session) while the container builds, which then exits `lab run` with 143 or 129; what a harder end, such as SIGKILL, leaves (containers named `lab-frontend-<lab>-*`, workspaces `/var/tmp/lab-frontend-<lab>-*`) the next build removes first, under `.build.lock`, with a warning. `<lab>` is 8 hex digits of the hash of the lab's cache dir, so a lab removes only its own: two labs on one host have a build lock each.
+- Only the package's static files, about 21 MB, go into the cache: no `*.py`, `*.pyc`, `*.pyd`, `*.so` or `__pycache__` of the ref, with the lab's own `__init__.py` instead, whose `where()` is all the server calls. So the server runs no Python of the frontend ref. A build that leaves a symlink or another special file in its package, or replaced its tree or package by a symlink, fails: a copy would publish the host file a symlink points to. The files are copied into `cache/frontend/.staging`, without following anything, and renamed into their place, so no run sees half a build.
+- Two locks in `cache/frontend` guard the cache. `.build.lock` is held for the mirror's fetch, the resolve and a build, so one build runs at a time on the bench: a run that wants a sha another run is building waits for it and then finds it in the cache. `.lock` is held only to check, publish, link or prune an entry, for moments. A run links its build under its lease with `.lock` alone, so it never waits for another sha's build. Only a builder, under `.build.lock`, clears what an interrupted build left in `.staging`, which pruning never touches. A build failure ends `lab run` before it leases, with the last 40 lines of the build's log.
+- After each build the cache keeps the five builds used last. Runs serve copies of their own (below), so a build can go while runs use it.
+- A build took 73 s in a session, 93 s in a fresh one that first cloned the mirror and pulled `node:22`; a cached sha took under a second.
+
+Each run, a gate's rerun too, gets its own copy of the build in its run dir, `frontend/music_assistant_frontend`, when it is created: hard links into the cache, so it costs no room, which pruning the cache never reaches and `lab gc` removes with the run. A build that left the cache while the run waited for its lease is built again first, under `.build.lock`. The run's server gets that copy read-only at `/frontend/music_assistant_frontend`, a mount that fails the run when its source is missing instead of serving an empty directory, and the lab image's entrypoint puts `/frontend` ahead of `/src` on `PYTHONPATH` and logs `lab: serving the frontend build in /frontend/music_assistant_frontend`; the server serves whatever `music_assistant_frontend` imports as. Mounted over the frontend the venv installs from the ref's pin it would not work: installing the pin touches that directory. `run.json` and `summary.json` record `frontend`, its `ref`, `sha` and `version`, `null` without `--frontend`.
 
 ## Leases
 

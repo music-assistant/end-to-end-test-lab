@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from labctl.config import (
+    FRONTEND_UPSTREAM,
     REPO_ROOT,
     AudioInput,
     BenchConfig,
@@ -93,6 +94,26 @@ def test_notify_url(tmp_path: Path) -> None:
     example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
     path.write_text(example.replace('webhook_url = ""', 'webhook_url = "http://hook.test/x"'))
     assert load_config(path).notify_url == "http://hook.test/x"
+
+
+def test_frontend_upstream(tmp_path: Path) -> None:
+    """The frontend comes from its GitHub repo unless [refs] names another; its mirror is fixed."""
+    example = (REPO_ROOT / "config" / "lab.example.toml").read_text()
+    assert load_config(REPO_ROOT / "config" / "lab.example.toml").frontend_upstream == (
+        FRONTEND_UPSTREAM
+    )
+    path = tmp_path / "lab.toml"
+    path.write_text(
+        example.replace(
+            f'frontend_upstream = "{FRONTEND_UPSTREAM}"', 'frontend_upstream = "/srv/fork.git"'
+        )
+    )
+    assert load_config(path).frontend_upstream == "/srv/fork.git"
+    lines = example.splitlines()
+    path.write_text("\n".join(line for line in lines if not line.startswith("frontend_upstream")))
+    config = load_config(path)
+    assert config.frontend_upstream == FRONTEND_UPSTREAM
+    assert config.frontend_mirror == Path("/srv/lab/frontend.git")
 
 
 def test_session_address_overrides_host(monkeypatch: pytest.MonkeyPatch) -> None:
