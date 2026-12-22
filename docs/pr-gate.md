@@ -16,6 +16,11 @@ protocol and checks it plays over it, and two of them that can group also run th
 A lab without a device that speaks the provider has no device run for it
 (`no device speaks '<domain>'`).
 
+The `frontend` area is opt-in: no row below maps to it, and `--all` leaves it out, until it has run
+green about 20 times. Run it for a frontend PR, `lab run --ref dev --frontend pr/<n> --areas
+frontend`, and next to the rows' runs for a server PR that changes what the UI shows or sends,
+`lab run --ref pr/<n> --areas frontend`, which tests the frontend the PR's server pins.
+
 The live source device run is a short one on one device that speaks `chromecast`:
 `lab run --ref pr/<n> --providers <device>:chromecast -k source_released`. It checks that a stop
 releases a live source that goes out as live HLS, and that selecting it again plays
@@ -65,7 +70,8 @@ a real Cast or Sonos speaker stays the reference for that route.
 lab run --ref pr/<n> --areas <a>[,<b>]     # core is always added; roles come from the areas
 lab run --ref pr/<n> --providers <player domain>   # core plus that provider's journey
 lab run --ref pr/<n> --providers <music domain>    # music run on its frozen account set
-lab run --ref pr/<n> --all                 # every area and journey on every player kind
+lab run --ref pr/<n> --all                 # every area and journey on every player kind, not frontend
+lab run --ref dev --frontend pr/<n> --areas frontend   # a frontend PR in a browser, opt-in
 lab summary <run id>                       # failures per area with checkpoint and issues
 lab runs --ref pr/<n>                      # the PR's runs: purpose, exit code, rerun
 lab run --ref dev --deep                   # daily deep run, not a PR check
@@ -104,6 +110,7 @@ Every run stores Autoplay off, so a queue ends after the last item a check put i
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.
 - `tags`: `files_read_as_tagged`, without a player: a Local files source of its own reads files the check generates with the tag shapes users have (formats, ID3 versions, multi-value tags, Unicode, CUE sheets, untagged files and support cases), one step per case in `scenarios/checks/tag_set.py`, then follows a retag and a delete. On a stable ref the cases whose fix is newer than that release fail.
+- `frontend` (opt-in): `test_ui_smoke` in a headless Chromium on the frontend the run's server serves: logged in as `lab` without a login form, a secure context, every player listed on Discover, the player bar's selector switches to the other player and the bar follows, and no uncaught page error; on `slim-1` and `sendspin-1`. A failed test keeps its trace, screenshot, video and console log, see [Frontend area](runbook.md#frontend-area).
 - `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`); AirPlay adds `stop_sends_teardown` (the receiver logs a TEARDOWN within 5 s of stop and ends the session), Cast adds `seek_resumes`.
 
 Every check records the support issue ids it covers as JUnit properties. `lab summary` prints them for

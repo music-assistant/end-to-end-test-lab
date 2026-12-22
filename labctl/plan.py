@@ -56,9 +56,10 @@ def plan(
         return _deep(ref, roles, test_expr, frozen_sets)
     specs: list[RunSpec] = []
     if all_areas:
-        everything = tuple(areas.AREA_ROLES)
+        # the opt-in areas run only when --areas names them
+        everything, marker = areas.all_areas(), areas.all_expression()
         purpose = areas.purpose("all", ref, keep=keep)
-        specs.append(RunSpec("all", purpose, areas.all_roles(), "gate", everything, rerun=True))
+        specs.append(RunSpec("all", purpose, areas.all_roles(), marker, everything, rerun=True))
     elif gate_areas:
         domains = _domains(listed)
         purpose = areas.purpose("gate", ref, ",".join(gate_areas), ",".join(domains), keep=keep)

@@ -25,9 +25,10 @@ nightly, agents that gate PRs, and anyone reproducing a player bug against virtu
 | `labctl/` | broker (`labd`), CLI (`labctl`), leases, refs, frontend builds, run lifecycle, bootstrap, pacer, Sendspin client, analyzer |
 | `images/ma/` | lab server image: official image + git, gcc and g++, entrypoint reconciles requirements and runs the mounted checkout, with a mounted frontend build when there is one |
 | `images/players/` | one image with every virtual player (gmediarender, squeezelite, snapclient, mpd, aiosendspin client) and the Sendspin audio source, plus the MPD config |
+| `images/browser/` | the tests image of runs with the frontend area: the players image plus Playwright and Chromium |
 | `images/shairport/` | config mounted into the official shairport-sync image for the AirPlay role |
 | `tones/` | tone library generator and manifest |
-| `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `bench/`; markers `gate`, `deep`, `smoke`, `music`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |
+| `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `bench/`, `frontend/` (browser tests, opt-in); markers `gate`, `deep`, `smoke`, `music`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |
 | `tests/` | unit tests for the lab code itself (synthetic data only) |
 | `config/` | `lab.example.toml` (tracked) and `lab.toml` (untracked, house-specific) |
 | `deploy/` | VM bootstrap, systemd units and timers, docker daemon config |

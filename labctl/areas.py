@@ -19,10 +19,18 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "library": ("slim-1",),
     # no player: the tag test set only reads files
     "tags": (),
+    # two players for the browser to switch between
+    "frontend": ("slim-1", "sendspin-1"),
 }
-# areas whose one journey runs on core's role, with the area's other roles as its partners; a gate
-# narrowed by --providers keeps core's role, so it boots these areas whole
-JOURNEY_AREAS = ("players", "bridge")
+# browser tests of the frontend the run's server serves, in the browser image
+FRONTEND_AREA = "frontend"
+# areas a gate runs only when --areas names them, never with --all or --deep: new areas stay out
+# of the runs everyone starts until they have proven steady
+OPT_IN_AREAS = (FRONTEND_AREA,)
+# areas whose tests need every role of the area: the players and bridge journeys run on core's role
+# with the area's other roles as partners, and the browser selects one player after the other; a
+# gate narrowed by --providers boots these areas whole
+JOURNEY_AREAS = ("players", "bridge", FRONTEND_AREA)
 # MA provider domain per virtual player kind; --providers takes the domain or the kind
 PLAYER_DOMAINS = {
     "sendspin": "sendspin",
@@ -155,6 +163,16 @@ def gate_expression(areas: tuple[str, ...], domains: tuple[str, ...] = ()) -> st
     return f"gate and ({' or '.join(markers)})"
 
 
+def all_areas() -> tuple[str, ...]:
+    """Return the areas of a run over everything: every area but the opt-in ones."""
+    return tuple(area for area in AREA_ROLES if area not in OPT_IN_AREAS)
+
+
+def all_expression() -> str:
+    """Return the pytest -m expression of a run over everything: every gate test but opt-in ones."""
+    return f"gate and not ({' or '.join(map(area_marker, OPT_IN_AREAS))})"
+
+
 def gate_roles(areas: tuple[str, ...]) -> tuple[str, ...]:
     """Return the roles a gate run over `areas` boots, in a stable order."""
     roles: list[str] = []
@@ -171,8 +189,11 @@ def with_source(roles: tuple[str, ...], areas: Iterable[str]) -> tuple[str, ...]
 
 
 def all_roles() -> tuple[str, ...]:
-    """Return the roles of a run over every area and journey: the areas' plus one of each kind."""
-    roles = gate_roles(tuple(AREA_ROLES))
+    """Return the roles of a run over every area and journey: the areas' plus one of each kind.
+
+    The opt-in areas are not part of it.
+    """
+    roles = gate_roles(all_areas())
     return roles + tuple(f"{k}-1" for k in PLAYER_DOMAINS if f"{k}-1" not in roles)
 
 

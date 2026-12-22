@@ -187,6 +187,44 @@ def test_run_without_a_frontend_ref(monkeypatch: pytest.MonkeyPatch) -> None:
     assert served == [None]
 
 
+@pytest.mark.parametrize(
+    ("args", "built"),
+    [
+        (["--areas", "frontend"], True),
+        (["--areas", "queue,frontend", "--frontend", "pr/12"], True),
+        (["--areas", "queue"], False),
+        (["--all"], False),
+        (["--deep"], False),
+        ([], False),
+    ],
+)
+def test_run_builds_the_browser_image_for_the_frontend_area(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], built: bool
+) -> None:
+    """A run with the frontend area builds its tests image before any lease; others do not."""
+    calls: list[str] = []
+    served = frontend.Frontend("pr/12", "f" * 40, "2.17.409-3-gfffffff", Path("/p"))
+
+    def build() -> str:
+        calls.append("build")
+        return runs.BROWSER_IMAGE
+
+    def run_all(*args: object) -> int:
+        calls.append("run")
+        return 0
+
+    monkeypatch.setattr(frontend, "prepare", lambda *args: (served, False))
+    monkeypatch.setattr(runs, "build_browser_image", build)
+    monkeypatch.setattr(cli, "_run_all", run_all)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev", *args], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert calls == (["build", "run"] if built else ["run"])
+    assert ("browser image lab/browser:latest, ready after 0 s" in result.output) is built
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_run_mounts_and_names_its_frontend(
     monkeypatch: pytest.MonkeyPatch,
