@@ -59,11 +59,13 @@ pct push "$CTID" "$DEPLOY/bootstrap-vm.sh" /root/lab-deploy/bootstrap-vm.sh --pe
 pct push "$CTID" "$DEPLOY/daemon.json" /root/lab-deploy/daemon.json
 pct exec "$CTID" -- env LAB_SRC=/opt/lab LAB_SERVICES=0 /root/lab-deploy/bootstrap-vm.sh >/dev/null
 
-# the players image every run starts; the first run that needs the tone library generates it
+# the players image every run starts, and on it the tests image of runs with the frontend area;
+# the first run that needs the tone library generates it
 pct exec "$CTID" -- runuser -u lab -- bash -s <<'EOF'
 set -e
 cd /opt/lab
 docker build -q -t lab/players:latest -f images/players/Dockerfile . >/dev/null
+docker build -q -t lab/browser:latest images/browser >/dev/null
 EOF
 
 # a session certificate from lab-control's CA opens a clone for that session's principal only,

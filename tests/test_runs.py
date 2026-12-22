@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import pytest
 
 from labctl import runs
 from labctl.analyze import SOURCE_TONE_HZ
-from labctl.config import AudioInput, BrokerConfig, HardwareConfig, LabConfig
+from labctl.config import REPO_ROOT, AudioInput, BrokerConfig, HardwareConfig, LabConfig
 from labctl.devices import Device, from_env
 from labctl.frontend import Frontend
 from labctl.refs import Checkout
@@ -324,6 +325,44 @@ def test_frontend_is_recorded(
     assert json.loads((run.dir / runs.RUN_META).read_text())["frontend"] == recorded
     assert summary["frontend"] == recorded
     assert json.loads((run.dir / "summary.json").read_text())["frontend"] == recorded
+
+
+def test_frontend_area_runs_its_tests_in_the_browser_image(config: LabConfig) -> None:
+    """A run with the frontend area runs its tests in the browser image, under an init process.
+
+    Its players keep the players image, and a run without the area is unchanged.
+    """
+    run = runs.Run("r1", config.runs_dir / "r1", ("slim-1", "sendspin-1"), areas=("frontend",))
+    services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+    assert (services["tests"]["image"], services["tests"]["init"]) == (runs.BROWSER_IMAGE, True)
+    assert services["sendspin-1"]["image"] == services["slim-1"]["image"] == runs.PLAYERS_IMAGE
+    for areas in [(), ("queue",)]:
+        plain = dataclasses.replace(run, areas=areas)
+        tests = runs.render_compose(plain, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+        assert tests["tests"]["image"] == runs.PLAYERS_IMAGE
+        assert "init" not in tests["tests"]
+
+
+def test_build_browser_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser image builds from its directory, with docker's cache and no pull."""
+    built: list[tuple[str, ...]] = []
+
+    def docker(*args: str) -> str:
+        built.append(args)
+        return ""
+
+    monkeypatch.setattr(runs, "_docker", docker)
+    assert runs.build_browser_image() == "lab/browser:latest"
+    assert built == [("build", "-q", "-t", "lab/browser:latest", str(REPO_ROOT / "images/browser"))]
+
+
+def test_browser_image_matches_players_image_and_pin() -> None:
+    """The browser image builds on the players image, with the Playwright of the `browser` extra."""
+    dockerfile = (REPO_ROOT / "images/browser/Dockerfile").read_text()
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    [pin] = pyproject["project"]["optional-dependencies"]["browser"]
+    assert f"FROM {runs.PLAYERS_IMAGE}\n" in dockerfile
+    assert f"pip install --no-cache-dir {pin} " in dockerfile
 
 
 def test_runs_mount_docker_socket(config: LabConfig, tmp_path: Path) -> None:

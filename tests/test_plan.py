@@ -85,11 +85,33 @@ def test_players_alone() -> None:
 
 
 def test_all() -> None:
-    """Everything marked gate, on every area's roles plus one of each kind."""
+    """Everything marked gate but the opt-in areas, on every area's roles plus one of each kind."""
     [spec] = specs(all_areas=True, keep=True)
-    assert (spec.purpose, spec.marker, spec.rerun) == ("all dev keep", "gate", True)
+    assert (spec.purpose, spec.rerun) == ("all dev keep", True)
+    assert spec.marker == "gate and not (area_frontend)"
     assert spec.areas == ("core", "queue", "streams", "players", "bridge", "library", "tags")
     assert set(spec.roles) >= set(ALL_KINDS)
+
+
+def test_frontend_area() -> None:
+    """The opt-in frontend area runs when --areas names it, with core, on its two players."""
+    assert specs(gate_areas=("frontend",)) == (
+        RunSpec(
+            "gate",
+            "gate dev frontend",
+            ("slim-1", "sendspin-1"),
+            "gate and (area_core or area_frontend)",
+            ("frontend",),
+            rerun=True,
+        ),
+    )
+
+
+def test_frontend_area_with_players() -> None:
+    """Listed players narrow a frontend gate, which keeps the two players it switches between."""
+    [spec] = specs(Providers(kinds=("airplay",)), gate_areas=("frontend",))
+    assert spec.roles == ("slim-1", "sendspin-1", "airplay-1")
+    assert spec.marker == "gate and (area_core or area_frontend or provider_airplay)"
 
 
 def test_music_alone() -> None:

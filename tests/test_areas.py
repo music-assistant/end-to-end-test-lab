@@ -27,6 +27,15 @@ def test_gate_expression() -> None:
     )
 
 
+def test_frontend_is_opt_in() -> None:
+    """The frontend area runs when --areas names it, but a run over everything leaves it out."""
+    assert areas.FRONTEND_AREA in areas.AREA_ROLES
+    assert areas.FRONTEND_AREA not in areas.all_areas()
+    assert areas.all_areas() == ("core", "queue", "streams", "players", "bridge", "library", "tags")
+    assert areas.all_expression() == "gate and not (area_frontend)"
+    assert areas.gate_roles(("frontend",)) == ("slim-1", "sendspin-1")
+
+
 def test_all_roles() -> None:
     """A run over everything boots every area's roles and one of each player kind."""
     assert areas.all_roles() == (

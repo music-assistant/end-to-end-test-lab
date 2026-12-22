@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import os
 import time
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
@@ -34,6 +35,9 @@ FAILURE_EVENTS = 20
 # fields of a player or queue update that show what it changed to
 EVENT_FIELDS = ("state", "playback_state", "current_index", "elapsed_time", "volume_level")
 EVENT_DATA_CHARS = 80
+# the browser tests import Playwright, which only the tests image of a run with the frontend area
+# has; in the players image pytest leaves their directory out instead of failing to collect it
+collect_ignore = [] if importlib.util.find_spec("playwright") else ["frontend"]
 
 
 @dataclass(frozen=True)
@@ -239,27 +243,7 @@ async def players(
     their player is available at that moment. A device's player counts once it links every
     provider of the device.
     """
-    subject = _subject(request)
-    deadline = time.monotonic() + PLAYERS_TIMEOUT_S
-    while True:
-        available = [player for player in client.players if player.available]
-        found = {
-            role: p.player_id for role in run.roles for p in available if p.name == f"lab-{role}"
-        }
-        found |= {
-            device_id: p.player_id
-            for device_id, device in run.devices.items()
-            for p in available
-            if matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
-            and set(device.providers) <= linked_domains(p.to_dict())
-        }
-        if subject in found:
-            _skip_without_output(run, client, subject, found[subject])
-        if not subject or subject in found:
-            return found
-        if time.monotonic() > deadline:
-            pytest.fail(f"player not available after {PLAYERS_TIMEOUT_S:.0f} s: {subject}")
-        await asyncio.sleep(0.5)
+    return await wait_players(run, client, _subject(request))
 
 
 @pytest.fixture
@@ -377,6 +361,30 @@ async def connect(run: LabRun, events: EventRecorder) -> AsyncIterator[MusicAssi
         listener.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await listener
+
+
+async def wait_players(run: LabRun, client: MusicAssistantClient, subject: str) -> dict[str, str]:
+    """Return the `players` of a test on `subject`, a role or device id, `""` for none."""
+    deadline = time.monotonic() + PLAYERS_TIMEOUT_S
+    while True:
+        available = [player for player in client.players if player.available]
+        found = {
+            role: p.player_id for role in run.roles for p in available if p.name == f"lab-{role}"
+        }
+        found |= {
+            device_id: p.player_id
+            for device_id, device in run.devices.items()
+            for p in available
+            if matches(device, p.name, p.provider, [o.protocol_domain for o in p.output_protocols])
+            and set(device.providers) <= linked_domains(p.to_dict())
+        }
+        if subject in found:
+            _skip_without_output(run, client, subject, found[subject])
+        if not subject or subject in found:
+            return found
+        if time.monotonic() > deadline:
+            pytest.fail(f"player not available after {PLAYERS_TIMEOUT_S:.0f} s: {subject}")
+        await asyncio.sleep(0.5)
 
 
 def _describe_event(recorded: RecordedEvent) -> str:

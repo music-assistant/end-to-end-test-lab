@@ -16,6 +16,7 @@ lab run --ref dev --providers spotify                         # music run on the
 lab run --ref dev --deep                                      # daily deep run: virtual players, then every account set
 lab run --ref dev --providers sonos-1 -k play_stop            # real device on the bench, see Hardware
 lab run --ref dev --frontend pr/3663 --keep                   # the server serves a frontend ref, see Frontend refs
+lab run --ref dev --frontend pr/3663 --areas frontend         # browser tests of that frontend, opt-in, see Frontend area
 lab runs                                                      # recent runs: purpose, exit code, rerun
 lab summary <run id>                                          # failures per area, checkpoint, rerun outcome
 lab status                                                    # leases and queue
@@ -45,7 +46,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
   - a virtual player provider by its Music Assistant domain: `sendspin`, `airplay`, `dlna`, `squeezelite`, `snapcast`, `mpd` (`slim` and `snap` work too). Repeat one for more players of it: `squeezelite,squeezelite` gives `slim-1` and `slim-2`. Each role shows up in Music Assistant as `lab-<role>`. Without any, a run gets one of each.
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
   - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one, over every protocol the device speaks; `<id>:<domain>` (`wiim-1:airplay`) or `devices:<domain>` takes one protocol. See Hardware.
-- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`).
+- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `frontend`, see [Frontend area](#frontend-area)).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
 - `--on-demand` adds the on-demand bench scenarios to the device runs. They do what a run must not do unasked, such as cutting a device's power, so other runs leave them out; pick them with `-k`. See Apple setups.
@@ -53,9 +54,9 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
 
 The flags pick what runs:
 
-- `--areas <a>,<b>`: a gate with `-m "gate and (area_core or area_<a> ...)"`, `core` always included. The roles are the union of the areas' roles, or the listed player providers plus `slim-1` for `core`, so `core` never skips. Listed player providers also add their journeys, `or provider_<domain>`, since most areas run on fixed roles and would leave the listed players idle. A narrowed `players` or `bridge` gate still boots that area's roles: its journey runs on `slim-1` with the others as partners.
+- `--areas <a>,<b>`: a gate with `-m "gate and (area_core or area_<a> ...)"`, `core` always included. The roles are the union of the areas' roles, or the listed player providers plus `slim-1` for `core`, so `core` never skips. Listed player providers also add their journeys, `or provider_<domain>`, since most areas run on fixed roles and would leave the listed players idle. A narrowed `players`, `bridge` or `frontend` gate still boots that area's roles: the `players` and `bridge` journeys run on `slim-1` with the others as partners, and the browser switches between the frontend area's two players.
 - Player providers without `--areas`, `--all` or `--deep`: a gate over `core` and each provider's journey, `-m "gate and (area_core or provider_<domain> ...)"`, on the listed players plus `slim-1` for `core`.
-- `--all`: a gate over everything, `-m gate`: every area and every journey, on every area's roles plus one player of each kind.
+- `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend)"`: every other area and every journey, on those areas' roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
 - Devices: one bench run per protocol, see Hardware.
 - `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin, and `cast-1` for the live source release) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
@@ -105,6 +106,7 @@ music-extra/      not in music runs: writable music folder, /music/extra in the 
 tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
 tags/             not in music runs: files of the tag test set, read-only at /tags in the server and /run/tags in the tests container; the check empties it again
 frontend/         with --frontend: the run's copy of its frontend build, hard links into cache/frontend/<sha>, read-only at /frontend/music_assistant_frontend in the server
+browser/          with the frontend area: browser/<module>/<test>/ per failed browser test, with trace.zip, screenshot.png, video.webm and console.log, see Frontend area
 ```
 
 When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role no failed or errored test ran on (the `[<role>]` of its node id) or used (its `role` properties, recorded when a check addresses a role or reads its capture), so a green run keeps none. A run that failed before pytest, an interrupted or killed pytest and a `--keep` run keep all of them.
@@ -112,7 +114,7 @@ When pytest finishes (exit 0 or 1), `lab run` deletes the captures of every role
 Reading a failed run:
 
 1. Look at `summary.json`. `exit_code: null` and `junit: null` mean the run failed before pytest, and the CLI error says where. Bootstrap waits 180 s for the server, 60 s for the library to hold the manifest's tracks, 60 s for all roles and devices to register, a device once the server has linked all its providers into its player (`players missing after 60 s: [...]`, `<id> without <domain>` for a device still missing one) and 30 s for the devices to hold their start volume for 5 s (`volume 2 did not hold for 5 s within 30 s: <device> at <level>, ...`).
-2. `lab summary <run id>` names the failing tests per area with their checkpoint. Open `junit.xml` for the failing test and its message. When one role is missing, only that role's case errors at setup (`player not available after 60 s: <role>`).
+2. `lab summary <run id>` names the failing tests per area with their checkpoint, and the files a failed browser test kept (see [Frontend area](#frontend-area)). Open `junit.xml` for the failing test and its message. When one role is missing, only that role's case errors at setup (`player not available after 60 s: <role>`).
 3. `lab logs <run id>` prints `ma.log`. Search it for the player's name (`lab-<role>`), provider errors and stream start and stop lines. A role that went unavailable: `players.log` starts with each player container's exit status and holds its log.
 4. For audio problems read the capture with the analyzer. Segment kinds are a tone id (`a1t1` and so on), `silence` (below -60 dB), `mixed` and `unknown`. Times are wall-clock epoch seconds, and -12 dB is the tone at full volume.
 
@@ -168,6 +170,38 @@ Timings, warm (images, worktree, golden and uv cache present), wall clock from t
 - A build took 73 s in a session, 93 s in a fresh one that first cloned the mirror and pulled `node:22`; a cached sha took under a second.
 
 Each run, a gate's rerun too, gets its own copy of the build in its run dir, `frontend/music_assistant_frontend`, when it is created: hard links into the cache, so it costs no room, which pruning the cache never reaches and `lab gc` removes with the run. A build that left the cache while the run waited for its lease is built again first, under `.build.lock`. The run's server gets that copy read-only at `/frontend/music_assistant_frontend`, a mount that fails the run when its source is missing instead of serving an empty directory, and the lab image's entrypoint puts `/frontend` ahead of `/src` on `PYTHONPATH` and logs `lab: serving the frontend build in /frontend/music_assistant_frontend`; the server serves whatever `music_assistant_frontend` imports as. Mounted over the frontend the venv installs from the ref's pin it would not work: installing the pin touches that directory. `run.json` and `summary.json` record `frontend`, its `ref`, `sha` and `version`, `null` without `--frontend`.
+
+### Frontend area
+
+`--areas frontend` runs browser tests of the frontend the run's server serves: Playwright drives a headless Chromium in the tests container. The area is opt-in: `--all` and `--deep` leave it out (`--all` collects `-m "gate and not (area_frontend)"`) until it has run green often enough to join the nightly runs. As in every gate, `core` runs too and a failed test is rerun once.
+
+```
+lab run --ref dev --frontend main --areas frontend            # the frontend's main branch
+lab run --ref dev --frontend pr/3663 --areas frontend         # a frontend PR
+lab run --ref pr/7244 --areas frontend                        # a server PR, against the frontend it pins
+```
+
+It runs with or without `--frontend`: with it, the browser tests that frontend ref; without, the frontend the server ref pins, which checks a server change against the UI it ships with. Its roles are `slim-1` and `sendspin-1`, two players for the browser to switch between; listed player providers add to them.
+
+`test_ui_smoke` in `scenarios/frontend/test_ui.py` is its one flow so far, with a checkpoint `ui_smoke.<step>` per step:
+
+- `logged_in`: the sidebar's user menu shows `lab`, and no login form shows;
+- `secure_context`: the page is a secure context, see below;
+- `players_listed`: Discover lists the player of every role of the run but the audio source `source-1` (which `--areas streams,frontend` boots), a player in Music Assistant the frontend lists nowhere. Before the flow starts, `players` waits up to 60 s for each of these roles and fails on one that never shows up (`player not available after 60 s: <role>`);
+- `player_selected`: the player bar's selector opens the list of players, and the flow selects the player the bar does not show;
+- `player_bar_follows`: the player bar shows that player instead;
+- `no_page_errors`: the page raised no uncaught error.
+
+It finds elements by role and accessible name, with the player names as data, and asserts with Playwright's web-first assertions, which retry for up to 15 s; it never sleeps. The flow takes about 4 s; a run of it alone (`-k ui_smoke`) took 27 s and the area with `core` about 70 s, on a built image and frontend (2026-12-22).
+
+- The tests container of a run with the area runs `lab/browser:latest` instead of the players image: the players image plus Playwright, pinned in `images/browser/Dockerfile` and in the `browser` extra of `pyproject.toml` (a unit test keeps the two equal), its Chromium, ffmpeg for the video and their system libraries, in one layer of 738 MB (Chromium 431 MB, the Playwright package with its Node driver 168 MB). The session template builds it after the players image, and `lab run` builds it before it leases, for every run with the area: 78 s the first time, after that a cached no-op of about 2 s that still picks up a new pin or a rebuilt players image. It prints `browser image lab/browser:latest, ready after <n> s`. The container runs with `init: true`, which reaps Chromium's ended processes. The players image has no Playwright, so other runs leave `scenarios/frontend` out of their collection.
+- The browser reaches the server at `LAB_MA_URL`, `http://ma:8095`. Plain HTTP to a host other than localhost is no secure context, and there the frontend goes without `crypto.subtle`, `crypto.randomUUID` and its service worker. So Chromium starts with `--unsafely-treat-insecure-origin-as-secure=http://ma:8095`, which leaves the compose network as it is. In headless mode only the full Chromium honours the switch, the headless shell Playwright launches by default ignores it (Chromium 161, 2026-12-22): the image holds the full Chromium only, which the tests launch with `channel="chromium"`.
+- One Chromium per pytest session, and a fresh context per test: 1280x800, `en-US`, UTC, logged in as `lab` by an init script that puts the run's token in `localStorage` as `ma_access_token`. A toast that asks users of some weeks to take a survey covers the bottom right, where the player list opens; the page closes it whenever it shows, as a user would.
+- The browser lives in pytest-asyncio's session event loop, so every module in `scenarios/frontend` marks itself `pytest.mark.asyncio(loop_scope="session")` (a unit test checks it), and `scenarios/frontend/conftest.py` sets up `client` and `players` in that loop as well; there `players` maps every role the UI lists, see `scenarios/frontend/listed.py`.
+
+Every test is traced (screenshots and DOM snapshots), filmed at 800x500 and its console logged, into a scratch directory in the tests container's own `/tmp`, outside the run dir; the page saves its trace and a screenshot there as it closes. Whether the test failed is known once its teardown report is in, after every fixture, so a test that passed but whose fixture failed at teardown counts as failed. A failed test keeps the files in the run dir, in `browser/<module>/<test>/`: `trace.zip` (open it with `playwright show-trace trace.zip`, or at trace.playwright.dev), `screenshot.png` of the page at the end of the test, `video.webm` and `console.log` (console messages and uncaught page errors, with epoch times). It records their paths, relative to the run dir, in the JUnit properties `browser_trace`, `browser_screenshot`, `browser_video` and `browser_console`, and `lab summary` names them under the test's FAIL line. A green test keeps nothing; the scratch directory goes either way. A trace records the page's WebSocket frames too, among them the frontend's `auth` command with the run's token, so the trace is masked in the scratch directory and only the masked copy enters the run dir, with `<LAB_MA_TOKEN>` in the token's place, as in the console log: traces get shared, in a PR for one. A trace that fails to mask stays out, as does a file the run dir has no room for, and `console.log` says why; files that cannot be kept at all leave the test's outcome as it was, and pytest prints why with the failure.
+
+To add a browser test, write a module `scenarios/frontend/test_<name>.py` with `pytestmark = [pytest.mark.gate, pytest.mark.area_frontend, pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(<s>)]` whose tests take `page`, and `page_errors`, `players`, `client` or `events` as they need them. Name its steps with `step(record_property, "<flow>.<step>")` from `scenarios/checks/context.py`, so that `lab summary` names the step that failed. Find elements by role and accessible name; the frontend has no test ids yet.
 
 ## Leases
 
@@ -896,7 +930,7 @@ ssh lab 'systemctl list-timers lab-soloist-canary.timer'
 ssh lab 'journalctl -u lab-soloist-canary'
 ```
 
-Images. The server image `lab/ma:<tag>` is rebuilt by every `lab run` with `--pull`, so a tag-only base such as `server:stable` moves to its latest release; it is a cached no-op unless the base or `images/ma/entrypoint.sh` changed. The players image is not: rebuild it after a change to `images/players/` (its first stage builds snapclient 0.31 from source with `snapclient-file-player-alive.patch`, see the Dockerfile; drop the stage once the snapclient package the image installs carries the fix; another stage builds `lab-source` on a pinned sendspin-cpp commit), to `labctl/pacer.py` or `labctl/sendspin_client.py`, or to the dependencies in `pyproject.toml` (the tests run from the venv baked into it), otherwise the old code runs (the first AirPlay run after a pacer change died on a missing FIFO). Scenarios and `labctl` are copied from the synced repo into the run's `src/` when the run is created and need no rebuild.
+Images. The server image `lab/ma:<tag>` is rebuilt by every `lab run` with `--pull`, so a tag-only base such as `server:stable` moves to its latest release; it is a cached no-op unless the base or `images/ma/entrypoint.sh` changed. The players image is not: rebuild it after a change to `images/players/` (its first stage builds snapclient 0.31 from source with `snapclient-file-player-alive.patch`, see the Dockerfile; drop the stage once the snapclient package the image installs carries the fix; another stage builds `lab-source` on a pinned sendspin-cpp commit), to `labctl/pacer.py` or `labctl/sendspin_client.py`, or to the dependencies in `pyproject.toml` (the tests run from the venv baked into it), otherwise the old code runs (the first AirPlay run after a pacer change died on a missing FIFO). Scenarios and `labctl` are copied from the synced repo into the run's `src/` when the run is created and need no rebuild. The browser image `lab/browser:latest`, the tests image of runs with the frontend area, builds on the players image: `lab run` rebuilds it for every such run, a cached no-op unless the players image or `images/browser/` changed (see [Frontend area](#frontend-area)).
 
 Nightly digest. The nightly image is pinned in `[images] nightly` in `/srv/lab/src/config/lab.toml`. To move it, pull the tag, read the digest, edit the line, then prewarm:
 

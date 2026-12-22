@@ -119,6 +119,32 @@ def test_red_with_checkpoints_and_rerun(tmp_path: Path) -> None:
     ]
 
 
+def test_failed_browser_test_names_its_files(tmp_path: Path) -> None:
+    """A failed frontend test shows in its own area, with the files it kept in the run dir."""
+    kept = "browser/test_ui/test_ui_smoke"
+    path = tmp_path / "junit.xml"
+    path.write_text(f"""<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="2">
+<testcase classname="scenarios.frontend.test_ui" name="test_ui_smoke">
+<properties><property name="area" value="frontend"/>
+<property name="failed_checkpoint" value="ui_smoke.player_bar_follows"/>
+<property name="browser_trace" value="{kept}/trace.zip"/>
+<property name="browser_screenshot" value="{kept}/screenshot.png"/>
+<property name="browser_video" value="{kept}/video.webm"/>
+<property name="browser_console" value="{kept}/console.log"/></properties><failure/></testcase>
+<testcase classname="scenarios.gate.test_core" name="test_core[slim-1]">
+<properties><property name="area" value="core"/></properties></testcase>
+</testsuite></testsuites>
+""")
+    assert format_run(summary(1), path).splitlines()[1:] == [
+        "area frontend: 0/1 passed",
+        "  FAIL /src/scenarios/frontend/test_ui.py::test_ui_smoke"
+        "  checkpoint ui_smoke.player_bar_follows  issues -",
+        f"    kept trace.zip, screenshot.png, video.webm, console.log in {kept}",
+        "area core: 1/1 passed",
+    ]
+
+
 def test_format_runs(tmp_path: Path) -> None:
     """Newest first within range and ref; an unfinished run and a boot failure read apart."""
     runs: dict[str, tuple[str, dict[str, Any] | None]] = {

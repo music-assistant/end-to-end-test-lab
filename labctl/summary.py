@@ -12,6 +12,9 @@ from labctl import runs
 
 # area of a testcase that records none
 NO_AREA = "-"
+# what the properties that name a failed browser test's kept files start with, see
+# scenarios/frontend/artifacts.py
+KEPT_PREFIX = "browser_"
 
 
 def format_run(summary: dict[str, Any], junit: Path) -> str:
@@ -85,8 +88,17 @@ def _area_lines(area: str, cases: dict[str, ET.Element]) -> list[str]:
             props = runs.properties(case)
             issues = props.get("failed_issues", props.get("issues", "-"))
             lines.append(f"  FAIL {node_id}  checkpoint {runs.checkpoint(case)}  issues {issues}")
+            lines += _kept_lines(props)
         lines += _known_lines(node_id, case)
     return lines
+
+
+def _kept_lines(props: dict[str, str]) -> list[str]:
+    """Return a line naming the files a failed browser test kept, and their dir in the run dir."""
+    kept = [Path(path) for name, path in props.items() if name.startswith(KEPT_PREFIX)]
+    if not kept:
+        return []
+    return [f"    kept {', '.join(path.name for path in kept)} in {kept[0].parent}"]
 
 
 def _known_lines(node_id: str, case: ET.Element) -> list[str]:

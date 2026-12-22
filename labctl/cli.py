@@ -121,6 +121,8 @@ def run(
     try:
         # built before the lease, so the build holds no slot
         served = _prepare_frontend(config, frontend_ref) if frontend_ref is not None else None
+        if any(areas.FRONTEND_AREA in spec.areas for spec in specs):
+            _build_browser_image()
         exit_code = _run_all(config, ref, specs, test_expr, keep, served)
     except subprocess.CalledProcessError as err:
         raise click.ClickException(f"{' '.join(err.cmd)} failed: {err.stderr or ''}") from err
@@ -615,6 +617,13 @@ def _prepare_frontend(config: LabConfig, ref: str) -> frontend.Frontend:
     how = f"built in {time.monotonic() - started:.0f} s" if built else "cached"
     click.echo(f"frontend {ref} at {served.sha[:12]} ({served.version}), {how}")
     return served
+
+
+def _build_browser_image() -> None:
+    """Build the tests image of the frontend area, a cached no-op once built; print how long."""
+    started = time.monotonic()
+    image = runs.build_browser_image()
+    click.echo(f"browser image {image}, ready after {time.monotonic() - started:.0f} s")
 
 
 def _pin_frontend(config: LabConfig, run: runs.Run, served: frontend.Frontend) -> Path:

@@ -19,6 +19,7 @@ import yaml
 
 from labctl import hardware
 from labctl.analyze import SOURCE_TONE_HZ
+from labctl.areas import FRONTEND_AREA
 from labctl.config import PLAYER_KINDS, REPO_ROOT, LabConfig
 from labctl.devices import leased, to_env
 from labctl.refs import Checkout
@@ -26,6 +27,8 @@ from labctl.refs import Checkout
 RUN_META = "run.json"
 MA_PORT = 8095
 PLAYERS_IMAGE = "lab/players:latest"
+# the tests image of a run with the frontend area: the players image plus Playwright and Chromium
+BROWSER_IMAGE = "lab/browser:latest"
 POTOKEN_SERVICE = "potoken"
 RADIO_SERVICE = "radio"
 RADIO_PORT = 8000
@@ -325,6 +328,16 @@ def build_ma_image(base: str) -> tuple[str, str]:
     raise RuntimeError(msg)
 
 
+def build_browser_image() -> str:
+    """Build the tests image of a run with the frontend area; return its tag.
+
+    It builds on the players image, so docker's layer cache makes this a no-op unless that image
+    or `images/browser` changed. The first build takes minutes: it downloads Chromium.
+    """
+    _docker("build", "-q", "-t", BROWSER_IMAGE, str(REPO_ROOT / "images/browser"))
+    return BROWSER_IMAGE
+
+
 def prepare_worktree(worktree: Path, cliairplay: Path) -> None:
     """Add the gitignored files a source run expects: `.venv` (dev providers) and cliairplay."""
     # nested bind mounts under the read-only /src cannot create their mount points, so these
@@ -433,6 +446,10 @@ def render_compose(
     # docker engine API
     tests["volumes"].append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}")
     tests["environment"]["LAB_COMPOSE_PROJECT"] = run.project
+    if FRONTEND_AREA in run.areas:
+        tests["image"] = BROWSER_IMAGE
+        # pytest runs as PID 1, which would leave Chromium's ended child processes unreaped
+        tests["init"] = True
     if broker_lease is not None:
         tests["volumes"].append(f"{config.broker.socket}:{TESTS_BROKER_SOCKET}")
         tests["environment"]["LAB_BROKER_SOCKET"] = TESTS_BROKER_SOCKET

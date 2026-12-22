@@ -20,6 +20,8 @@ scenarios = ["music-assistant-client>=1.9,<2", "mutagen>=1.47", "cryptography>=4
 esphome = ["aioesphomeapi>=46.30"]
 # home theater sets: the bench's Apple TV and the AirPlay TXT records of the set's devices
 apple = ["pyatv>=0.18"]
+# the frontend area's browser; images/browser/Dockerfile installs the same version
+browser = ["playwright==1.66.1"]
 
 [project.scripts]
 labctl = "labctl.cli:main"
@@ -61,6 +63,7 @@ markers = [
     "area_bridge: gate area bridge",
     "area_library: gate area library",
     "area_tags: gate area tags",
+    "area_frontend: gate area frontend, opt-in: browser tests of the frontend",
     "provider_sendspin: gate journey of the sendspin player provider",
     "provider_airplay: gate journey of the airplay player provider",
     "provider_dlna: gate journey of the dlna player provider",
