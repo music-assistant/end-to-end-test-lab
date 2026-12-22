@@ -152,7 +152,8 @@ the session, and the container gone at its end.
 - `make-haos-template.sh`: a new `haos-template` from the official HAOS image, set up by
   `setup-haos.py`, whenever the bench owner runs it;
 - `refresh-haos-template.sh`: the HAOS template brought up to date with `setup-haos.py --update`,
-  every night.
+  every night;
+- `AGENTS.example.md`: the template of a bench's house rules.
 
 ## Network
 
@@ -190,6 +191,10 @@ LAB_RUN_START=10.50.0.128
 LAB_HAOS_MEMORY=4096
 LAB_HAOS_FIRST_ID=300
 LAB_HAOS_ESPHOME=
+# optional: the bench's hostname on its Cloudflare Tunnel, where maintainers reach the scheduler,
+# such as lab-<bench>.music-assistant.io; the jump host is at the same name with -ssh after the
+# first label
+LAB_PUBLIC_HOSTNAME=
 ```
 
 HAOS VMs take their address from the lab network's DHCP.
@@ -202,18 +207,23 @@ sets the shim up again at every boot.
 Remote maintainers come in through `cloudflared` in `lab-control`, which keeps an outbound
 Cloudflare Tunnel open, so no inbound port is opened.
 
-- The tunnel serves the scheduler's WebSocket over HTTPS, SSH, and each HAOS lease on its own
-  hostname.
+- The tunnel serves the scheduler's WebSocket over HTTPS at `lab-<bench>.music-assistant.io`, and
+  SSH to the jump host at `lab-<bench>-ssh.music-assistant.io`. Each HAOS lease is to get its own
+  hostname too.
 - SSH runs `cloudflared access ssh` as its ProxyCommand, which opens the tunnel for each connection,
-  so `ssh lab-<bench>-ssh.music-assistant.io` just works.
+  so `ssh lab-<bench>-ssh.music-assistant.io` just works. `bin/lab-book` finds the jump host from
+  the scheduler's URL.
 - Cloudflare Access sits in front: a request without a valid identity never reaches the lab.
 - Each bench gets first-level hostnames under `music-assistant.io`, for example
   `lab-<bench>.music-assistant.io`. Cloudflare's free certificate covers only one subdomain level.
 - HAOS uses a fixed set of names per bench, such as `lab-<bench>-haos-1.music-assistant.io`, so the
   zone does not change per clone.
-- The infra team sets this up once per bench: the tunnel, the hostnames and one Access
-  application. The Access policy follows a GitHub team, so nothing changes when a maintainer joins
-  or leaves.
+- The tunnel's routes are kept in `lab-control`, in `/etc/cloudflared/config.yml`, not in the
+  Cloudflare dashboard. `setup-lab-control.sh` writes them from `LAB_PUBLIC_HOSTNAME` in the bench
+  config. A route set in the dashboard would take their place.
+- The infra team sets up the rest once per bench: the tunnel and its token, the DNS records of its
+  hostnames, and one Access application. Access lets in the Music Assistant core team through a
+  GitHub login, so nothing changes when a maintainer joins or leaves.
 
 ## Sessions
 
@@ -278,8 +288,10 @@ Each session works in its own checkout of the lab repo, at the lab ref it wants 
 v1, `bin/lab` rsyncs the caller's checkout into the one shared `/srv/lab/src`, so two users overwrite
 each other.
 
-Each lab keeps an `AGENTS.md` on the host with its house rules: what the bench holds, which
-production devices need the owner's confirmation, and what not to touch.
+Each lab keeps an `AGENTS.md` with its house rules: what the bench holds, which production devices
+need the owner's confirmation, and what not to touch. The bench owner writes it on the host, at
+`/srv/lab/AGENTS.md` on the shared volume, so every session reads it at that path. The template is
+`deploy/v2/AGENTS.example.md`.
 
 ### Considered: a T3 endpoint on the lab
 
@@ -398,10 +410,13 @@ Speakers in the house that the lab may use, for state checks only.
 
 Core maintainers get in through Cloudflare Access, in two ways:
 
-- **In a browser:** a GitHub login, limited to a Music Assistant team.
+- **In a browser:** a GitHub login, limited to the Music Assistant core team.
 - **For their agents:** the maintainer's own login, cached by `cloudflared access`, for the scheduler
   and for SSH. There are no per-person service tokens, which would need the infra team for every new
   maintainer.
+
+An automated client, such as Bot-Marley, cannot log in through a browser. It would need an Access
+service token of its own. The lab does not support that yet.
 
 Behind Access, a session's SSH certificate opens the session container for that session only. The
 bench owner keeps permanent SSH access. The lab is a test environment: the security boundary is its

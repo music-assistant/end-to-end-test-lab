@@ -13,14 +13,15 @@ certificate, host key and a config file with the alias in ~/.ssh while it runs; 
 `Include ~/.ssh/lab-*-config` as the first line of ~/.ssh/config.
 The session ends when this exits, on Ctrl-C or SIGTERM, or when the scheduler ends it.
 A wss:// scheduler sits behind Cloudflare Access: this sends the token of your cached
-`cloudflared access login`.
+`cloudflared access login`. The session's ssh goes through the bench's lab-control: `--jump`, or by
+default the scheduler's jump host, `lab-<bench>-ssh.<zone>` for `wss://lab-<bench>.<zone>/session`.
 `--extend <session> <minutes>` extends a session that another bin/lab-book on this machine holds:
 that one sends the request over the session's connection, and both print the scheduler's answer,
 `extended` with the new `ends`, `error` or `ended`. A refused extension leaves the session running.
 This exits 1 unless the session was extended.
 
     bin/lab-book --list
-    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping" --jump lab-<bench>-ssh.music-assistant.io
+    bin/lab-book device:sonos-1 mic:1 --minutes 90 --purpose "pr 2817 grouping"
     bin/lab-book --extend 0f3a9c21 30
 """
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import ipaddress
 import json
 import os
 import shlex
@@ -69,7 +71,7 @@ def main() -> None:
     parser.add_argument(
         "--jump",
         default=os.environ.get("LAB_JUMP"),
-        help="ssh destination of the bench's lab-control, default $LAB_JUMP",
+        help="ssh destination of the bench's lab-control, default $LAB_JUMP or the scheduler's",
     )
     parser.add_argument(
         "--url",
@@ -90,11 +92,15 @@ def main() -> None:
 async def _hold(args: argparse.Namespace) -> int:
     """Book or resume, then hold the connection until the session ends; return the exit code."""
     try:
+        if not args.list and not args.jump:
+            args.jump = _jump_host(args.url)
         headers = _access_headers(args.url)
         ssh_key = _public_key(args.key) if args.key else None
     except RuntimeError as err:
         _print({"type": "error", "error": str(err)})
         return 1
+    if not args.list and args.url.startswith("wss://"):
+        _hint_proxy(args.jump)
     async with (
         aiohttp.ClientSession() as http,
         http.ws_connect(args.url, heartbeat=30, headers=headers) as ws,
@@ -242,14 +248,18 @@ def _ssh_settings(ready: dict[str, Any], args: argparse.Namespace, session: str)
     key = str(args.key.with_suffix(""))
     cert = _session_file(session, "cert.pub")
     login = ["-i", key, "-o", f"CertificateFile={cert}", "-o", "IdentitiesOnly=yes"]
-    jump = shlex.join(["ssh", *login, "-l", ready["jump_user"], "-W", "%h:%p", args.jump or "JUMP"])
+    # the jump hop only carries the session's own ssh, whose host key comes from the scheduler: a
+    # jump host seen for the first time is trusted, as an agent cannot answer ssh's question, and
+    # a changed key is still refused
+    trust = ["-o", "StrictHostKeyChecking=accept-new"]
+    jump = shlex.join(["ssh", *login, *trust, "-l", ready["jump_user"], "-W", "%h:%p", args.jump])
     return {
         "HostName": ready["host"],
         "User": ready["user"],
         "IdentityFile": key,
         "CertificateFile": str(cert),
         "IdentitiesOnly": "yes",
-        # the container's own host key, from the scheduler; the jump host is checked as usual
+        # the container's own host key, from the scheduler
         "UserKnownHostsFile": str(_session_file(session, "known_hosts")),
         "StrictHostKeyChecking": "yes",
         "ProxyCommand": jump,
@@ -276,6 +286,45 @@ def _write_config(session: str, settings: dict[str, str]) -> None:
         print(
             "to use ssh lab-<session> and bin/lab, put this first in ~/.ssh/config: "
             "Include ~/.ssh/lab-*-config",
+            file=sys.stderr,
+        )
+
+
+def _jump_host(url: str) -> str:
+    """Return the ssh destination of lab-control for the scheduler at `url`.
+
+    Through Cloudflare, `wss://lab-<bench>.<zone>/session` has its jump host at
+    `lab-<bench>-ssh.<zone>`. A ws:// scheduler on the lab network runs in lab-control itself. A
+    ws:// scheduler on this machine's loopback is a port forward, whose far end this cannot see.
+    """
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if parts.scheme == "wss" and address is None and "." in host.strip("."):
+        label, _, zone = host.partition(".")
+        return f"{label}-ssh.{zone}"
+    local = host == "localhost" or (address is not None and address.is_loopback)
+    if parts.scheme == "ws" and host and not local:
+        return host
+    msg = f"cannot tell lab-control's ssh destination from {url}: give --jump or LAB_JUMP"
+    if parts.scheme == "ws" and local:
+        msg += ", the host your port forward goes to"
+    raise RuntimeError(msg)
+
+
+def _hint_proxy(jump: str) -> None:
+    """Hint at the ssh config block for a jump host that ssh would not reach through Cloudflare."""
+    try:
+        config = subprocess.run(["ssh", "-G", jump], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return
+    if not any(line.startswith("proxycommand ") for line in config.splitlines()):
+        print(
+            f"to reach {jump} through Cloudflare Access, put this in ~/.ssh/config:\n"
+            f"Host {jump}\n  ProxyCommand cloudflared access ssh --hostname %h",
             file=sys.stderr,
         )
 

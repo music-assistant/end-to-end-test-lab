@@ -3,11 +3,14 @@
 # keepalive of the bench's ESPHome devices, and the bench's Cloudflare Tunnel connector. On the
 # host: the lab-session helper the scheduler may run, and the nightly session template rebuild (run
 # rebuild-template.sh once for the first one).
-# The bench config, /etc/lab/bench.env, gives the lab network and lab-control's address on it.
+# The bench config, /etc/lab/bench.env, gives the lab network, lab-control's address on it and the
+# tunnel's public hostname, LAB_PUBLIC_HOSTNAME.
 # Usage: setup-lab-control.sh <ctid> < tunnel-token
-# Without a token on stdin, a rerun updates lab-control and leaves the tunnel as it is. A rerun
-# restarts the scheduler, which ends the sessions that run.
+# Without a token on stdin, a rerun updates lab-control and the tunnel's routes, and keeps the
+# tunnel's token. A rerun restarts the scheduler, which ends the sessions that run.
 # LAB_REF picks the lab repo ref labd and the scheduler run from (default main).
+# The single-quoted scripts run in the container, which expands them.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 CTID="$1"
@@ -217,7 +220,45 @@ pct exec "$CTID" -- bash -c 'install -d -m 0755 /run/sshd && sshd -t && systemct
   systemctl daemon-reload && systemctl enable -q lab-scheduler && systemctl restart lab-scheduler
   echo "lab-scheduler: $(systemctl is-active lab-scheduler)"'
 
-[ -n "$TOKEN" ] || exit 0
+# the tunnel's routes, kept in lab-control rather than in the Cloudflare dashboard: the scheduler at
+# LAB_PUBLIC_HOSTNAME, and the jump host at the same name with -ssh after its first label, where
+# bin/lab-book looks for it
+routes=unchanged
+if [ -n "${LAB_PUBLIC_HOSTNAME:-}" ]; then
+  case "$LAB_PUBLIC_HOSTNAME" in
+    *.*) ;;
+    *) echo "LAB_PUBLIC_HOSTNAME=$LAB_PUBLIC_HOSTNAME is not a full hostname" >&2; exit 1 ;;
+  esac
+  ssh_hostname="${LAB_PUBLIC_HOSTNAME%%.*}-ssh.${LAB_PUBLIC_HOSTNAME#*.}"
+  routes=$(pct exec "$CTID" -- bash -c 'set -euo pipefail
+    new=$(cat)
+    if [ "$new" = "$(cat /etc/cloudflared/config.yml 2>/dev/null)" ]; then echo unchanged; exit; fi
+    install -d -m 700 /etc/cloudflared
+    printf "%s\n" "$new" > /etc/cloudflared/config.yml.new
+    mv /etc/cloudflared/config.yml.new /etc/cloudflared/config.yml
+    echo changed' <<EOF
+# Routes of this bench's tunnel, kept here rather than in the Cloudflare dashboard.
+# A route set in the dashboard would take their place.
+ingress:
+  - hostname: $LAB_PUBLIC_HOSTNAME
+    service: http://localhost:8470
+  - hostname: $ssh_hostname
+    service: ssh://localhost:22
+  - service: http_status:404
+EOF
+  )
+  echo "tunnel routes for $LAB_PUBLIC_HOSTNAME and $ssh_hostname: $routes"
+else
+  echo "no LAB_PUBLIC_HOSTNAME in /etc/lab/bench.env: the tunnel's routes stay as they are"
+fi
+
+if [ -z "$TOKEN" ]; then
+  # a running connector reads new routes only when it restarts
+  if [ "$routes" = changed ]; then
+    pct exec "$CTID" -- bash -c '! systemctl -q is-active cloudflared || systemctl restart cloudflared'
+  fi
+  exit 0
+fi
 # token as an environment file, never on a command line
 pct exec "$CTID" -- bash -c 'umask 077; mkdir -p /etc/cloudflared; cat > /etc/cloudflared/tunnel.env' <<<"TUNNEL_TOKEN=${TOKEN}"
 pct exec "$CTID" -- bash -c 'cat > /etc/systemd/system/cloudflared.service <<EOF
@@ -236,6 +277,7 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now cloudflared >/dev/null 2>&1
+systemctl enable -q cloudflared
+systemctl restart cloudflared
 sleep 8
 journalctl -u cloudflared --no-pager -n 50 | grep -E "Registered tunnel connection|ERR" | sed -E "s/[A-Za-z0-9_-]{60,}/<redacted>/g" | tail -4'

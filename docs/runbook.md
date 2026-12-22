@@ -260,8 +260,9 @@ session running. It swaps in the certificate that comes with `extended`, valid u
 
 When the session starts, the scheduler clones its container and signs your public ssh key
 (`--key`, default `~/.ssh/id_*.pub`) with a certificate that opens only that container, through
-`lab-control` as the jump host, until the session ends. `ready` carries the ssh command; `--jump`
-(or `LAB_JUMP`) is how your ssh reaches `lab-control`. The container goes when the session ends;
+`lab-control` as the jump host, until the session ends. `ready` carries the ssh command. Your ssh
+reaches `lab-control` at `--jump` (or `LAB_JUMP`), by default the jump host of the scheduler's URL
+(see [From outside the bench](#from-outside-the-bench)). The container goes when the session ends;
 until it is destroyed, the session's lease stays and the scheduler retries.
 
 `ready` also carries `ssh_host`, `lab-<session>`: `bin/lab-book` writes that alias to
@@ -299,11 +300,19 @@ Inside, the nodes keep their host names, such as `/dev/ttyACM0` or `/dev/video0`
 and `/etc/environment` gives a device's video device as `LAB_VIDEO_<ID>` (`LAB_VIDEO_APPLETV_1`).
 `lab` reaches them through the `audio`, `dialout` and `video` groups.
 
-From outside the bench, both go through the bench's Cloudflare Tunnel and Access, with your own
-login. Once:
+The bench is a Proxmox host with one lab network, a VLAN, that carries `lab-control`, the session
+containers, the HAOS VMs and the bench devices; runs reach production devices, if any, by IP.
+`/etc/lab/bench.env` on the host names the bridge on that network and the lab's addresses
+([example](lab-v2.md#network)), and the `deploy/v2` scripts and the `lab-session` helper read it.
+Session n's container gets the n-th address from `LAB_SESSION_START`, for at most 16 sessions.
+
+### From outside the bench
+
+From outside the bench, the scheduler and ssh both go through the bench's Cloudflare Tunnel and
+Access. You log in with GitHub, and the Music Assistant core team gets in. Once, on your machine:
 
 ```
-brew install cloudflared
+brew install cloudflared     # on Linux, the cloudflared package from pkg.cloudflare.com
 cloudflared access login https://lab-<bench>.music-assistant.io   # in the browser, cached
 ```
 
@@ -318,18 +327,46 @@ then:
 
 ```
 export LAB_SCHEDULER=wss://lab-<bench>.music-assistant.io/session
-export LAB_JUMP=lab-<bench>-ssh.music-assistant.io
 bin/lab-book device:sonos-1 --minutes 90 --purpose "pr 2817 grouping"
 ```
 
-The tunnel's public hostnames point at `lab-control`: `lab-<bench>` at `http://localhost:8470`
-(the scheduler) and `lab-<bench>-ssh` at `ssh://localhost:22` (the jump host).
+`bin/lab-book` takes the jump host from the scheduler's URL: `lab-<bench>-ssh.music-assistant.io`
+for `wss://lab-<bench>.music-assistant.io/session`. For a `ws://` URL it is the URL's host, unless
+that is `localhost`: then the URL is a port forward, and `bin/lab-book` needs `--jump`, the ssh
+destination the forward goes to. `--jump` or `LAB_JUMP` always wins.
 
-The bench is a Proxmox host with one lab network, a VLAN, that carries `lab-control`, the session
-containers, the HAOS VMs and the bench devices; runs reach production devices, if any, by IP.
-`/etc/lab/bench.env` on the host names the bridge on that network and the lab's addresses
-([example](lab-v2.md#network)), and the `deploy/v2` scripts and the `lab-session` helper read it.
-Session n's container gets the n-th address from `LAB_SESSION_START`, for at most 16 sessions.
+The first session stores the jump host's key in `~/.ssh/known_hosts` without asking, since an agent
+cannot answer ssh's question. The ssh into the session is still checked against the container's
+key from the scheduler. If the jump host's key changes, for example after `lab-control` was
+rebuilt, ssh refuses it; remove the old key with `ssh-keygen -R lab-<bench>-ssh.music-assistant.io`.
+When your Access login runs out, `bin/lab-book` says so; log in again the same way.
+
+Read the bench's house rules before you work in a session: `ssh lab-<session> cat /srv/lab/AGENTS.md`.
+
+An automated client, such as a bot, cannot log in in a browser. It would need an Access service
+token, which the lab does not support yet.
+
+### Opening a bench to maintainers
+
+The infra team does this once per bench, in Cloudflare:
+
+- a tunnel, whose token goes to the bench owner;
+- DNS records for its two hostnames, `lab-<bench>.music-assistant.io` and
+  `lab-<bench>-ssh.music-assistant.io`, that point at the tunnel;
+- one Access application for both hostnames, with a GitHub login for the Music Assistant core team.
+
+The infra team sets no routes. The tunnel's routes live in `lab-control`, in
+`/etc/cloudflared/config.yml`. Put the bench's hostname in `/etc/lab/bench.env` on the host,
+`LAB_PUBLIC_HOSTNAME=lab-<bench>.music-assistant.io`, and give `setup-lab-control.sh` the token on
+stdin. It writes the routes: `lab-<bench>` to `http://localhost:8470` (the scheduler) and
+`lab-<bench>-ssh` to `ssh://localhost:22` (the jump host). A rerun writes them again, and restarts
+`cloudflared` only when they changed. A route set in the Cloudflare dashboard would take their
+place, so the dashboard keeps none. A rerun also restarts the scheduler, which ends the sessions:
+to change only the routes on a busy bench, edit the file in `lab-control` and restart
+`cloudflared`.
+
+The bench's house rules go in `/srv/lab/AGENTS.md` on the host. It is on the shared volume, so every
+session reads it at that path. Start from `deploy/v2/AGENTS.example.md`.
 
 ## HAOS
 
@@ -377,9 +414,11 @@ install a server and a frontend ref, and holds the session until Ctrl-C or five 
 the booking ends.
 
 ```
-bin/lab-haos --server pr/2817 --devices sonos-1,homepods-1 --jump lab-<bench>-ssh.music-assistant.io
-bin/lab-haos --frontend pr/1234 --accounts spotify-a,tidal-a --hours 1 --jump ...
+bin/lab-haos --server pr/2817 --devices sonos-1,homepods-1
+bin/lab-haos --frontend pr/1234 --accounts spotify-a,tidal-a --hours 1
 ```
+
+It books through `bin/lab-book`, with `LAB_SCHEDULER` and the same jump host; `--jump` overrides it.
 
 | Option | |
 |---|---|
