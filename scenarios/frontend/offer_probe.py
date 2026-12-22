@@ -10,9 +10,9 @@ browser drew at its frame rate: with a median over 25 ms a flash of a frame can 
 the reading is inconclusive.
 
 The probe records JUnit properties and a `probe` line, which `lab summary` prints, and never fails
-a test: what goes wrong is reported as its outcome. It needs a frontend with the lab's test ids. A
-frontend without them is not measurable; the probe tells by the player bar's player button, which
-always shows and got its test id with the offer's.
+a test: what goes wrong is reported as its outcome. It needs a frontend with the lab's test ids, in
+frontend main since frontend#3740. A frontend without them is not measurable; the probe tells by
+the player bar's player button, which always shows and got its test id with the offer's.
 """
 
 from __future__ import annotations
