@@ -2,15 +2,14 @@
 
 The browser lives in the session's event loop, so the tests here run in it as well: every test
 module marks itself `pytest.mark.asyncio(loop_scope="session")`, and `client` and `players` are
-those of every scenario, set up in that loop.
+set up in that loop.
 """
 
 from __future__ import annotations
 
 import json
 import tempfile
-import time
-from collections.abc import AsyncIterator, Callable, Generator
+from collections.abc import AsyncIterator, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -29,8 +28,8 @@ from playwright.async_api import (
     expect,
 )
 
-from scenarios.conftest import EventRecorder, LabRun, connect, wait_players
-from scenarios.frontend import artifacts
+from scenarios.conftest import EventRecorder, LabRun, connect
+from scenarios.frontend import artifacts, listed
 
 if TYPE_CHECKING:
     from music_assistant_client import MusicAssistantClient
@@ -40,8 +39,6 @@ LOCALE = "en-US"
 TIMEZONE = "UTC"
 # where the frontend keeps the token it logs in with
 TOKEN_KEY = "ma_access_token"
-# the reports of a test's phases, by phase
-REPORTS = pytest.StashKey[dict[str, pytest.TestReport]]()
 # how long a web-first assertion waits for the UI: the first one waits for the frontend to load,
 # connect to the server and log in, which takes about a second
 EXPECT_TIMEOUT_MS = 15_000
@@ -53,9 +50,9 @@ expect.set_options(timeout=EXPECT_TIMEOUT_MS)
 def pytest_runtest_makereport(
     item: pytest.Item,
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Keep the reports of a test, so its `page` knows at teardown whether the test failed."""
+    """Settle a test's recording once its teardown report shows whether it failed."""
     report = yield
-    item.stash.setdefault(REPORTS, {})[report.when] = report
+    artifacts.finish(item, report)
     return report
 
 
@@ -74,8 +71,8 @@ async def client(run: LabRun, events: EventRecorder) -> AsyncIterator[MusicAssis
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def players(run: LabRun, client: MusicAssistantClient) -> dict[str, str]:
-    """Return the `players` of every scenario, in the session's event loop, for no role."""
-    return await wait_players(run, client, "")
+    """Map every role the UI lists to its player id once all are available, see `listed`."""
+    return await listed.wait_listed(run, client)
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -104,28 +101,27 @@ def page_errors() -> list[str]:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def page(
-    browser: Browser,
-    run: LabRun,
-    page_errors: list[str],
-    record_property: Callable[[str, object], None],
-    request: pytest.FixtureRequest,
+    browser: Browser, run: LabRun, page_errors: list[str], request: pytest.FixtureRequest
 ) -> AsyncIterator[Page]:
     """Yield a page logged in as `lab` at 1280x800, en-US, in UTC, that records the test.
 
-    It traces and films the test and logs its console. A failed test keeps the trace, a
-    screenshot, the video and the console log in the run dir and names them in JUnit
-    properties, see `artifacts`; a green one keeps nothing.
+    It traces and films the test and logs its console into a scratch directory, in the tests
+    container's own /tmp, which goes with the container. Once the test's teardown report is in,
+    a failed test keeps the trace, a screenshot, the video and the console log in the run dir and
+    names them in JUnit properties, see `artifacts`; a green one keeps nothing.
     """
-    video_dir = Path(tempfile.mkdtemp(prefix="lab-video-"))
+    recording = artifacts.Recording(Path(tempfile.mkdtemp(prefix="lab-browser-")), run.token)
+    # from here on the test's teardown report settles the recording and removes its directory
+    request.node.stash[artifacts.RECORDING] = recording
     context = await browser.new_context(
         base_url=origin(run),
         viewport=VIEWPORT,
         locale=LOCALE,
         timezone_id=TIMEZONE,
-        record_video_dir=video_dir,
+        record_video_dir=recording.video_dir,
     )
     # before the trace starts, so its calls leave the token out; the frontend's `auth` command
-    # still carries it, which `artifacts.settle` takes out of a kept trace
+    # still carries it, which `artifacts` masks before a trace enters the run dir
     token = f"localStorage.setItem({json.dumps(TOKEN_KEY)}, {json.dumps(run.token)})"
     await context.add_init_script(token)
     await context.tracing.start(screenshots=True, snapshots=True)
@@ -134,35 +130,25 @@ async def page(
     # player list opens, so it is closed whenever it shows, as a user would
     survey = page.get_by_role("listitem").filter(has=page.get_by_role("button", name="Take survey"))
     await page.add_locator_handler(survey, _close_toast)
-    console: list[str] = []
 
     def on_console(message: ConsoleMessage) -> None:
-        console.append(f"{time.time():.3f} {message.type}: {message.text}")
+        recording.note(f"{message.type}: {message.text}")
 
     def on_error(error: Error) -> None:
         page_errors.append(f"{error.name}: {error.message}")
-        console.append(f"{time.time():.3f} pageerror: {error.stack or error.message}")
+        recording.note(f"pageerror: {error.stack or error.message}")
 
     page.on("console", on_console)
     page.on("pageerror", on_error)
     try:
         yield page
     finally:
-        reports = request.node.stash.get(REPORTS, {})
-        failed = any(report.failed for report in reports.values())
-        node = request.node
-        kept = artifacts.kept_dir(artifacts.RUN_DIR, node.path.stem, node.name) if failed else None
-        video = await page.video.path() if page.video else None
+        recording.video = await _video(page, recording)
         try:
-            await _stop_tracing(context, page, kept, console)
+            await _save(context, page, recording)
+        finally:
             # this writes the video
             await context.close()
-        finally:
-            settled = artifacts.settle(
-                kept, video_dir, video, console, artifacts.RUN_DIR, run.token
-            )
-            for name, path in settled.items():
-                record_property(name, path)
 
 
 async def _close_toast(toast: Locator) -> None:
@@ -170,23 +156,29 @@ async def _close_toast(toast: Locator) -> None:
     await toast.get_by_role("button", name="Close toast").click()
 
 
-async def _stop_tracing(
-    context: BrowserContext, page: Page, kept: Path | None, console: list[str]
-) -> None:
-    """Stop the trace; for a failed test save a screenshot and the trace into `kept`.
+async def _video(page: Page, recording: artifacts.Recording) -> Path | None:
+    """Return the path the page's video goes to, None when it has none."""
+    if page.video is None:
+        return None
+    try:
+        return Path(await page.video.path())
+    except Error as err:
+        # a page that closed before its first frame has no video
+        recording.note(f"lab: no video: {err.message}")
+        return None
 
-    What fails to save, as of a page or browser that crashed, goes in the console log instead of
-    masking the test's own failure.
+
+async def _save(context: BrowserContext, page: Page, recording: artifacts.Recording) -> None:
+    """Save a screenshot of the page and the trace into the recording, of every test.
+
+    Only the teardown report says whether the test failed. What fails to save, as of a page or
+    browser that crashed, goes in the console log instead of masking the test's own failure.
     """
-    if kept is None:
-        await context.tracing.stop()
-        return
-    kept.mkdir(parents=True, exist_ok=True)
     try:
-        await page.screenshot(path=kept / artifacts.SCREENSHOT)
+        await page.screenshot(path=recording.screenshot)
     except Error as err:
-        console.append(f"{time.time():.3f} lab: no screenshot: {err.message}")
+        recording.note(f"lab: no screenshot: {err.message}")
     try:
-        await context.tracing.stop(path=kept / artifacts.TRACE)
+        await context.tracing.stop(path=recording.trace)
     except Error as err:
-        console.append(f"{time.time():.3f} lab: no trace: {err.message}")
+        recording.note(f"lab: no trace: {err.message}")

@@ -30,6 +30,7 @@ async def test_ui_smoke(
     record_property: Callable[[str, object], None],
 ) -> None:
     """The UI opens logged in as `lab`, lists the run's players and switches the player bar."""
+    # every planned role but the audio source, which the UI does not list; see `listed`
     names = [f"lab-{role}" for role in sorted(players)]
     assert len(names) >= 2, f"the player bar switches between two players, the run has {names}"
     # the player bar; Discover's own content is in `main`, the sidebar in another `main` around it
