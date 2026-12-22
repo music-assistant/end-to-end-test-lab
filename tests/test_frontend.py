@@ -5,11 +5,13 @@ import fcntl
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,6 +78,7 @@ class FakeBuild:
         self.seconds = 0.0
         # orphan removals, each with whether the build lock was held
         self.orphan_checks: list[bool] = []
+        self.prefixes: list[str] = []
         self.work = tmp_path / "work"
         self.work.mkdir()
         self.cache = tmp_path / "lab" / "cache" / "frontend"
@@ -83,8 +86,9 @@ class FakeBuild:
         monkeypatch.setattr(frontend, "_run_build", self.run)
         monkeypatch.setattr(frontend, "_remove_orphans", self.remove_orphans)
 
-    def remove_orphans(self) -> None:
+    def remove_orphans(self, prefix: str) -> None:
         """Note an orphan removal, and whether another process could take the build lock."""
+        self.prefixes.append(prefix)
         with (self.cache / frontend.BUILD_LOCK).open("w") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -93,9 +97,12 @@ class FakeBuild:
             else:
                 self.orphan_checks.append(False)
 
-    def run(self, workspace: Path, scripts: Mapping[str, str], sha: str, log: Path) -> int:
+    def run(
+        self, workspace: Path, scripts: Mapping[str, str], sha: str, log: Path, prefix: str
+    ) -> int:
         """Build `sha` from the exported tree in `workspace`/src, logging outside the workspace."""
         src = workspace / "src"
+        assert workspace.parent.name.startswith(prefix)
         assert (src / "package.json").is_file()
         assert not (src / ".git").exists()
         assert not log.is_relative_to(workspace)
@@ -549,26 +556,44 @@ def test_build_container_goes(
 
     if timeout:
         with pytest.raises(RuntimeError, match="still running after 1200 s"):
-            frontend._run_build(tmp_path / "work", {"build": "vite build"}, "a" * 40, log)
+            frontend._run_build(
+                tmp_path / "work", {"build": "vite build"}, "a" * 40, log, "lab-frontend-1234abcd-"
+            )
     else:
-        assert frontend._run_build(tmp_path / "work", {"build": "vite build"}, "a" * 40, log) == 3
+        assert (
+            frontend._run_build(
+                tmp_path / "work", {"build": "vite build"}, "a" * 40, log, "lab-frontend-1234abcd-"
+            )
+            == 3
+        )
 
     name = calls[0][calls[0].index("--name") + 1]
-    assert name.startswith("lab-frontend-aaaaaaaaaaaa-")
+    assert name.startswith("lab-frontend-1234abcd-aaaaaaaaaaaa-")
     assert calls[1] == ["docker", "rm", "-f", name]
 
 
 def fake_docker(
-    monkeypatch: pytest.MonkeyPatch, on_run: Callable[[], None], ps: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    on_run: Callable[[], None],
+    containers: Mapping[str, str] | None = None,
 ) -> list[list[str]]:
-    """Replace the docker CLI: `docker run` calls `on_run`, `docker ps` lists `ps`."""
+    """Replace the docker CLI: `docker run` calls `on_run`, `docker ps` lists `containers`.
+
+    `containers` maps ids to names, which `docker ps` filters as docker does, by a regex.
+    """
     calls: list[list[str]] = []
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(command)
         if command[1] == "run":
             on_run()
-        return subprocess.CompletedProcess(command, 0, ps if command[1] == "ps" else "", "")
+        listed = ""
+        if command[1] == "ps":
+            pattern = command[command.index("--filter") + 1].removeprefix("name=")
+            listed = "".join(
+                f"{id_}\n" for id_, name in (containers or {}).items() if re.search(pattern, name)
+            )
+        return subprocess.CompletedProcess(command, 0, listed, "")
 
     fake = SimpleNamespace(
         run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired
@@ -607,7 +632,9 @@ def test_stopped_build_removes_its_container(
     calls = fake_docker(monkeypatch, stop)
 
     with pytest.raises(SystemExit) as stopped:
-        frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log")
+        frontend._run_build(
+            tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log", "lab-frontend-x-"
+        )
 
     assert stopped.value.code == 128 + signum
     name = calls[0][calls[0].index("--name") + 1]
@@ -627,7 +654,9 @@ def test_build_leaves_an_ignored_signal_ignored(
         handlers.extend(signal.getsignal(s) for s in frontend.STOP_SIGNALS)
 
     fake_docker(monkeypatch, run)
-    frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log")
+    frontend._run_build(
+        tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log", "lab-frontend-x-"
+    )
 
     assert handlers == [frontend._exit_on_signal, signal.SIG_IGN]
     assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
@@ -649,7 +678,7 @@ def test_build_off_the_main_thread_leaves_the_handlers(
     log = tmp_path / "build.log"
     thread = threading.Thread(
         target=lambda: returncodes.append(
-            frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, log)
+            frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, log, "lab-frontend-x-")
         )
     )
     thread.start()
@@ -666,45 +695,72 @@ def test_builder_removes_orphans_first(
     build = FakeBuild(monkeypatch, tmp_path)
     frontend.prepare(config, "main")
     assert build.orphan_checks == [True]
+    assert build.prefixes == [frontend._prefix(config)]
     # a cache hit builds nothing, and leaves the host as it is
     frontend.prepare(config, "main")
     assert build.orphan_checks == [True]
 
 
+def test_prefix_is_the_labs_own(tmp_path: Path, config: LabConfig) -> None:
+    """Two labs on one host, by their cache dirs, name their builds apart."""
+    other = replace(config, root=tmp_path / "other")
+    ours = frontend._prefix(config)
+    assert re.fullmatch(r"lab-frontend-[0-9a-f]{8}-", ours)
+    assert frontend._prefix(other) != ours
+    assert frontend._prefix(replace(config)) == ours
+
+
 def test_remove_orphans(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: LabConfig,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Build containers and workspaces left by a process that died go, and nothing else."""
-    monkeypatch.setattr(frontend, "WORK_DIR", tmp_path)
-    (tmp_path / "lab-frontend-x1y2" / "work" / "src").mkdir(parents=True)
-    (tmp_path / "lab-frontend-x1y2" / "build.log").write_text("log")
-    (tmp_path / "systemd-private-1").mkdir()
-    calls = fake_docker(monkeypatch, lambda: None, ps="0123abcd\n4567ef01\n")
+    """Builds of this lab left by a process that died go; another lab's on the host stay."""
+    ours = frontend._prefix(config)
+    theirs = frontend._prefix(replace(config, root=tmp_path / "other"))
+    work = tmp_path / "work"
+    monkeypatch.setattr(frontend, "WORK_DIR", work)
+    (work / f"{ours}x1y2" / "work" / "src").mkdir(parents=True)
+    (work / f"{ours}x1y2" / "build.log").write_text("log")
+    (work / f"{theirs}z3w4" / "work").mkdir(parents=True)
+    (work / "systemd-private-1").mkdir()
+    containers = {
+        "0123abcd": f"{ours}aaaaaaaaaaaa-0001",
+        "4567ef01": f"{ours}bbbbbbbbbbbb-0002",
+        "89ab2345": f"{theirs}aaaaaaaaaaaa-0003",
+        "cdef6789": "lab-run-ma-1",
+    }
+    calls = fake_docker(monkeypatch, lambda: None, containers)
 
     with caplog.at_level(logging.WARNING, logger="labctl.frontend"):
-        frontend._remove_orphans()
+        frontend._remove_orphans(ours)
 
     assert calls == [
-        ["docker", "ps", "-a", "--filter", "name=^lab-frontend-", "-q"],
+        ["docker", "ps", "-a", "--filter", f"name=^{ours}", "-q"],
         ["docker", "rm", "-f", "0123abcd", "4567ef01"],
     ]
-    assert [path.name for path in tmp_path.iterdir()] == ["systemd-private-1"]
+    assert sorted(path.name for path in work.iterdir()) == [f"{theirs}z3w4", "systemd-private-1"]
     assert caplog.messages == [
         "frontend: removed 2 container(s) and 1 workspace(s) of builds that did not finish"
     ]
 
 
 def test_remove_orphans_without_any(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: LabConfig,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Without leftovers it removes nothing and says nothing."""
+    """Without leftovers of its own it removes nothing and says nothing."""
+    ours = frontend._prefix(config)
     monkeypatch.setattr(frontend, "WORK_DIR", tmp_path)
-    calls = fake_docker(monkeypatch, lambda: None)
+    calls = fake_docker(monkeypatch, lambda: None, {"89ab2345": "lab-frontend-00000000-a-1"})
 
     with caplog.at_level(logging.WARNING, logger="labctl.frontend"):
-        frontend._remove_orphans()
+        frontend._remove_orphans(ours)
 
-    assert calls == [["docker", "ps", "-a", "--filter", "name=^lab-frontend-", "-q"]]
+    assert calls == [["docker", "ps", "-a", "--filter", f"name=^{ours}", "-q"]]
     assert caplog.messages == []
 
 

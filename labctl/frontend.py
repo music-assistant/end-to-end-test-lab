@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -69,7 +70,7 @@ ERROR_LINES = 40
 ERROR_BYTES = 64 * 1024
 # what the build may bring that the server would import or load, which the cache leaves out
 CODE = ("*.py", "*.pyc", "*.pyd", "*.so", "__pycache__")
-# what the names of build containers and workspaces start with
+# what the names of build containers and workspaces start with, before the lab's identity
 PREFIX = "lab-frontend-"
 # the signals that end the lab's process without cleaning up, as a stop or a dropped ssh session
 # sends; while a container builds they raise SystemExit instead
@@ -215,10 +216,11 @@ def _build_once(
     staging = cache / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
-    _remove_orphans()
+    prefix = _prefix(config)
+    _remove_orphans(prefix)
     try:
         staged = staging / sha
-        _build(config.frontend_mirror, sha, staged)
+        _build(config.frontend_mirror, sha, staged, prefix)
         with _locked(cache / CACHE_LOCK):
             # an entry that lost files
             shutil.rmtree(build, ignore_errors=True)
@@ -248,15 +250,28 @@ def _complete(build: Path) -> bool:
     return (package / "index.html").is_file() and shim.is_file() and shim.read_text() == SHIM
 
 
-def _build(mirror: Path, sha: str, staged: Path) -> None:
-    """Build the frontend at `sha` and stage its static files with the lab's shim in `staged`."""
-    with tempfile.TemporaryDirectory(prefix=PREFIX, dir=WORK_DIR) as tmp:
+def _prefix(config: LabConfig) -> str:
+    """Return what the names of this lab's build containers and workspaces start with.
+
+    It holds the lab's identity, its cache dir, whose build lock covers only its own builds: two
+    labs on one host never remove each other's.
+    """
+    identity = hashlib.sha256(str(config.cache_dir.resolve()).encode()).hexdigest()[:8]
+    return f"{PREFIX}{identity}-"
+
+
+def _build(mirror: Path, sha: str, staged: Path, prefix: str) -> None:
+    """Build the frontend at `sha` and stage its static files with the lab's shim in `staged`.
+
+    The container's and workspace's names start with `prefix`.
+    """
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=WORK_DIR) as tmp:
         # the container gets the workspace only; its log stays out of the container's reach
         workspace, log = Path(tmp) / "work", Path(tmp) / "build.log"
         src = workspace / "src"
         _export(mirror, sha, src)
         scripts = json.loads((src / "package.json").read_text()).get("scripts", {})
-        returncode = _run_build(workspace, scripts, sha, log)
+        returncode = _run_build(workspace, scripts, sha, log, prefix)
         if returncode != 0:
             # what docker returns when the memory cap's OOM killer stopped the build
             killed = f" (killed, likely at its {BUILD_MEMORY} cap)" if returncode == 137 else ""
@@ -275,12 +290,14 @@ def _build(mirror: Path, sha: str, staged: Path) -> None:
         (staged / PACKAGE / "__init__.py").write_text(SHIM)
 
 
-def _run_build(workspace: Path, scripts: Mapping[str, str], sha: str, log: Path) -> int:
-    """Run the build container on `workspace` with the ref's `scripts`; return its exit.
+def _run_build(
+    workspace: Path, scripts: Mapping[str, str], sha: str, log: Path, prefix: str
+) -> int:
+    """Run the build container of `sha` on `workspace` with the ref's `scripts`; return its exit.
 
-    Its output, stderr included, goes to `log`.
+    Its name starts with `prefix`, and its output, stderr included, goes to `log`.
     """
-    name = f"{PREFIX}{sha[:12]}-{secrets.token_hex(2)}"
+    name = f"{prefix}{sha[:12]}-{secrets.token_hex(2)}"
     command = build_command(workspace, scripts, name)
     try:
         with _stopped_by_signals(), log.open("wb") as output:
@@ -328,13 +345,14 @@ def _exit_on_signal(signum: int, frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)
 
 
-def _remove_orphans() -> None:
+def _remove_orphans(prefix: str) -> None:
     """Remove the containers and workspaces of builds whose process ended without cleaning up.
 
-    Call it under the build lock: then no build runs on this host, so all there are are orphans.
+    Only this lab's, whose names start with `prefix`. Call it under the build lock: then none of
+    its builds runs on this host, so all there are are orphans.
     """
     listed = subprocess.run(
-        ["docker", "ps", "-a", "--filter", f"name=^{PREFIX}", "-q"],
+        ["docker", "ps", "-a", "--filter", f"name=^{prefix}", "-q"],
         check=False,
         capture_output=True,
         text=True,
@@ -342,7 +360,7 @@ def _remove_orphans() -> None:
     containers = listed.stdout.split() if listed.returncode == 0 else []
     if containers:
         subprocess.run(["docker", "rm", "-f", *containers], check=False, capture_output=True)
-    workspaces = [path for path in WORK_DIR.glob(f"{PREFIX}*") if path.is_dir()]
+    workspaces = [path for path in WORK_DIR.glob(f"{prefix}*") if path.is_dir()]
     for path in workspaces:
         shutil.rmtree(path, ignore_errors=True)
     if containers or workspaces:
