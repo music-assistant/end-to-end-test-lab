@@ -1,12 +1,15 @@
 """Frontend refs through their mirror, and their builds in the shared cache."""
 
 import errno
+import fcntl
 import json
+import logging
 import os
+import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -71,10 +74,24 @@ class FakeBuild:
         # what the build leaves besides the package, given the exported tree
         self.extra: Callable[[Path], None] | None = None
         self.seconds = 0.0
+        # orphan removals, each with whether the build lock was held
+        self.orphan_checks: list[bool] = []
         self.work = tmp_path / "work"
         self.work.mkdir()
+        self.cache = tmp_path / "lab" / "cache" / "frontend"
         monkeypatch.setattr(frontend, "WORK_DIR", self.work)
         monkeypatch.setattr(frontend, "_run_build", self.run)
+        monkeypatch.setattr(frontend, "_remove_orphans", self.remove_orphans)
+
+    def remove_orphans(self) -> None:
+        """Note an orphan removal, and whether another process could take the build lock."""
+        with (self.cache / frontend.BUILD_LOCK).open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.orphan_checks.append(True)
+            else:
+                self.orphan_checks.append(False)
 
     def run(self, workspace: Path, scripts: Mapping[str, str], sha: str, log: Path) -> int:
         """Build `sha` from the exported tree in `workspace`/src, logging outside the workspace."""
@@ -539,6 +556,156 @@ def test_build_container_goes(
     name = calls[0][calls[0].index("--name") + 1]
     assert name.startswith("lab-frontend-aaaaaaaaaaaa-")
     assert calls[1] == ["docker", "rm", "-f", name]
+
+
+def fake_docker(
+    monkeypatch: pytest.MonkeyPatch, on_run: Callable[[], None], ps: str = ""
+) -> list[list[str]]:
+    """Replace the docker CLI: `docker run` calls `on_run`, `docker ps` lists `ps`."""
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if command[1] == "run":
+            on_run()
+        return subprocess.CompletedProcess(command, 0, ps if command[1] == "ps" else "", "")
+
+    fake = SimpleNamespace(
+        run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    monkeypatch.setattr(frontend, "subprocess", fake)
+    return calls
+
+
+@pytest.fixture
+def default_stop_signals() -> Iterator[None]:
+    """Give SIGTERM and SIGHUP their default handlers for the test, and restore them after."""
+    previous = {signum: signal.signal(signum, signal.SIG_DFL) for signum in frontend.STOP_SIGNALS}
+    yield
+    for signum, handler in previous.items():
+        signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
+
+
+@pytest.mark.usefixtures("default_stop_signals")
+@pytest.mark.parametrize("signum", frontend.STOP_SIGNALS)
+def test_stopped_build_removes_its_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: signal.Signals
+) -> None:
+    """SIGTERM or SIGHUP while the container builds exits through the cleanup, as the signal would.
+
+    Ctrl-C keeps its own handler, and the handlers are back as they were after the build.
+    """
+    interrupt = signal.getsignal(signal.SIGINT)
+
+    def stop() -> None:
+        assert signal.getsignal(signal.SIGINT) == interrupt
+        handler = signal.getsignal(signum)
+        assert callable(handler)
+        # what Python does when the signal arrives
+        handler(signum, None)
+
+    calls = fake_docker(monkeypatch, stop)
+
+    with pytest.raises(SystemExit) as stopped:
+        frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log")
+
+    assert stopped.value.code == 128 + signum
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[1] == ["docker", "rm", "-f", name]
+    assert [signal.getsignal(s) for s in frontend.STOP_SIGNALS] == [signal.SIG_DFL] * 2
+
+
+@pytest.mark.usefixtures("default_stop_signals")
+def test_build_leaves_an_ignored_signal_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A signal the process ignores, as SIGHUP under nohup, stays ignored while it builds."""
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    handlers: list[object] = []
+
+    def run() -> None:
+        handlers.extend(signal.getsignal(s) for s in frontend.STOP_SIGNALS)
+
+    fake_docker(monkeypatch, run)
+    frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, tmp_path / "build.log")
+
+    assert handlers == [frontend._exit_on_signal, signal.SIG_IGN]
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+@pytest.mark.usefixtures("default_stop_signals")
+def test_build_off_the_main_thread_leaves_the_handlers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Off the main thread, where Python sets no signal handlers, the build runs as it is."""
+    handlers: list[object] = []
+    returncodes: list[int] = []
+
+    def run() -> None:
+        handlers.extend(signal.getsignal(s) for s in frontend.STOP_SIGNALS)
+
+    fake_docker(monkeypatch, run)
+    log = tmp_path / "build.log"
+    thread = threading.Thread(
+        target=lambda: returncodes.append(
+            frontend._run_build(tmp_path, {"build": "vite build"}, "a" * 40, log)
+        )
+    )
+    thread.start()
+    thread.join()
+
+    assert returncodes == [0]
+    assert handlers == [signal.SIG_DFL, signal.SIG_DFL]
+
+
+def test_builder_removes_orphans_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """A builder removes what earlier builds left before its own, under the build lock."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    frontend.prepare(config, "main")
+    assert build.orphan_checks == [True]
+    # a cache hit builds nothing, and leaves the host as it is
+    frontend.prepare(config, "main")
+    assert build.orphan_checks == [True]
+
+
+def test_remove_orphans(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Build containers and workspaces left by a process that died go, and nothing else."""
+    monkeypatch.setattr(frontend, "WORK_DIR", tmp_path)
+    (tmp_path / "lab-frontend-x1y2" / "work" / "src").mkdir(parents=True)
+    (tmp_path / "lab-frontend-x1y2" / "build.log").write_text("log")
+    (tmp_path / "systemd-private-1").mkdir()
+    calls = fake_docker(monkeypatch, lambda: None, ps="0123abcd\n4567ef01\n")
+
+    with caplog.at_level(logging.WARNING, logger="labctl.frontend"):
+        frontend._remove_orphans()
+
+    assert calls == [
+        ["docker", "ps", "-a", "--filter", "name=^lab-frontend-", "-q"],
+        ["docker", "rm", "-f", "0123abcd", "4567ef01"],
+    ]
+    assert [path.name for path in tmp_path.iterdir()] == ["systemd-private-1"]
+    assert caplog.messages == [
+        "frontend: removed 2 container(s) and 1 workspace(s) of builds that did not finish"
+    ]
+
+
+def test_remove_orphans_without_any(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without leftovers it removes nothing and says nothing."""
+    monkeypatch.setattr(frontend, "WORK_DIR", tmp_path)
+    calls = fake_docker(monkeypatch, lambda: None)
+
+    with caplog.at_level(logging.WARNING, logger="labctl.frontend"):
+        frontend._remove_orphans()
+
+    assert calls == [["docker", "ps", "-a", "--filter", "name=^lab-frontend-", "-q"]]
+    assert caplog.messages == []
 
 
 def test_tail_reads_only_the_end_of_a_log(tmp_path: Path) -> None:

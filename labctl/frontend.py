@@ -14,6 +14,10 @@ Two locks guard the cache. The build lock is held for the mirror's fetch, a reso
 which takes minutes; the cache lock only to check, publish, link or prune an entry, which takes
 moments. A run links its build under its lease, so it takes the cache lock alone and never waits
 for another sha's build; only a build that left the cache since `prepare` takes the build lock.
+
+A stop of the lab's process, as SIGTERM or the SIGHUP of a dropped ssh session, while a container
+builds still removes the container and the workspace. What a harder end leaves, the next builder
+removes before its own build.
 """
 
 from __future__ import annotations
@@ -22,19 +26,25 @@ import contextlib
 import errno
 import fcntl
 import json
+import logging
 import os
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 
 from labctl import refs
 from labctl.config import LabConfig
+
+LOGGER = logging.getLogger(__name__)
 
 # the Node version the frontend's release workflow builds with
 NODE_IMAGE = "node:22"
@@ -59,6 +69,11 @@ ERROR_LINES = 40
 ERROR_BYTES = 64 * 1024
 # what the build may bring that the server would import or load, which the cache leaves out
 CODE = ("*.py", "*.pyc", "*.pyd", "*.so", "__pycache__")
+# what the names of build containers and workspaces start with
+PREFIX = "lab-frontend-"
+# the signals that end the lab's process without cleaning up, as a stop or a dropped ssh session
+# sends; while a container builds they raise SystemExit instead
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 # in the cache dir: the lock held for a fetch, resolve and build, the one held for the entries,
 # and where a build is staged before its publish, which pruning never touches
 BUILD_LOCK = ".build.lock"
@@ -200,6 +215,7 @@ def _build_once(
     staging = cache / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
+    _remove_orphans()
     try:
         staged = staging / sha
         _build(config.frontend_mirror, sha, staged)
@@ -234,7 +250,7 @@ def _complete(build: Path) -> bool:
 
 def _build(mirror: Path, sha: str, staged: Path) -> None:
     """Build the frontend at `sha` and stage its static files with the lab's shim in `staged`."""
-    with tempfile.TemporaryDirectory(prefix="lab-frontend-", dir=WORK_DIR) as tmp:
+    with tempfile.TemporaryDirectory(prefix=PREFIX, dir=WORK_DIR) as tmp:
         # the container gets the workspace only; its log stays out of the container's reach
         workspace, log = Path(tmp) / "work", Path(tmp) / "build.log"
         src = workspace / "src"
@@ -264,10 +280,10 @@ def _run_build(workspace: Path, scripts: Mapping[str, str], sha: str, log: Path)
 
     Its output, stderr included, goes to `log`.
     """
-    name = f"lab-frontend-{sha[:12]}-{secrets.token_hex(2)}"
+    name = f"{PREFIX}{sha[:12]}-{secrets.token_hex(2)}"
     command = build_command(workspace, scripts, name)
     try:
-        with log.open("wb") as output:
+        with _stopped_by_signals(), log.open("wb") as output:
             return subprocess.run(
                 command,
                 check=False,
@@ -279,8 +295,62 @@ def _run_build(workspace: Path, scripts: Mapping[str, str], sha: str, log: Path)
         msg = f"frontend build of {sha[:12]} still running after {BUILD_TIMEOUT_S} s, stopped"
         raise RuntimeError(msg) from err
     finally:
-        # --rm removes it once it exits, but not when this process is interrupted or times out
+        # --rm removes it once it exits, but not when this process is interrupted, stopped or
+        # times out
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+
+
+@contextlib.contextmanager
+def _stopped_by_signals() -> Iterator[None]:
+    """Raise SystemExit on SIGTERM and SIGHUP in the block, so the cleanup after it runs.
+
+    Only for a signal with its default handler, which ends the process without any cleanup, and
+    only in the main thread, which Python delivers signals to. Ctrl-C raises KeyboardInterrupt
+    already. The handlers are back as they were after the block.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {
+        signum: signal.signal(signum, _exit_on_signal)
+        for signum in STOP_SIGNALS
+        if signal.getsignal(signum) == signal.SIG_DFL
+    }
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _exit_on_signal(signum: int, frame: FrameType | None) -> None:
+    """End the process as the signal would, but through the cleanup on the way out."""
+    raise SystemExit(128 + signum)
+
+
+def _remove_orphans() -> None:
+    """Remove the containers and workspaces of builds whose process ended without cleaning up.
+
+    Call it under the build lock: then no build runs on this host, so all there are are orphans.
+    """
+    listed = subprocess.run(
+        ["docker", "ps", "-a", "--filter", f"name=^{PREFIX}", "-q"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    containers = listed.stdout.split() if listed.returncode == 0 else []
+    if containers:
+        subprocess.run(["docker", "rm", "-f", *containers], check=False, capture_output=True)
+    workspaces = [path for path in WORK_DIR.glob(f"{PREFIX}*") if path.is_dir()]
+    for path in workspaces:
+        shutil.rmtree(path, ignore_errors=True)
+    if containers or workspaces:
+        LOGGER.warning(
+            "frontend: removed %d container(s) and %d workspace(s) of builds that did not finish",
+            len(containers),
+            len(workspaces),
+        )
 
 
 def _check_files(src: Path, sha: str) -> None:
