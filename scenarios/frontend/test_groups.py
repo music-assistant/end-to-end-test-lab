@@ -9,7 +9,9 @@ unticks the leader in the player bar's group panel, as a user takes it out of it
   to a member at once and ends on the member the server gave the queue, which plays it on
   (frontend#3666).
 
-The playing flows run the offer probe, which only reports, see `offer_probe`.
+The playing flows run the offer probe, which only reports, see `offer_probe`. The deadlines after
+the untick are judged on what watchers recorded from the click on, see `watch`: a step that comes
+after a slow one still fails what came too late and passes what came in time.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from playwright.async_api import Locator, Page, WebSocket, expect
 from scenarios.checks.context import CaptureLoader, CheckContext, step
 from scenarios.checks.players import _heard
 from scenarios.checks.queue import HEARD_MIN_S, HEARD_TIMEOUT_S, POLL_S, START_TIMEOUT_S, tracks
-from scenarios.frontend import offer_probe, player_bar
+from scenarios.frontend import offer_probe, player_bar, watch
 from scenarios.helpers import queue_playing, until
 
 if TYPE_CHECKING:
@@ -63,6 +65,8 @@ GROUPED_S = 10.0
 # a member plays the queue on: a stop, a swap of queues and a start
 PLAYS_ON_S = 15.0
 SETTLED_S = 15.0
+# the server's state is in the client already: sampling it costs nothing
+SERVER_SAMPLE_S = 0.05
 SET_MEMBERS = "players/cmd/set_members"
 # what the frontend remembers the selected player in, a preference of the user on the server
 SELECTED_PREFERENCE = "activePlayerId"
@@ -103,6 +107,23 @@ class SetMembers:
             self.sent.append((time.monotonic(), message.get("args") or {}))
 
 
+@dataclass(frozen=True)
+class LeaderState:
+    """How the server has the leader: in a group or out of it, and its playback state."""
+
+    grouped: bool
+    playback: PlaybackState
+
+    @property
+    def out(self) -> bool:
+        """Whether the leader is out of its group and idle, as a flow wants it after the untick."""
+        return not self.grouped and self.playback != PlaybackState.PLAYING
+
+    def __str__(self) -> str:
+        """Return `grouped` or `out` with the playback state, as a timeline shows it."""
+        return f"{'grouped' if self.grouped else 'out'}, {self.playback.value}"
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def sendspin(
     client: MusicAssistantClient, players: dict[str, str]
@@ -130,6 +151,7 @@ async def test_leader_leaves_stopped_group(
     leader_id, member_ids = sendspin[LEADER], [sendspin[role] for role in MEMBERS]
     members = [_name(role) for role in MEMBERS]
     removal = SetMembers()
+    leader = _leader_watcher(client, leader_id, member_ids)
     with step(record_property, f"{flow}.grouped", STOPPED_ISSUES):
         await _group(client, leader_id, member_ids)
         await _select(client, leader_id)
@@ -138,23 +160,27 @@ async def test_leader_leaves_stopped_group(
         await _open_ui(page)
     with step(record_property, f"{flow}.panel_open", STOPPED_ISSUES):
         leader_box = await _open_group_panel(page, 1 + len(MEMBERS))
-    with step(record_property, f"{flow}.leader_unticked", STOPPED_ISSUES):
-        await player_bar.arm_stopwatch(page, members)
-        clicked = time.monotonic()
-        await leader_box.click()
-    with step(record_property, f"{flow}.selection_moves_at_once", STOPPED_ISSUES):
-        await _moved(page, members, record_property)
-    with step(record_property, f"{flow}.removal_sent", STOPPED_ISSUES):
+    try:
+        with step(record_property, f"{flow}.leader_unticked", STOPPED_ISSUES):
+            await player_bar.arm_stopwatch(page, members)
+            await leader.start()
+            clicked = time.monotonic()
+            await leader_box.click()
+        with step(record_property, f"{flow}.selection_moves_at_once", STOPPED_ISSUES):
+            await _moved(page, members, record_property)
+        with step(record_property, f"{flow}.removal_sent", STOPPED_ISSUES):
 
-        def sent() -> bool:
-            return removal.removing(leader_id) is not None
+            def sent() -> bool:
+                return removal.removing(leader_id) is not None
 
-        sent.__name__ = f"{SET_MEMBERS} taking {LEADER} out sent"
-        await until(sent, SENT_S, POLL_S)
-        record_property("removal_sent_ms", _ms(clicked, removal.removing(leader_id)))
-    with step(record_property, f"{flow}.server_ungroups", STOPPED_ISSUES):
-        await _leader_out(client, leader_id, member_ids, clicked, record_property)
-        await expect(player_bar.player_button(page, members)).to_be_visible()
+            sent.__name__ = f"{SET_MEMBERS} taking {LEADER} out sent"
+            await until(sent, SENT_S, POLL_S)
+            record_property("removal_sent_ms", _ms(clicked, removal.removing(leader_id)))
+        with step(record_property, f"{flow}.server_ungroups", STOPPED_ISSUES):
+            await _leader_out(client, leader_id, member_ids, leader, clicked, record_property)
+            await expect(player_bar.player_button(page, members)).to_be_visible()
+    finally:
+        await leader.stop()
     with step(record_property, f"{flow}.no_page_errors"):
         assert page_errors == []
 
@@ -202,10 +228,14 @@ async def test_leader_leaves_playing_group(
         await _open_ui(page)
     with step(record_property, f"{flow}.panel_open", PLAYING_ISSUES):
         leader_box = await _open_group_panel(page, count)
+    shown = _selection_watcher(page)
+    leader = _leader_watcher(client, leader_id, member_ids)
     probing = installed and await offer_probe.start(page, record_property)
     try:
         with step(record_property, f"{flow}.leader_unticked", PLAYING_ISSUES):
             await player_bar.arm_stopwatch(page, members)
+            await shown.start()
+            await leader.start()
             clicked = time.monotonic()
             await leader_box.click()
         prompt = player_bar.other_dialogs(page)
@@ -221,13 +251,10 @@ async def test_leader_leaves_playing_group(
             role = next(role for role in roles if sendspin[role] == taker)
             record_property("queue_member", _name(role))
         with step(record_property, f"{flow}.selection_follows_queue", PLAYING_ISSUES):
-            left_ms = max(FOLLOWS_S - (time.monotonic() - clicked), 0.0) * 1000
+            await _follows(shown, _name(role), clicked, record_property)
             following = player_bar.player_button(page, [_name(role)])
-            await expect(following, f"the selection is not on {_name(role)}").to_be_visible(
-                timeout=left_ms
-            )
         with step(record_property, f"{flow}.leader_out", PLAYING_ISSUES):
-            await _leader_out(client, leader_id, member_ids, clicked, record_property)
+            await _leader_out(client, leader_id, member_ids, leader, clicked, record_property)
         with step(record_property, f"{flow}.tone_continues", PLAYING_ISSUES):
             resumed = time.time()
             await _heard(ctx, role, (LONG_TONE,), resumed, HEARD_MIN_S, HEARD_TIMEOUT_S)
@@ -235,6 +262,8 @@ async def test_leader_leaves_playing_group(
             await expect(following).to_be_visible()
             assert await prompt.count() == 0, f"a dialog asks: {await prompt.first.inner_text()}"
     finally:
+        await shown.stop()
+        await leader.stop()
         if probing:
             await offer_probe.finish(page, record_property)
     with step(record_property, f"{flow}.no_page_errors"):
@@ -317,31 +346,88 @@ async def _queue_taker(
     return taker[0]
 
 
+def _selection_watcher(page: Page) -> watch.Watcher[str]:
+    """Return a watcher of the player the player bar shows, not started."""
+
+    async def sample() -> str:
+        return await player_bar.shown(page) or "no player button"
+
+    return watch.Watcher(sample)
+
+
+def _leader_watcher(
+    client: MusicAssistantClient, leader_id: str, member_ids: list[str]
+) -> watch.Watcher[LeaderState | None]:
+    """Return a watcher of how the server has the leader, None while it lists none; not started."""
+
+    async def sample() -> LeaderState | None:
+        return _leader_state(client, leader_id, member_ids)
+
+    return watch.Watcher(sample, SERVER_SAMPLE_S)
+
+
+def _leader_state(
+    client: MusicAssistantClient, leader_id: str, member_ids: list[str]
+) -> LeaderState | None:
+    """Return how the server has the leader now, None while it lists no such player."""
+    leader = client.players.get(leader_id)
+    if leader is None:
+        return None
+    grouped = (
+        leader.synced_to is not None
+        or not set(leader.group_members) <= {leader_id}
+        or any(
+            (member := client.players.get(member_id)) is not None and member.synced_to == leader_id
+            for member_id in member_ids
+        )
+    )
+    return LeaderState(grouped, leader.playback_state)
+
+
+async def _follows(
+    shown: watch.Watcher[str],
+    player: str,
+    clicked: float,
+    record_property: Callable[[str, object], None],
+) -> None:
+    """Pass when the player bar shows `player` since FOLLOWS_S after the untick at the latest.
+
+    The seconds from the click to the player bar showing it go in `selection_follows_s`.
+    """
+    took = await watch.within(
+        lambda: shown.timeline.since(lambda value: value == player),
+        clicked,
+        FOLLOWS_S,
+        f"the player bar showing {player}",
+        lambda: f"the player bar showed {shown.describe(clicked)}",
+    )
+    record_property("selection_follows_s", round(took, 2))
+
+
 async def _leader_out(
     client: MusicAssistantClient,
     leader_id: str,
     member_ids: list[str],
+    leader: watch.Watcher[LeaderState | None],
     clicked: float,
     record_property: Callable[[str, object], None],
 ) -> None:
-    """Wait until UNGROUPED_S after the untick for the server to have the leader out, idle."""
+    """Pass when the server had the leader out, idle, UNGROUPED_S after the untick and still has.
 
-    def out() -> bool:
-        leader = client.players.get(leader_id)
-        return (
-            leader is not None
-            and leader.synced_to is None
-            and set(leader.group_members) <= {leader_id}
-            and leader.playback_state != PlaybackState.PLAYING
-            and all(
-                (member := client.players.get(member_id)) is None or member.synced_to != leader_id
-                for member_id in member_ids
-            )
-        )
-
-    out.__name__ = f"{LEADER} out of its group and idle"
-    await until(out, max(UNGROUPED_S - (time.monotonic() - clicked), 0.0), POLL_S)
-    record_property("leader_out_s", round(time.monotonic() - clicked, 1))
+    The seconds from the click to the server first having it so go in `leader_out_s`.
+    """
+    took = await watch.within(
+        lambda: leader.timeline.first(lambda state: state is not None and state.out),
+        clicked,
+        UNGROUPED_S,
+        f"{LEADER} out of its group and idle",
+        lambda: f"the server had {LEADER} {leader.describe(clicked)}",
+    )
+    record_property("leader_out_s", round(took, 1))
+    now = _leader_state(client, leader_id, member_ids)
+    assert now is not None and now.out, (
+        f"{LEADER} out of its group and idle {took:.1f} s after the untick, but now {now}"
+    )
     # the member that leads the others now, as the server chose
     leads = [
         player.name

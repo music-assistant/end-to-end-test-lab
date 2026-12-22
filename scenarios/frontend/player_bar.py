@@ -72,6 +72,13 @@ async def selected(page: Page) -> str:
     return label.removeprefix(SELECT_PLAYER)
 
 
+async def shown(page: Page) -> str | None:
+    """Return the player the player bar shows now, None without a player button; it never waits."""
+    buttons = bar(page).get_by_role("button", name=re.compile(rf"^{SELECT_PLAYER}"))
+    labels = await buttons.evaluate_all("(all) => all.map((b) => b.getAttribute('aria-label'))")
+    return str(labels[0] or "").removeprefix(SELECT_PLAYER) if labels else None
+
+
 def group_button(page: Page, count: int) -> Locator:
     """Return the player bar's button that opens the group panel of `count` players."""
     name = re.compile(rf"^{GROUP_MEMBERS}: {count} players?$", re.IGNORECASE)
