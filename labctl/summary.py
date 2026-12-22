@@ -15,6 +15,9 @@ NO_AREA = "-"
 # what the properties that name a failed browser test's kept files start with, see
 # scenarios/frontend/artifacts.py
 KEPT_PREFIX = "browser_"
+# the property of a probe's one-line reading, which only reports, see
+# scenarios/frontend/offer_probe.py
+PROBE = "probe"
 
 
 def format_run(summary: dict[str, Any], junit: Path) -> str:
@@ -29,10 +32,12 @@ def format_run(summary: dict[str, Any], junit: Path) -> str:
     if summary["exit_code"] == 0:
         line = f"{head}: green ({len(cases)} tests, {duration})"
         known = sum(runs.outcome(case) == "known" for case in cases.values())
-        return "\n".join([f"{line}, {known} known red" if known else line, *known_red_lines(cases)])
+        line = f"{line}, {known} known red" if known else line
+        return "\n".join([line, *known_red_lines(cases), *probe_lines(cases)])
     lines = [f"{head}: {at}, exit {summary['exit_code']}, {duration}"]
     for area, area_cases in _by_area(cases).items():
         lines += _area_lines(area, area_cases)
+    lines += probe_lines(cases)
     if "reruns" in summary:
         reruns = summary["reruns"]
         passed = sum(rerun["second"] == "pass" for rerun in reruns)
@@ -44,6 +49,15 @@ def format_run(summary: dict[str, Any], junit: Path) -> str:
 def known_red_lines(cases: dict[str, ET.Element]) -> list[str]:
     """Return a KNOWN line per known red a test hit and a notice per listed step that passed."""
     return [line for node_id, case in cases.items() for line in _known_lines(node_id, case)]
+
+
+def probe_lines(cases: dict[str, ET.Element]) -> list[str]:
+    """Return a PROBE line per reading of a probe a test recorded, passed or failed."""
+    return [
+        f"  PROBE {node_id}  {reading}"
+        for node_id, case in cases.items()
+        for reading in runs.property_values(case, PROBE)
+    ]
 
 
 def format_runs(

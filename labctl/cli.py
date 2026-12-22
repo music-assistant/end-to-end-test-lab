@@ -41,7 +41,7 @@ from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.devices import leased, wait_answer
 from labctl.leases import AUDIO, account_resource, device_resource
 from labctl.plan import RunSpec, plan
-from labctl.summary import format_run, format_runs, known_red_lines
+from labctl.summary import format_run, format_runs, known_red_lines, probe_lines
 
 # pytest's exit code when it collected nothing
 NO_TESTS_COLLECTED = 5
@@ -855,7 +855,8 @@ def _test(
             f"{summary['duration_s']:.0f} s, output in {run.dir}"
         )
         junit = run.dir / "junit.xml"
-        if junit.exists() and (lines := known_red_lines(runs.testcases(junit))):
+        cases = runs.testcases(junit) if junit.exists() else {}
+        if lines := [*known_red_lines(cases), *probe_lines(cases)]:
             click.echo("\n".join(lines))
         if failure is not None and completed:
             raise RuntimeError(failure)
