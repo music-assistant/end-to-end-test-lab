@@ -69,9 +69,13 @@ def locked(config: LabConfig) -> Iterator[None]:
 
 
 def sync_mirror(upstream: str, mirror: Path) -> None:
-    """Clone the bare mirror on first use, fetch it afterwards."""
+    """Clone the bare mirror on first use, fetch it from `upstream` afterwards."""
     # A --mirror clone fetches refs/* so refs/pull/<n>/head comes along.
     if mirror.exists():
+        # a changed upstream, such as a fork in lab.toml, takes effect at once; the prune drops
+        # the refs only the old one had
+        if _git(mirror, "remote", "get-url", "origin") != upstream:
+            _git(mirror, "remote", "set-url", "origin", upstream)
         _git(mirror, "fetch", "--prune", "origin")
     else:
         _git(None, "clone", "--mirror", upstream, str(mirror))

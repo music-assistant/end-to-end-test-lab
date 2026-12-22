@@ -174,18 +174,38 @@ def test_run_without_a_frontend_ref(monkeypatch: pytest.MonkeyPatch) -> None:
     assert served == [None]
 
 
+@pytest.mark.parametrize("lost", [False, True])
 def test_run_mounts_and_names_its_frontend(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    lost: bool,
 ) -> None:
-    """A run on a frontend ref mounts its build and names it in its header."""
+    """A run on a frontend ref mounts its own copy of the build and names it in its header.
+
+    A build that left the cache while the run waited for its lease is built again.
+    """
     stub_run(monkeypatch, lambda run: 0)
     mounted: list[object] = []
+    pinned: list[object] = []
 
     def render_compose(*args: object) -> dict[str, object]:
         mounted.append(args[-1])
         return {}
 
+    def pin(
+        config: LabConfig,
+        served: frontend.Frontend,
+        target: Path,
+        on_build: Callable[[str, str], None],
+    ) -> Path:
+        pinned.append(target)
+        if lost:
+            on_build(served.sha, served.version)
+        return target / frontend.PACKAGE
+
     monkeypatch.setattr(runs, "render_compose", render_compose)
+    monkeypatch.setattr(frontend, "pin", pin)
     config = load_config(REPO_ROOT / "config" / "lab.example.toml")
     served = frontend.Frontend("main", "f" * 40, "2.17.409-11-gfffffff", tmp_path / "package")
     checkout = refs.Checkout("dev", "0" * 40, tmp_path, "base", served)
@@ -193,12 +213,15 @@ def test_run_mounts_and_names_its_frontend(
 
     cli._test(config, HeldLease("lease-1"), run, checkout, "a", runs.Selection("music"), False, 0.0)
 
-    assert mounted == [tmp_path / "package"]
-    header = capsys.readouterr().out.splitlines()[0]
-    assert header == (
+    assert pinned == [run.frontend_dir]
+    assert mounted == [run.frontend_dir / frontend.PACKAGE]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
         "run run-1: dev at 000000000000, frontend main at ffffffffffff (2.17.409-11-gfffffff),"
         " roles -, devices sonos-1, accounts a"
     )
+    rebuilt = "run run-1: frontend main at ffffffffffff left the cache, building"
+    assert (lines[1] == rebuilt) is lost
 
 
 class FakeSets:

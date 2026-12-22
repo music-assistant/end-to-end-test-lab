@@ -400,7 +400,7 @@ machine, so the URL `bin/lab accounts init` prints opens as is. Untested.
 /srv/lab/golden/tier1/   seed settings.json, auth.db and token for runs without an account set
 /srv/lab/accounts/<set>/ golden data dir, password, token, compose.yml of the login instance
 /srv/lab/music/<version>/ generated tone library per manifest version, mounted read-only at /music/tones
-/srv/lab/cache/          uv cache (mounted into servers), cliairplay binaries, frontend/<sha>/ builds (a run's own one mounted read-only)
+/srv/lab/cache/          uv cache (mounted into servers), cliairplay binaries, frontend/<sha>/ builds (hard-linked into the runs that serve them)
 /srv/lab/secrets/        app_vars.json, mode 0700
 /srv/lab/labd.sock       broker socket; /srv/lab/state.json its persisted leases and queue
 /srv/lab/soloist-canary/ last Soloist build the canary saw (state.json) and its lock

@@ -75,3 +75,19 @@ def test_base_image(tmp_path: Path, shas: dict[str, str]) -> None:
     assert refs.base_image(mirror, shas["dev"], IMAGES) == "server:nightly"
     assert refs.base_image(mirror, shas["feature"], IMAGES) == "server:nightly"
     assert refs.base_image(mirror, shas["base"], IMAGES) == "server:nightly"
+
+
+def test_mirror_follows_a_changed_upstream(tmp_path: Path, shas: dict[str, str]) -> None:
+    """A mirror whose upstream changed, such as to a fork, fetches from the new one."""
+    mirror = tmp_path / "server.git"
+    fork = tmp_path / "fork"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "upstream"), str(fork)], check=True)
+    forked = commit(fork, "dev", "fork_change")
+
+    refs.sync_mirror(str(fork), mirror)
+
+    assert git(mirror, "remote", "get-url", "origin") == str(fork)
+    assert refs.resolve(mirror, "dev") == forked
+    # the fork's clone has no pull refs, so the fetch drops them
+    with pytest.raises(subprocess.CalledProcessError):
+        refs.resolve(mirror, "pr/7")

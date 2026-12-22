@@ -11,9 +11,9 @@ export UV_CACHE_DIR=/cache/uv
 export URLLIB3_NO_OVERRIDE=1
 
 # /src is read-only, which rules out an editable install (it writes egg-info into the source).
-# The server serves whatever music_assistant_frontend imports as, so a run's frontend build goes
-# ahead of the one the venv installed from the ref's pin; mounted over that one, it would fail
-# the pin's install, which touches it.
+# The server serves whatever music_assistant_frontend imports as, so a run's frontend build, whose
+# __init__.py is the lab's own, goes ahead of the one the venv installed from the ref's pin;
+# mounted over that one, it would fail the pin's install, which touches it.
 set_python_path() {
     export PYTHONPATH=/src
     if [ -d "$FRONTEND/music_assistant_frontend" ]; then

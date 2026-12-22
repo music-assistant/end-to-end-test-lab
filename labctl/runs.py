@@ -166,6 +166,11 @@ class Run:
         return self.dir / "tones"
 
     @property
+    def frontend_dir(self) -> Path:
+        """With --frontend: the run's own copy of the build it serves, hard links into the cache."""
+        return self.dir / "frontend"
+
+    @property
     def src_dir(self) -> Path:
         """The run's copy of the lab repo files it mounts (RUN_SRC)."""
         return self.dir / "src"
@@ -251,7 +256,9 @@ def load(config: LabConfig, run_id: str) -> Run:
     run_dir = config.runs_dir / run_id
     services = yaml.safe_load((run_dir / "compose.yml").read_text())["services"]
     roles = tuple(role for role in services["tests"]["environment"]["LAB_ROLES"].split(",") if role)
-    [data] = [v.removesuffix(":/data") for v in services["ma"]["volumes"] if v.endswith(":/data")]
+    # a frontend build is a mount in long syntax
+    volumes = [v for v in services["ma"]["volumes"] if isinstance(v, str)]
+    [data] = [v.removesuffix(":/data") for v in volumes if v.endswith(":/data")]
     account_data = None if Path(data) == run_dir / "data" else Path(data)
     # run.json of runs older than gate areas, devices, purposes, protocols or recordings lacks
     # those keys
@@ -349,7 +356,10 @@ def render_compose(
     # loopback only: bootstrap on the VM reaches MA, nothing outside the VM does
     ma = ma_service(config, ma_image, worktree, run.data_dir, f"127.0.0.1::{MA_PORT}")
     if frontend is not None:
-        ma["volumes"].append(f"{frontend}:{FRONTEND_MOUNT}:ro")
+        # a missing build fails the run instead of docker making an empty directory of it, which
+        # would serve the pinned frontend unnoticed
+        mount = {"type": "bind", "source": str(frontend), "target": FRONTEND_MOUNT}
+        ma["volumes"].append({**mount, "read_only": True, "bind": {"create_host_path": False}})
     if run.hardware:
         # macvlan has no port publishing: the VM reaches the server at its LAN address
         del ma["ports"]

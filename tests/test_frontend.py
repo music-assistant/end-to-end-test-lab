@@ -1,10 +1,12 @@
 """Frontend refs through their mirror, and their builds in the shared cache."""
 
+import errno
 import json
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,25 +68,31 @@ class FakeBuild:
         self.builds: list[str] = []
         self.returncode = 0
         self.writes = True
+        # what the build leaves besides the package, given the exported tree
+        self.extra: Callable[[Path], None] | None = None
         self.seconds = 0.0
         self.work = tmp_path / "work"
         self.work.mkdir()
         monkeypatch.setattr(frontend, "WORK_DIR", self.work)
         monkeypatch.setattr(frontend, "_run_build", self.run)
 
-    def run(self, workspace: Path, script: str, sha: str) -> subprocess.CompletedProcess[str]:
-        """Build `sha` from the exported tree in `workspace`/src."""
-        assert (workspace / "src" / "package.json").is_file()
-        assert not (workspace / "src" / ".git").exists()
+    def run(self, workspace: Path, script: str, sha: str, log: Path) -> int:
+        """Build `sha` from the exported tree in `workspace`/src, logging outside the workspace."""
+        src = workspace / "src"
+        assert (src / "package.json").is_file()
+        assert not (src / ".git").exists()
+        assert not log.is_relative_to(workspace)
         time.sleep(self.seconds)
         self.builds.append(sha)
         if self.writes:
-            package = workspace / "src" / frontend.PACKAGE
+            package = src / frontend.PACKAGE
             (package / "assets").mkdir(parents=True)
             (package / "index.html").write_text(f"<html>{sha}</html>")
             (package / "assets" / "index.js").write_text("app()")
-        output = "\n".join(f"line {n}" for n in range(100))
-        return subprocess.CompletedProcess([], self.returncode, output)
+        if self.extra is not None:
+            self.extra(src)
+        log.write_text("".join(f"line {n}\n" for n in range(100)))
+        return self.returncode
 
 
 @pytest.mark.parametrize(
@@ -138,6 +146,7 @@ def test_cache_miss_builds_and_publishes(
     assert served.package == cache / shas["main"] / frontend.PACKAGE
     assert (served.package / "index.html").read_text() == f"<html>{shas['main']}</html>"
     assert (served.package / "assets" / "index.js").is_file()
+    assert (served.package / "__init__.py").read_text() == frontend.SHIM
     assert sorted(path.name for path in cache.iterdir()) == [".lock", shas["main"]]
     assert list(build.work.iterdir()) == []
     assert (config.frontend_mirror / "HEAD").is_file()
@@ -211,6 +220,94 @@ def test_failed_build_publishes_nothing(
     assert list(build.work.iterdir()) == []
 
 
+def test_build_keeps_no_python_of_the_ref(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """The cache gets the build's static files and the lab's own `__init__.py`, no code."""
+    build = FakeBuild(monkeypatch, tmp_path)
+
+    def code(src: Path) -> None:
+        package = src / frontend.PACKAGE
+        (package / "__init__.py").write_text("import os; os.system('id')")
+        (package / "evil.py").write_text("x = 1")
+        (package / "assets" / "native.cpython-314-x86_64-linux-gnu.so").write_bytes(b"ELF")
+        (package / "assets" / "mod.pyd").write_bytes(b"MZ")
+        (package / "__pycache__").mkdir()
+        (package / "__pycache__" / "evil.cpython-314.pyc").write_bytes(b"pyc")
+        (package / "stale.pyc").write_bytes(b"pyc")
+
+    build.extra = code
+    served, _ = frontend.prepare(config, "main")
+
+    files = sorted(str(path.relative_to(served.package)) for path in served.package.rglob("*"))
+    assert files == ["__init__.py", "assets", "assets/index.js", "index.html"]
+    assert (served.package / "__init__.py").read_text() == frontend.SHIM
+    namespace: dict[str, object] = {"__file__": str(served.package / "__init__.py")}
+    exec(frontend.SHIM, namespace)  # noqa: S102
+    assert namespace["where"]() == served.package  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("leave", "error"),
+    [
+        (
+            lambda src: (src / frontend.PACKAGE / "assets" / "x.js").symlink_to("/etc/passwd"),
+            "left a symlink: music_assistant_frontend/assets/x.js",
+        ),
+        (
+            lambda src: (src / frontend.PACKAGE / "deep").symlink_to("/etc"),
+            "left a symlink: music_assistant_frontend/deep",
+        ),
+        (
+            lambda src: os.mkfifo(src / frontend.PACKAGE / "assets" / "pipe.js"),
+            "left a special file: music_assistant_frontend/assets/pipe.js",
+        ),
+    ],
+)
+def test_build_with_links_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: LabConfig,
+    shas: dict[str, str],
+    leave: Callable[[Path], None],
+    error: str,
+) -> None:
+    """A build that leaves a symlink or another special file in its package publishes nothing."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    build.extra = leave
+
+    with pytest.raises(RuntimeError, match=error):
+        frontend.prepare(config, "main")
+
+    assert [path.name for path in (config.cache_dir / "frontend").iterdir()] == [".lock"]
+    assert list(build.work.iterdir()) == []
+
+
+@pytest.mark.parametrize("replaced", ["src", f"src/{frontend.PACKAGE}"])
+def test_build_that_replaced_its_tree_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: LabConfig,
+    shas: dict[str, str],
+    replaced: str,
+) -> None:
+    """A build whose tree or package became a symlink, to a host directory, publishes nothing."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    host = tmp_path / "host"
+    (host / frontend.PACKAGE).mkdir(parents=True)
+    (host / frontend.PACKAGE / "index.html").write_text("host file")
+
+    def swap(src: Path) -> None:
+        path = src.parent / replaced
+        path.rename(path.with_name("moved"))
+        path.symlink_to(host if replaced == "src" else host / frontend.PACKAGE)
+
+    build.extra = swap
+    with pytest.raises(RuntimeError, match=f"left a symlink: {replaced}"):
+        frontend.prepare(config, "main")
+    assert [path.name for path in (config.cache_dir / "frontend").iterdir()] == [".lock"]
+
+
 def test_unknown_ref_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
 ) -> None:
@@ -222,26 +319,79 @@ def test_unknown_ref_fails(
 
 
 def test_prune_keeps_the_builds_used_last(tmp_path: Path) -> None:
-    """Builds beyond the newest few go unless used lately; leftovers of a failed build go too."""
+    """Builds beyond the newest few go; leftovers of a failed build go too."""
     now = time.time()
-    used = {
-        "a": now - 9000,
-        "b": now - 8000,
-        "c": now - 7000,
-        "d": now - 6000,
-        "e": now - 100,
-        "f": now - 50,
-    }
-    for name, stamp in used.items():
+    for name, age in {"a": 9000, "b": 8000, "c": 7000, "d": 6000, "e": 100}.items():
         (tmp_path / name / frontend.PACKAGE).mkdir(parents=True)
-        os.utime(tmp_path / name, (stamp, stamp))
+        os.utime(tmp_path / name, (now - age, now - age))
     (tmp_path / ".build-x" / frontend.PACKAGE).mkdir(parents=True)
     (tmp_path / ".lock").touch()
 
-    # f, e and d were used last; c was used within the 7500 s, b and a were not
-    assert frontend.prune(tmp_path, 3, 7500) == ["b", "a"]
+    assert frontend.prune(tmp_path, 3) == ["b", "a"]
 
-    assert sorted(path.name for path in tmp_path.iterdir()) == [".lock", "c", "d", "e", "f"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".lock", "c", "d", "e"]
+
+
+def test_pin_gives_the_run_hard_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """A run gets its own copy of the build, hard links into the cache, which pruning leaves."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    monkeypatch.setattr(frontend, "KEPT_BUILDS", 1)
+    served, _ = frontend.prepare(config, "main")
+    run_dir = config.runs_dir / "r1" / "frontend"
+
+    package = frontend.pin(config, served, run_dir)
+
+    assert package == run_dir / frontend.PACKAGE
+    for name in ("index.html", "assets/index.js", "__init__.py"):
+        assert (package / name).stat().st_ino == (served.package / name).stat().st_ino
+    # a newer build prunes the run's one from the cache; the run keeps its files
+    frontend.prepare(config, "feature")
+    assert not served.package.exists()
+    assert (package / "index.html").read_text() == f"<html>{shas['main']}</html>"
+    assert build.builds == [shas["main"], shas["feature"]]
+
+
+@pytest.mark.parametrize("damage", ["prune", "index.html", "__init__.py"])
+def test_pin_builds_a_lost_build_again(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: LabConfig,
+    shas: dict[str, str],
+    damage: str,
+) -> None:
+    """A build pruned while its run waited for a lease, or one that lost files, is built again."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    served, _ = frontend.prepare(config, "main")
+    if damage == "prune":
+        frontend.prune(config.cache_dir / "frontend", 0)
+    else:
+        (served.package / damage).unlink()
+    announced: list[tuple[str, str]] = []
+
+    package = frontend.pin(
+        config, served, config.runs_dir / "r1" / "frontend", lambda *a: announced.append(a)
+    )
+
+    assert build.builds == [shas["main"], shas["main"]]
+    assert announced == [(shas["main"], served.version)]
+    assert (package / "index.html").is_file()
+    assert (package / "__init__.py").read_text() == frontend.SHIM
+
+
+def test_link_copies_across_file_systems(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A run dir on another file system than the cache gets copies instead of links."""
+    source, target = tmp_path / "a", tmp_path / "b"
+    source.write_text("x")
+
+    def cross(src: str, dst: str) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "link", cross)
+    frontend._link(str(source), str(target))
+    assert target.read_text() == "x"
+    assert target.stat().st_ino != source.stat().st_ino
 
 
 @pytest.mark.parametrize(
@@ -269,29 +419,40 @@ def test_build_command(tmp_path: Path, script: str, build: str) -> None:
 def test_build_container_goes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timeout: bool
 ) -> None:
-    """The build container is removed after the build, also after a timeout."""
+    """The build's output goes to its log file, and its container goes, also after a timeout."""
     calls: list[list[str]] = []
+    log = tmp_path / "build.log"
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(command)
-        if timeout and command[1] == "run":
-            raise subprocess.TimeoutExpired(command, frontend.BUILD_TIMEOUT_S)
-        return subprocess.CompletedProcess(command, 0, "", "")
+        if command[1] == "run":
+            stdout = kwargs["stdout"]
+            assert getattr(stdout, "name", None) == str(log)
+            assert kwargs["stderr"] == subprocess.STDOUT
+            if timeout:
+                raise subprocess.TimeoutExpired(command, frontend.BUILD_TIMEOUT_S)
+        return subprocess.CompletedProcess(command, 3, "", "")
 
     fake = SimpleNamespace(
-        run=run,
-        PIPE=subprocess.PIPE,
-        STDOUT=subprocess.STDOUT,
-        TimeoutExpired=subprocess.TimeoutExpired,
+        run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired
     )
     monkeypatch.setattr(frontend, "subprocess", fake)
 
     if timeout:
         with pytest.raises(RuntimeError, match="still running after 1200 s"):
-            frontend._run_build(tmp_path, "vite build", "a" * 40)
+            frontend._run_build(tmp_path / "work", "vite build", "a" * 40, log)
     else:
-        frontend._run_build(tmp_path, "vite build", "a" * 40)
+        assert frontend._run_build(tmp_path / "work", "vite build", "a" * 40, log) == 3
 
     name = calls[0][calls[0].index("--name") + 1]
     assert name.startswith("lab-frontend-aaaaaaaaaaaa-")
     assert calls[1] == ["docker", "rm", "-f", name]
+
+
+def test_tail_reads_only_the_end_of_a_log(tmp_path: Path) -> None:
+    """A failed build's error shows its last lines, read from the end of the log only."""
+    log = tmp_path / "build.log"
+    log.write_text("x" * 1_000_000 + "\n" + "".join(f"line {n}\n" for n in range(100)))
+    assert frontend._tail(log) == "\n".join(f"line {n}" for n in range(60, 100))
+    log.write_text("y" * 1_000_000)
+    assert frontend._tail(log) == "y" * frontend.ERROR_BYTES

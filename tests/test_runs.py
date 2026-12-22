@@ -283,14 +283,25 @@ def test_run_json_round_trip(config: LabConfig) -> None:
 
 
 def test_frontend_build_is_served(config: LabConfig) -> None:
-    """A run on a frontend ref mounts its build where the server's entrypoint looks for it."""
-    run = runs.Run("r1", config.runs_dir / "r1", ("slim-1",))
-    package = Path("/srv/lab/cache/frontend/f00/music_assistant_frontend")
+    """A run on a frontend ref mounts its copy of the build where the entrypoint looks for it.
+
+    A missing copy fails the run instead of becoming an empty directory, and the run still loads.
+    """
+    checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
+    run = runs.create(config, checkout, ("slim-1",))
+    package = run.frontend_dir / "music_assistant_frontend"
     project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE, frontend=package)
-    volumes = project["services"]["ma"]["volumes"]
-    assert f"{package}:/frontend/music_assistant_frontend:ro" in volumes
+    assert project["services"]["ma"]["volumes"][3] == {
+        "type": "bind",
+        "source": str(package),
+        "target": "/frontend/music_assistant_frontend",
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
     pinned = render(config, "slim")["ma"]["volumes"]
-    assert not any("/frontend" in volume for volume in pinned)  # type: ignore[attr-defined]
+    assert not any("/frontend" in str(volume) for volume in pinned)  # type: ignore[attr-defined]
+    runs.write_compose(run, project)
+    assert runs.load(config, run.id).data_dir == run.dir / "data"
 
 
 @pytest.mark.parametrize(

@@ -608,6 +608,15 @@ def _prepare_frontend(config: LabConfig, ref: str) -> frontend.Frontend:
     return served
 
 
+def _pin_frontend(config: LabConfig, run: runs.Run, served: frontend.Frontend) -> Path:
+    """Give a run its own copy of its frontend build; build it again if it left the cache."""
+
+    def building(sha: str, version: str) -> None:
+        click.echo(f"run {run.id}: frontend {served.ref} at {sha[:12]} left the cache, building")
+
+    return frontend.pin(config, served, run.frontend_dir, building)
+
+
 def _run_all(
     config: LabConfig,
     ref: str,
@@ -765,6 +774,7 @@ def _test(
     served = checkout.frontend
     ui = f", frontend {served.ref} at {served.sha[:12]} ({served.version})" if served else ""
     click.echo(f"run {run.id}: {checkout.ref} at {checkout.sha[:12]}{ui}, roles {roles}{on}")
+    package = _pin_frontend(config, run, served) if served else None
     cliairplay = refs.fetch_cliairplay(checkout.worktree, config.cache_dir)
     runs.prepare_worktree(checkout.worktree, cliairplay)
     ma_image, base_digest = runs.build_ma_image(checkout.image)
@@ -788,7 +798,7 @@ def _test(
         token,
         selection,
         broker_lease,
-        served.package if served else None,
+        package,
     )
     runs.write_compose(run, project)
     exit_code: int | None = None

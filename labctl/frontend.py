@@ -4,22 +4,26 @@
 the one the server pins. A build runs the ref's own code, so it runs in a throwaway node
 container as the invoking user, with nothing mounted but its workspace. The workspace takes
 about 650 MB and the build about 3.6 GB of memory at its peak, so it sits on the host's own disk,
-never on a tmpfs `/tmp` or the shared volume, and goes after the build. The shared cache gets
-only the built package, about 21 MB, published by rename.
+never on a tmpfs `/tmp` or the shared volume, and goes after the build.
+
+The shared cache gets only the build's static files, about 21 MB, published by rename, with the
+lab's own `__init__.py`: the server imports the package, and must run no Python of the ref. Each
+run serves a copy of its own, hard links into the cache, which pruning the cache never reaches.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,13 +44,27 @@ WORK_DIR = Path("/var/tmp")
 BUILD_TIMEOUT_S = 20 * 60
 # how many builds the cache keeps, by their last use
 KEPT_BUILDS = 5
-# the last lines of a failed build's output that its error shows
+# what a failed build's error shows of its log: its last lines, read from at most its last bytes
 ERROR_LINES = 40
+ERROR_BYTES = 64 * 1024
+# what the build may bring that the server would import or load, which the cache leaves out
+CODE = ("*.py", "*.pyc", "*.pyd", "*.so", "__pycache__")
+# the package's `__init__.py` in the cache: the server only calls `where()`, as the frontend's own
+# `public/__init__.py` defines it
+SHIM = '''"""A frontend build the lab serves; the lab wrote this file, not the frontend ref."""
+
+from pathlib import Path
+
+
+def where() -> Path:
+    """Return the directory of the frontend's files."""
+    return Path(__file__).parent
+'''
 
 
 @dataclass(frozen=True)
 class Frontend:
-    """A frontend ref resolved to a sha, its version and the built package the server serves."""
+    """A frontend ref resolved to a sha, its version and its built package in the cache."""
 
     ref: str
     sha: str
@@ -66,42 +84,50 @@ def prepare(
 
     The cache has one build per sha; a miss builds it first, after calling `on_build` with the
     sha and version. Builds run one at a time across the lab, so a run that waits for another
-    run's build of the same sha finds it in the cache. Afterwards the cache keeps the
-    `KEPT_BUILDS` builds used last, and any build used within a kept run's hold.
+    run's build of the same sha finds it in the cache.
     """
     cache = config.cache_dir / "frontend"
     with _locked(cache):
         refs.sync_mirror(config.frontend_upstream, config.frontend_mirror)
         sha = refs.resolve(config.frontend_mirror, ref)
         version = refs.describe(config.frontend_mirror, sha)
-        build = cache / sha
-        built = not build.is_dir()
-        if built:
-            if on_build is not None:
-                on_build(sha, version)
-            _build(config.frontend_mirror, sha, build)
-        # its last use, which pruning goes by
-        os.utime(build)
-        prune(cache, KEPT_BUILDS, config.broker.keep_ttl_s)
-    return Frontend(ref, sha, version, build / PACKAGE), built
+        built = _ensure(config, sha, version, on_build)
+    return Frontend(ref, sha, version, cache / sha / PACKAGE), built
 
 
-def prune(cache: Path, keep: int, min_age_s: float) -> list[str]:
+def pin(
+    config: LabConfig,
+    served: Frontend,
+    target: Path,
+    on_build: Callable[[str, str], None] | None = None,
+) -> Path:
+    """Give a run its own copy of the build of `served` in `target`; return its package there.
+
+    The copy is hard links into the cache where the file system allows, so it costs no room, and
+    pruning the cache never takes a file a run serves. A build that left the cache since
+    `prepare`, as while the run waited for its lease, is built again, after calling `on_build`.
+    """
+    with _locked(config.cache_dir / "frontend"):
+        _ensure(config, served.sha, served.version, on_build)
+        package = target / PACKAGE
+        shutil.copytree(served.package, package, symlinks=True, copy_function=_link)
+    return package
+
+
+def prune(cache: Path, keep: int) -> list[str]:
     """Remove all but the `keep` builds used last, and what failed builds left; return the shas.
 
-    A build used within `min_age_s` stays, as a run may still serve it. Call it under the lock.
+    Runs serve copies of their own, so a build can go while runs use it. Call it under the lock.
     """
     builds = sorted(
         (path for path in cache.iterdir() if path.is_dir() and not path.name.startswith(".")),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
-    cutoff = time.time() - min_age_s
-    removed = [path for path in builds[keep:] if path.stat().st_mtime < cutoff]
     # under the lock no build is publishing, so a staged one is what an interrupted build left
-    for path in [*removed, *cache.glob(".build-*")]:
+    for path in [*builds[keep:], *cache.glob(".build-*")]:
         shutil.rmtree(path)
-    return [path.name for path in removed]
+    return [path.name for path in builds[keep:]]
 
 
 def build_command(workspace: Path, script: str, name: str) -> list[str]:
@@ -126,18 +152,48 @@ def build_command(workspace: Path, script: str, name: str) -> list[str]:
     ]
 
 
+def _ensure(
+    config: LabConfig, sha: str, version: str, on_build: Callable[[str, str], None] | None
+) -> bool:
+    """Have a complete build of `sha` in the cache, used last; return whether it was built.
+
+    Call it under the lock.
+    """
+    cache = config.cache_dir / "frontend"
+    build = cache / sha
+    built = not _complete(build)
+    if built:
+        # an entry that lost files
+        shutil.rmtree(build, ignore_errors=True)
+        if on_build is not None:
+            on_build(sha, version)
+        _build(config.frontend_mirror, sha, build)
+    # its last use, which pruning goes by
+    os.utime(build)
+    prune(cache, KEPT_BUILDS)
+    return built
+
+
+def _complete(build: Path) -> bool:
+    """Return whether a cache entry has the frontend's index and the lab's own `__init__.py`."""
+    package = build / PACKAGE
+    shim = package / "__init__.py"
+    return (package / "index.html").is_file() and shim.is_file() and shim.read_text() == SHIM
+
+
 def _build(mirror: Path, sha: str, target: Path) -> None:
-    """Build the frontend at `sha` in a workspace of its own and publish its package at `target`."""
-    with tempfile.TemporaryDirectory(prefix="lab-frontend-", dir=WORK_DIR) as work:
-        workspace = Path(work)
+    """Build the frontend at `sha` and publish its static files with the lab's shim at `target`."""
+    with tempfile.TemporaryDirectory(prefix="lab-frontend-", dir=WORK_DIR) as tmp:
+        # the container gets the workspace only; its log stays out of the container's reach
+        workspace, log = Path(tmp) / "work", Path(tmp) / "build.log"
         src = workspace / "src"
         _export(mirror, sha, src)
         script = json.loads((src / "package.json").read_text())["scripts"]["build"]
-        result = _run_build(workspace, script, sha)
-        if result.returncode != 0:
-            tail = "\n".join(result.stdout.splitlines()[-ERROR_LINES:])
-            msg = f"frontend build of {sha[:12]} failed with exit {result.returncode}:\n{tail}"
+        returncode = _run_build(workspace, script, sha, log)
+        if returncode != 0:
+            msg = f"frontend build of {sha[:12]} failed with exit {returncode}:\n{_tail(log)}"
             raise RuntimeError(msg)
+        _check_files(src, sha)
         if not (src / PACKAGE / "index.html").is_file():
             msg = f"frontend build of {sha[:12]} wrote no {PACKAGE}/index.html"
             raise RuntimeError(msg)
@@ -145,28 +201,34 @@ def _build(mirror: Path, sha: str, target: Path) -> None:
         # first and then renamed into it
         staged = target.with_name(f".build-{sha}-{secrets.token_hex(3)}")
         try:
-            shutil.copytree(src / PACKAGE, staged / PACKAGE)
+            shutil.copytree(
+                src / PACKAGE,
+                staged / PACKAGE,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(*CODE),
+            )
+            (staged / PACKAGE / "__init__.py").write_text(SHIM)
             staged.rename(target)
         finally:
             shutil.rmtree(staged, ignore_errors=True)
 
 
-def _run_build(workspace: Path, script: str, sha: str) -> subprocess.CompletedProcess[str]:
-    """Run the build container on `workspace` with the ref's build `script`; return its result.
+def _run_build(workspace: Path, script: str, sha: str, log: Path) -> int:
+    """Run the build container on `workspace` with the ref's build `script`; return its exit.
 
-    Its output, stderr included, is the result's stdout.
+    Its output, stderr included, goes to `log`.
     """
     name = f"lab-frontend-{sha[:12]}-{secrets.token_hex(2)}"
     command = build_command(workspace, script, name)
     try:
-        return subprocess.run(
-            command,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=BUILD_TIMEOUT_S,
-        )
+        with log.open("wb") as output:
+            return subprocess.run(
+                command,
+                check=False,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                timeout=BUILD_TIMEOUT_S,
+            ).returncode
     except subprocess.TimeoutExpired as err:
         msg = f"frontend build of {sha[:12]} still running after {BUILD_TIMEOUT_S} s, stopped"
         raise RuntimeError(msg) from err
@@ -175,8 +237,39 @@ def _run_build(workspace: Path, script: str, sha: str) -> subprocess.CompletedPr
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
+def _check_files(src: Path, sha: str) -> None:
+    """Fail unless the build's package is plain directories and regular files.
+
+    A build could leave a symlink to a file of the host, which a copy would then publish.
+    """
+    package = src / PACKAGE
+    for path in (src, package):
+        if path.is_symlink():
+            msg = f"frontend build of {sha[:12]} left a symlink: {path.relative_to(src.parent)}"
+            raise RuntimeError(msg)
+    for root, dirs, files in os.walk(package, followlinks=False):
+        for name in [*dirs, *files]:
+            path = Path(root) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                msg = f"frontend build of {sha[:12]} left a symlink: {path.relative_to(src)}"
+                raise RuntimeError(msg)
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                msg = f"frontend build of {sha[:12]} left a special file: {path.relative_to(src)}"
+                raise RuntimeError(msg)
+
+
+def _tail(log: Path) -> str:
+    """Return the last lines of a build's log, read from at most its last ERROR_BYTES."""
+    with log.open("rb") as output:
+        output.seek(max(0, output.seek(0, os.SEEK_END) - ERROR_BYTES))
+        text = output.read().decode(errors="replace")
+    return "\n".join(text.splitlines()[-ERROR_LINES:])
+
+
 def _export(mirror: Path, sha: str, src: Path) -> None:
     """Write the tree of `sha` into `src`, without the mirror's history."""
+    src.mkdir(parents=True)
     archive = src.with_suffix(".tar")
     subprocess.run(
         ["git", "-C", str(mirror), "archive", "--output", str(archive), sha],
@@ -187,6 +280,16 @@ def _export(mirror: Path, sha: str, src: Path) -> None:
     with tarfile.open(archive) as tar:
         tar.extractall(src, filter="data")
     archive.unlink()
+
+
+def _link(source: str, target: str) -> None:
+    """Hard-link `source` to `target`, or copy it where the two are on different file systems."""
+    try:
+        os.link(source, target)
+    except OSError as err:
+        if err.errno != errno.EXDEV:
+            raise
+        shutil.copy2(source, target)
 
 
 @contextlib.contextmanager
