@@ -9,6 +9,11 @@ never on a tmpfs `/tmp` or the shared volume, and goes after the build.
 The shared cache gets only the build's static files, about 21 MB, published by rename, with the
 lab's own `__init__.py`: the server imports the package, and must run no Python of the ref. Each
 run serves a copy of its own, hard links into the cache, which pruning the cache never reaches.
+
+Two locks guard the cache. The build lock is held for the mirror's fetch, a resolve and a build,
+which takes minutes; the cache lock only to check, publish, link or prune an entry, which takes
+moments. A run links its build under its lease, so it takes the cache lock alone and never waits
+for another sha's build; only a build that left the cache since `prepare` takes the build lock.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,8 +41,13 @@ NODE_IMAGE = "node:22"
 # vite's outDir, the Python package the server imports the frontend from
 PACKAGE = "music_assistant_frontend"
 # vue-tsc only checks types and takes about two thirds of the build, so the lab runs vite alone
-# when the build script is this
+# when the build script is this and no prebuild or postbuild script goes with it
 TYPE_CHECKED_BUILD = "vue-tsc --noEmit && vite build"
+# the scripts `pnpm build` runs around the build script
+LIFECYCLE_SCRIPTS = ("prebuild", "postbuild")
+# the build container's memory, swap included: a runaway build hits its own limit, instead of
+# squeezing the session's runs
+BUILD_MEMORY = "4g"
 # on the host's own disk: a session's /tmp is a tmpfs, where a build filled its swap
 WORK_DIR = Path("/var/tmp")
 # a build takes about 75 s, plus the node image's pull on a fresh host
@@ -49,6 +59,11 @@ ERROR_LINES = 40
 ERROR_BYTES = 64 * 1024
 # what the build may bring that the server would import or load, which the cache leaves out
 CODE = ("*.py", "*.pyc", "*.pyd", "*.so", "__pycache__")
+# in the cache dir: the lock held for a fetch, resolve and build, the one held for the entries,
+# and where a build is staged before its publish, which pruning never touches
+BUILD_LOCK = ".build.lock"
+CACHE_LOCK = ".lock"
+STAGING = ".staging"
 # the package's `__init__.py` in the cache: the server only calls `where()`, as the frontend's own
 # `public/__init__.py` defines it
 SHIM = '''"""A frontend build the lab serves; the lab wrote this file, not the frontend ref."""
@@ -83,15 +98,15 @@ def prepare(
     """Resolve `ref` through the frontend mirror and return its build, and whether it was built.
 
     The cache has one build per sha; a miss builds it first, after calling `on_build` with the
-    sha and version. Builds run one at a time across the lab, so a run that waits for another
-    run's build of the same sha finds it in the cache.
+    sha and version. Builds run one at a time across the lab, under the build lock, so a run that
+    waits for another run's build of the same sha finds it in the cache.
     """
     cache = config.cache_dir / "frontend"
-    with _locked(cache):
+    with _locked(cache / BUILD_LOCK):
         refs.sync_mirror(config.frontend_upstream, config.frontend_mirror)
         sha = refs.resolve(config.frontend_mirror, ref)
         version = refs.describe(config.frontend_mirror, sha)
-        built = _ensure(config, sha, version, on_build)
+        built = _build_once(config, sha, version, on_build)
     return Frontend(ref, sha, version, cache / sha / PACKAGE), built
 
 
@@ -104,44 +119,56 @@ def pin(
     """Give a run its own copy of the build of `served` in `target`; return its package there.
 
     The copy is hard links into the cache where the file system allows, so it costs no room, and
-    pruning the cache never takes a file a run serves. A build that left the cache since
-    `prepare`, as while the run waited for its lease, is built again, after calling `on_build`.
+    pruning the cache never takes a file a run serves. It takes the cache lock only, so a run
+    never waits for the build of another sha. A build that left the cache since `prepare`, as
+    while the run waited for its lease, is built again under the build lock, after calling
+    `on_build`.
     """
-    with _locked(config.cache_dir / "frontend"):
-        _ensure(config, served.sha, served.version, on_build)
-        package = target / PACKAGE
-        shutil.copytree(served.package, package, symlinks=True, copy_function=_link)
-    return package
+    cache = config.cache_dir / "frontend"
+    package = target / PACKAGE
+    if _link_build(cache, served.sha, package):
+        return package
+    with _locked(cache / BUILD_LOCK):
+        _build_once(config, served.sha, served.version, on_build)
+    if _link_build(cache, served.sha, package):
+        return package
+    msg = f"frontend build of {served.sha[:12]} left the cache again before its run linked it"
+    raise RuntimeError(msg)
 
 
 def prune(cache: Path, keep: int) -> list[str]:
-    """Remove all but the `keep` builds used last, and what failed builds left; return the shas.
+    """Remove all but the `keep` builds used last; return their shas.
 
-    Runs serve copies of their own, so a build can go while runs use it. Call it under the lock.
+    Runs serve copies of their own, so a build can go while runs use it. Call it under the cache
+    lock. It leaves the staging dir, which only a builder clears, under the build lock.
     """
     builds = sorted(
         (path for path in cache.iterdir() if path.is_dir() and not path.name.startswith(".")),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
-    # under the lock no build is publishing, so a staged one is what an interrupted build left
-    for path in [*builds[keep:], *cache.glob(".build-*")]:
+    for path in builds[keep:]:
         shutil.rmtree(path)
     return [path.name for path in builds[keep:]]
 
 
-def build_command(workspace: Path, script: str, name: str) -> list[str]:
+def build_command(workspace: Path, scripts: Mapping[str, str], name: str) -> list[str]:
     """Return the docker command that installs and builds the frontend in `workspace`/src.
 
-    `script` is the ref's build script and `name` the container's name.
+    `scripts` are the ref's package.json scripts and `name` the container's name.
     """
-    # vue-tsc --noEmit writes nothing, so vite alone builds the same package
-    build = "pnpm exec vite build" if script == TYPE_CHECKED_BUILD else "pnpm build"
+    # vue-tsc --noEmit writes nothing, so vite alone builds the same package, unless pnpm would
+    # run more around the build script
+    vite_alone = scripts.get("build") == TYPE_CHECKED_BUILD and not any(
+        script in scripts for script in LIFECYCLE_SCRIPTS
+    )
+    build = "pnpm exec vite build" if vite_alone else "pnpm build"
     install = "pnpm install --frozen-lockfile --store-dir /work/store"
     steps = f"cd /work/src && corepack {install} && corepack {build}"
     return [
         *("docker", "run", "--rm", "--init", "--name", name),
         *("--user", f"{os.getuid()}:{os.getgid()}"),
+        *("--memory", BUILD_MEMORY, "--memory-swap", BUILD_MEMORY),
         # everything the build writes stays in the workspace
         *("-e", "HOME=/work/home", "-e", "COREPACK_HOME=/work/corepack"),
         *("-e", "COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "-e", "CI=true"),
@@ -152,26 +179,50 @@ def build_command(workspace: Path, script: str, name: str) -> list[str]:
     ]
 
 
-def _ensure(
+def _build_once(
     config: LabConfig, sha: str, version: str, on_build: Callable[[str, str], None] | None
 ) -> bool:
     """Have a complete build of `sha` in the cache, used last; return whether it was built.
 
-    Call it under the lock.
+    Call it under the build lock: it checks the cache again, as another builder may have built
+    the sha meanwhile, and holds the cache lock only for that check and for the publish.
     """
     cache = config.cache_dir / "frontend"
     build = cache / sha
-    built = not _complete(build)
-    if built:
-        # an entry that lost files
-        shutil.rmtree(build, ignore_errors=True)
-        if on_build is not None:
-            on_build(sha, version)
-        _build(config.frontend_mirror, sha, build)
-    # its last use, which pruning goes by
-    os.utime(build)
-    prune(cache, KEPT_BUILDS)
-    return built
+    with _locked(cache / CACHE_LOCK):
+        if _complete(build):
+            # its last use, which pruning goes by
+            os.utime(build)
+            return False
+    if on_build is not None:
+        on_build(sha, version)
+    # only a builder uses it, under the build lock, so what it holds an interrupted build left
+    staging = cache / STAGING
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    try:
+        staged = staging / sha
+        _build(config.frontend_mirror, sha, staged)
+        with _locked(cache / CACHE_LOCK):
+            # an entry that lost files
+            shutil.rmtree(build, ignore_errors=True)
+            staged.rename(build)
+            os.utime(build)
+            prune(cache, KEPT_BUILDS)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return True
+
+
+def _link_build(cache: Path, sha: str, package: Path) -> bool:
+    """Link a complete build of `sha` to `package` under the cache lock; return whether it was."""
+    build = cache / sha
+    with _locked(cache / CACHE_LOCK):
+        if not _complete(build):
+            return False
+        os.utime(build)
+        shutil.copytree(build / PACKAGE, package, symlinks=True, copy_function=_link)
+    return True
 
 
 def _complete(build: Path) -> bool:
@@ -181,45 +232,40 @@ def _complete(build: Path) -> bool:
     return (package / "index.html").is_file() and shim.is_file() and shim.read_text() == SHIM
 
 
-def _build(mirror: Path, sha: str, target: Path) -> None:
-    """Build the frontend at `sha` and publish its static files with the lab's shim at `target`."""
+def _build(mirror: Path, sha: str, staged: Path) -> None:
+    """Build the frontend at `sha` and stage its static files with the lab's shim in `staged`."""
     with tempfile.TemporaryDirectory(prefix="lab-frontend-", dir=WORK_DIR) as tmp:
         # the container gets the workspace only; its log stays out of the container's reach
         workspace, log = Path(tmp) / "work", Path(tmp) / "build.log"
         src = workspace / "src"
         _export(mirror, sha, src)
-        script = json.loads((src / "package.json").read_text())["scripts"]["build"]
-        returncode = _run_build(workspace, script, sha, log)
+        scripts = json.loads((src / "package.json").read_text()).get("scripts", {})
+        returncode = _run_build(workspace, scripts, sha, log)
         if returncode != 0:
-            msg = f"frontend build of {sha[:12]} failed with exit {returncode}:\n{_tail(log)}"
+            # what docker returns when the memory cap's OOM killer stopped the build
+            killed = f" (killed, likely at its {BUILD_MEMORY} cap)" if returncode == 137 else ""
+            msg = f"frontend build of {sha[:12]} failed with exit {returncode}{killed}:\n"
+            msg += _tail(log)
             raise RuntimeError(msg)
         _check_files(src, sha)
         if not (src / PACKAGE / "index.html").is_file():
             msg = f"frontend build of {sha[:12]} wrote no {PACKAGE}/index.html"
             raise RuntimeError(msg)
-        # the workspace is on another file system, so the package is copied next to its place
-        # first and then renamed into it
-        staged = target.with_name(f".build-{sha}-{secrets.token_hex(3)}")
-        try:
-            shutil.copytree(
-                src / PACKAGE,
-                staged / PACKAGE,
-                symlinks=True,
-                ignore=shutil.ignore_patterns(*CODE),
-            )
-            (staged / PACKAGE / "__init__.py").write_text(SHIM)
-            staged.rename(target)
-        finally:
-            shutil.rmtree(staged, ignore_errors=True)
+        # the workspace is on another file system, so the package is copied next to the cache
+        # first, to be renamed into it
+        shutil.copytree(
+            src / PACKAGE, staged / PACKAGE, symlinks=True, ignore=shutil.ignore_patterns(*CODE)
+        )
+        (staged / PACKAGE / "__init__.py").write_text(SHIM)
 
 
-def _run_build(workspace: Path, script: str, sha: str, log: Path) -> int:
-    """Run the build container on `workspace` with the ref's build `script`; return its exit.
+def _run_build(workspace: Path, scripts: Mapping[str, str], sha: str, log: Path) -> int:
+    """Run the build container on `workspace` with the ref's `scripts`; return its exit.
 
     Its output, stderr included, goes to `log`.
     """
     name = f"lab-frontend-{sha[:12]}-{secrets.token_hex(2)}"
-    command = build_command(workspace, script, name)
+    command = build_command(workspace, scripts, name)
     try:
         with log.open("wb") as output:
             return subprocess.run(
@@ -293,9 +339,9 @@ def _link(source: str, target: str) -> None:
 
 
 @contextlib.contextmanager
-def _locked(cache: Path) -> Iterator[None]:
-    """Hold the lock of the frontend mirror and cache for the block."""
-    cache.mkdir(parents=True, exist_ok=True)
-    with (cache / ".lock").open("w") as lock:
+def _locked(path: Path) -> Iterator[None]:
+    """Hold the lock in the file `path` for the block: the build lock or the cache lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield

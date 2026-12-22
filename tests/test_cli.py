@@ -156,6 +156,19 @@ def test_run_serves_a_frontend_ref(monkeypatch: pytest.MonkeyPatch, built: bool)
         assert lines == ["frontend pr/12 at ffffffffffff (2.17.409-3-gfffffff), cached"]
 
 
+@pytest.mark.parametrize("ref", ["", "  "])
+def test_run_rejects_an_empty_frontend_ref(monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
+    """A `--frontend` that names no ref is a usage error, before any build or lease."""
+    monkeypatch.setattr(frontend, "prepare", lambda *args: pytest.fail("built a frontend"))
+    monkeypatch.setattr(cli, "_run_all", lambda *args: pytest.fail("the run went ahead"))
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+
+    result = CliRunner().invoke(cli.run, ["--ref", "dev", "--frontend", ref], obj=config)
+
+    assert result.exit_code == 2
+    assert "Invalid value for --frontend: names no ref" in result.output
+
+
 def test_run_without_a_frontend_ref(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without `--frontend` the runs serve the frontend the server pins."""
     served: list[object] = []

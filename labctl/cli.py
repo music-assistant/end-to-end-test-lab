@@ -81,6 +81,7 @@ def cli(ctx: click.Context) -> None:
 @click.option(
     "--frontend",
     "frontend_ref",
+    callback=lambda ctx, param, value: _check_frontend_ref(value),
     help="Serve the frontend at this ref: main, a branch, a sha or pr/<n>; default the pinned one.",
 )
 @click.pass_obj
@@ -119,7 +120,7 @@ def run(
         _check_hardware(config)
     try:
         # built before the lease, so the build holds no slot
-        served = _prepare_frontend(config, frontend_ref) if frontend_ref else None
+        served = _prepare_frontend(config, frontend_ref) if frontend_ref is not None else None
         exit_code = _run_all(config, ref, specs, test_expr, keep, served)
     except subprocess.CalledProcessError as err:
         raise click.ClickException(f"{' '.join(err.cmd)} failed: {err.stderr or ''}") from err
@@ -593,6 +594,14 @@ def haos_down(config: LabConfig, slot: int) -> None:
 def main() -> None:
     """Entry point for the `labctl` script."""
     cli()
+
+
+def _check_frontend_ref(ref: str | None) -> str | None:
+    """Fail on a `--frontend` that names no ref, as an empty one; pass on the rest."""
+    if ref is not None and not ref.strip():
+        msg = "names no ref; give main, a branch, a sha or pr/<n>, or leave it out"
+        raise click.BadParameter(msg, param_hint="--frontend")
+    return ref
 
 
 def _prepare_frontend(config: LabConfig, ref: str) -> frontend.Frontend:

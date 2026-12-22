@@ -6,7 +6,7 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,12 +76,13 @@ class FakeBuild:
         monkeypatch.setattr(frontend, "WORK_DIR", self.work)
         monkeypatch.setattr(frontend, "_run_build", self.run)
 
-    def run(self, workspace: Path, script: str, sha: str, log: Path) -> int:
+    def run(self, workspace: Path, scripts: Mapping[str, str], sha: str, log: Path) -> int:
         """Build `sha` from the exported tree in `workspace`/src, logging outside the workspace."""
         src = workspace / "src"
         assert (src / "package.json").is_file()
         assert not (src / ".git").exists()
         assert not log.is_relative_to(workspace)
+        assert scripts == {"build": "vite build"}
         time.sleep(self.seconds)
         self.builds.append(sha)
         if self.writes:
@@ -147,7 +148,7 @@ def test_cache_miss_builds_and_publishes(
     assert (served.package / "index.html").read_text() == f"<html>{shas['main']}</html>"
     assert (served.package / "assets" / "index.js").is_file()
     assert (served.package / "__init__.py").read_text() == frontend.SHIM
-    assert sorted(path.name for path in cache.iterdir()) == [".lock", shas["main"]]
+    assert sorted(path.name for path in cache.iterdir()) == [".build.lock", ".lock", shas["main"]]
     assert list(build.work.iterdir()) == []
     assert (config.frontend_mirror / "HEAD").is_file()
 
@@ -195,6 +196,7 @@ def test_runs_at_once_build_a_sha_once(
     ("returncode", "writes", "error"),
     [
         (1, True, "failed with exit 1:\nline 60\n"),
+        (137, True, "failed with exit 137 (killed, likely at its 4g cap):\nline 60\n"),
         (0, False, "wrote no music_assistant_frontend/index.html"),
     ],
 )
@@ -216,7 +218,10 @@ def test_failed_build_publishes_nothing(
 
     assert error in str(failed.value)
     assert "line 59" not in str(failed.value)
-    assert [path.name for path in (config.cache_dir / "frontend").iterdir()] == [".lock"]
+    assert sorted(path.name for path in (config.cache_dir / "frontend").iterdir()) == [
+        ".build.lock",
+        ".lock",
+    ]
     assert list(build.work.iterdir()) == []
 
 
@@ -279,7 +284,10 @@ def test_build_with_links_publishes_nothing(
     with pytest.raises(RuntimeError, match=error):
         frontend.prepare(config, "main")
 
-    assert [path.name for path in (config.cache_dir / "frontend").iterdir()] == [".lock"]
+    assert sorted(path.name for path in (config.cache_dir / "frontend").iterdir()) == [
+        ".build.lock",
+        ".lock",
+    ]
     assert list(build.work.iterdir()) == []
 
 
@@ -305,7 +313,10 @@ def test_build_that_replaced_its_tree_publishes_nothing(
     build.extra = swap
     with pytest.raises(RuntimeError, match=f"left a symlink: {replaced}"):
         frontend.prepare(config, "main")
-    assert [path.name for path in (config.cache_dir / "frontend").iterdir()] == [".lock"]
+    assert sorted(path.name for path in (config.cache_dir / "frontend").iterdir()) == [
+        ".build.lock",
+        ".lock",
+    ]
 
 
 def test_unknown_ref_fails(
@@ -319,17 +330,33 @@ def test_unknown_ref_fails(
 
 
 def test_prune_keeps_the_builds_used_last(tmp_path: Path) -> None:
-    """Builds beyond the newest few go; leftovers of a failed build go too."""
+    """Builds beyond the newest few go; the locks and a builder's staging stay."""
     now = time.time()
     for name, age in {"a": 9000, "b": 8000, "c": 7000, "d": 6000, "e": 100}.items():
         (tmp_path / name / frontend.PACKAGE).mkdir(parents=True)
         os.utime(tmp_path / name, (now - age, now - age))
-    (tmp_path / ".build-x" / frontend.PACKAGE).mkdir(parents=True)
-    (tmp_path / ".lock").touch()
+    (tmp_path / frontend.STAGING / "x" / frontend.PACKAGE).mkdir(parents=True)
+    (tmp_path / frontend.CACHE_LOCK).touch()
+    (tmp_path / frontend.BUILD_LOCK).touch()
 
     assert frontend.prune(tmp_path, 3) == ["b", "a"]
 
-    assert sorted(path.name for path in tmp_path.iterdir()) == [".lock", "c", "d", "e"]
+    names = sorted(path.name for path in tmp_path.iterdir())
+    assert names == [".build.lock", ".lock", ".staging", "c", "d", "e"]
+
+
+def test_builder_clears_stale_staging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """A builder clears what an interrupted build staged, and leaves nothing staged itself."""
+    FakeBuild(monkeypatch, tmp_path)
+    staging = config.cache_dir / "frontend" / frontend.STAGING
+    (staging / "dead" / frontend.PACKAGE).mkdir(parents=True)
+
+    served, _ = frontend.prepare(config, "main")
+
+    assert (served.package / "index.html").is_file()
+    assert not staging.exists()
 
 
 def test_pin_gives_the_run_hard_links(
@@ -380,6 +407,59 @@ def test_pin_builds_a_lost_build_again(
     assert (package / "__init__.py").read_text() == frontend.SHIM
 
 
+def test_pin_does_not_wait_for_another_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """A run links a build in the cache while another sha builds, under the build lock."""
+    FakeBuild(monkeypatch, tmp_path)
+    served, _ = frontend.prepare(config, "main")
+    target = config.runs_dir / "r1" / "frontend"
+    pinned = threading.Event()
+
+    def pin() -> None:
+        frontend.pin(config, served, target)
+        pinned.set()
+
+    thread = threading.Thread(target=pin)
+    with frontend._locked(config.cache_dir / "frontend" / frontend.BUILD_LOCK):
+        thread.start()
+        linked = pinned.wait(timeout=5)
+    thread.join()
+
+    assert linked
+    assert (target / frontend.PACKAGE / "index.html").is_file()
+
+
+def test_pin_waits_for_a_builder_and_checks_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: LabConfig, shas: dict[str, str]
+) -> None:
+    """A run whose build left the cache waits for the builder, and builds nothing it published."""
+    build = FakeBuild(monkeypatch, tmp_path)
+    served, _ = frontend.prepare(config, "main")
+    cache = config.cache_dir / "frontend"
+    kept = tmp_path / "kept"
+    (cache / shas["main"]).rename(kept)
+    target = config.runs_dir / "r1" / "frontend"
+    announced: list[tuple[str, str]] = []
+    pinned: list[Path] = []
+
+    def pin() -> None:
+        pinned.append(frontend.pin(config, served, target, lambda *a: announced.append(a)))
+
+    thread = threading.Thread(target=pin)
+    with frontend._locked(cache / frontend.BUILD_LOCK):
+        thread.start()
+        time.sleep(0.3)
+        assert pinned == []
+        # the builder that holds the lock publishes the sha
+        kept.rename(cache / shas["main"])
+    thread.join()
+
+    assert pinned == [target / frontend.PACKAGE]
+    assert build.builds == [shas["main"]]
+    assert announced == []
+
+
 def test_link_copies_across_file_systems(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A run dir on another file system than the cache gets copies instead of links."""
     source, target = tmp_path / "a", tmp_path / "b"
@@ -395,17 +475,29 @@ def test_link_copies_across_file_systems(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
 
 @pytest.mark.parametrize(
-    ("script", "build"),
+    ("scripts", "build"),
     [
-        (frontend.TYPE_CHECKED_BUILD, "corepack pnpm exec vite build"),
-        ("node scripts/prebuild.mjs && vite build", "corepack pnpm build"),
+        ({"build": frontend.TYPE_CHECKED_BUILD}, "corepack pnpm exec vite build"),
+        (
+            {"build": frontend.TYPE_CHECKED_BUILD, "lint": "eslint ."},
+            "corepack pnpm exec vite build",
+        ),
+        ({"build": "node scripts/prebuild.mjs && vite build"}, "corepack pnpm build"),
+        ({"build": frontend.TYPE_CHECKED_BUILD, "prebuild": "node x.mjs"}, "corepack pnpm build"),
+        ({"build": frontend.TYPE_CHECKED_BUILD, "postbuild": "node y.mjs"}, "corepack pnpm build"),
+        ({}, "corepack pnpm build"),
     ],
 )
-def test_build_command(tmp_path: Path, script: str, build: str) -> None:
-    """The build runs as the invoking user with only its workspace, and skips the type check."""
-    command = frontend.build_command(tmp_path, script, "lab-frontend-x")
+def test_build_command(tmp_path: Path, scripts: dict[str, str], build: str) -> None:
+    """The build runs as the invoking user with only its workspace and capped memory.
+
+    It skips the type check, unless pnpm would run a prebuild or postbuild script around it.
+    """
+    command = frontend.build_command(tmp_path, scripts, "lab-frontend-x")
     assert command[:6] == ["docker", "run", "--rm", "--init", "--name", "lab-frontend-x"]
     assert command[command.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert command[command.index("--memory") + 1] == "4g"
+    assert command[command.index("--memory-swap") + 1] == "4g"
     assert [command[i + 1] for i, arg in enumerate(command) if arg == "-v"] == [f"{tmp_path}:/work"]
     assert "--privileged" not in command
     assert command[-4:-1] == [frontend.NODE_IMAGE, "bash", "-c"]
@@ -440,9 +532,9 @@ def test_build_container_goes(
 
     if timeout:
         with pytest.raises(RuntimeError, match="still running after 1200 s"):
-            frontend._run_build(tmp_path / "work", "vite build", "a" * 40, log)
+            frontend._run_build(tmp_path / "work", {"build": "vite build"}, "a" * 40, log)
     else:
-        assert frontend._run_build(tmp_path / "work", "vite build", "a" * 40, log) == 3
+        assert frontend._run_build(tmp_path / "work", {"build": "vite build"}, "a" * 40, log) == 3
 
     name = calls[0][calls[0].index("--name") + 1]
     assert name.startswith("lab-frontend-aaaaaaaaaaaa-")
