@@ -37,7 +37,7 @@ sys.remote_exec(int(sys.argv[4]), path)
 # Runs inside the server process, on its main thread: sends the provider's current access
 # token, refreshed first if it is about to expire, or the error that prevented that.
 _SCRIPT = """
-import asyncio, gc, json, os
+import asyncio, json, os, sys, threading
 os.unlink(_LAB_PATH)
 
 
@@ -53,7 +53,18 @@ async def _lab_send_token(mass):
     writer.close()
 
 
-_lab_mass = next(o for o in gc.get_objects() if type(o).__name__ == "MusicAssistant")
+def _lab_find_mass():
+    # the server's main() holds it as a local; gc.get_objects() misses it once gc.freeze() ran
+    frame = sys._current_frames()[threading.main_thread().ident]
+    while frame is not None:
+        for value in frame.f_locals.values():
+            if type(value).__name__ == "MusicAssistant":
+                return value
+        frame = frame.f_back
+    raise LookupError("no MusicAssistant instance on the main thread's stack")
+
+
+_lab_mass = _lab_find_mass()
 _lab_mass.loop.call_soon_threadsafe(
     lambda mass=_lab_mass: mass.loop.create_task(_lab_send_token(mass))
 )
