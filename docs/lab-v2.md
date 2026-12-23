@@ -249,7 +249,7 @@ The lab hands out sessions, and the requester's agent does the work.
 3. **Keep-alive.** The open connection is the keep-alive. When it drops, the request leaves the queue,
    or the session ends after a short grace period.
 4. **Work.** The agent logs into the session container as root over SSH and does everything itself.
-   It builds a PR, changes a file, restarts MA, flashes a Voice PE over USB, clones a HAOS, runs
+   It builds a PR, changes a file, restarts MA, flashes a Voice PE, clones a HAOS, runs
    `lab run`, and reads logs and captures in place. Its own model and tokens do the thinking; the lab
    spends none.
    - VMs go through a **session token**: a Proxmox API token that expires with the session.
@@ -445,7 +445,9 @@ other not to.
   capture bit-exact?
 - **USB re-enumeration.** A board that resets into its bootloader re-enumerates with a new device
   node, which the session's container does not have: it got the node the board had when the session
-  started. How does a session flash such a board?
+  started. How does a session flash such a board? Over the network, `lab flash` answers it for an
+  ESPHome device with OTA, and labd puts its stock firmware back (runbook, Firmware); a board that
+  takes no OTA upload still needs USB.
 - **Session token.** A session gets the HAOS VMs it leases from the scheduler, through the host's
   helper. Does it still need a Proxmox API token of its own, limited to its pool, for other VMs
   such as MAOS?

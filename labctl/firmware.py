@@ -1,0 +1,324 @@
+"""Firmware of the bench's ESPHome devices: app images, pinned stock firmware, and flashing.
+
+A device with a pin gets its stock firmware back once its last lease ends: labd keeps it from new
+leases, asks it for its build, and flashes the pinned image over OTA when it runs another one. The
+pins sit on labd's own host, out of reach of the sessions: `<device>.json` with the image's URL and
+sha256, next to the image itself as `<device>.bin`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import struct
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.request import urlopen
+
+from labctl import ota
+
+PIN_DIR = Path("/etc/lab/firmware")
+HTTP_TIMEOUT_S = 60
+IMAGE_MAGIC = 0xE9
+# esp_app_desc_t, at the start of an app image's first segment
+APP_DESC_MAGIC = 0xABCD5432
+# esp_chip_id_t in the image header
+CHIPS = {
+    0: "ESP32",
+    2: "ESP32-S2",
+    5: "ESP32-C3",
+    9: "ESP32-S3",
+    12: "ESP32-C2",
+    13: "ESP32-C6",
+    16: "ESP32-H2",
+    18: "ESP32-P4",
+}
+# ESPHome compiles its build time into the firmware, and the device reports it as its build
+BUILD_TIME = re.compile(rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}")
+# how long a flashed device may take to answer on its API with its new build
+BACK_TIMEOUT_S = 120.0
+BACK_INTERVAL_S = 2.0
+RESTORE_TRIES = 3
+RESTORE_RETRY_S = 60.0
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Image:
+    """What an ESP32 app image, the kind an OTA update takes, is built for."""
+
+    chip: str
+    flash_mb: int
+    # the name of the ESPHome config it was built from, without the MAC suffix of a device's name
+    project: str
+    esphome: str
+    # ESPHome's build time; empty when the image has none
+    build: str
+
+    @property
+    def target(self) -> tuple[str, int, str]:
+        """Return the chip, flash size and project the image is built for."""
+        return self.chip, self.flash_mb, self.project
+
+    def __str__(self) -> str:
+        """Describe the image in one line."""
+        built = f", built {self.build}" if self.build else ""
+        return (
+            f"{self.project} for {self.chip} with {self.flash_mb} MB flash, ESPHome {self.esphome}"
+            f"{built}"
+        )
+
+
+@dataclass(frozen=True)
+class Build:
+    """The firmware a device reports on its API."""
+
+    time: str
+    esphome: str
+    # the project version, such as 26.11.0; empty for a firmware without a project
+    version: str = ""
+
+    def __str__(self) -> str:
+        """Describe the build in one line."""
+        version = f"{self.version}, " if self.version else ""
+        return f"{version}ESPHome {self.esphome}, built {self.time}"
+
+
+@dataclass(frozen=True)
+class Pin:
+    """A device's stock firmware: where its image came from, and the image."""
+
+    url: str
+    sha256: str
+    image: Image
+    data: bytes
+
+
+def parse_image(data: bytes) -> Image:
+    """Read what an ESP32 app image is built for; raises ValueError for anything else."""
+    if len(data) < 112 or data[0] != IMAGE_MAGIC or _word(data, 32) != APP_DESC_MAGIC:
+        msg = "not an ESP32 app image, such as ESPHome's .ota.bin"
+        raise ValueError(msg)
+    chip = struct.unpack_from("<H", data, 12)[0]
+    builds = set(BUILD_TIME.findall(data))
+    return Image(
+        chip=CHIPS.get(chip, f"chip {chip}"),
+        flash_mb=1 << (data[3] >> 4),
+        project=_text(data[80:112]),
+        esphome=_text(data[48:80]),
+        build=builds.pop().decode() if len(builds) == 1 else "",
+    )
+
+
+def download(url: str) -> bytes:
+    """Return the file at `url`."""
+    with urlopen(url, timeout=HTTP_TIMEOUT_S) as response:
+        data: bytes = response.read()
+    return data
+
+
+def load_pins(directory: Path = PIN_DIR) -> dict[str, Pin]:
+    """Return the pinned stock firmware by device id; raises ValueError for a damaged pin."""
+    pins = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            meta = json.loads(path.read_text())
+            data = path.with_suffix(".bin").read_bytes()
+            pins[path.stem] = _pin(meta["url"], meta["sha256"], data)
+        except (OSError, KeyError, ValueError) as err:
+            msg = f"pin {path} is damaged: {err}"
+            raise ValueError(msg) from err
+    return pins
+
+
+def write_pin(device_id: str, url: str, sha256: str, data: bytes, directory: Path = PIN_DIR) -> Pin:
+    """Pin an image as a device's stock firmware.
+
+    Raises ValueError for an image whose sha256 differs, that is no ESP32 app image, or that has no
+    ESPHome build time to check the device's build against.
+    """
+    pin = _pin(url, sha256, data)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    _replace(directory / f"{device_id}.bin", data)
+    _replace(
+        directory / f"{device_id}.json",
+        json.dumps({"url": url, "sha256": pin.sha256}, indent=2).encode(),
+    )
+    return pin
+
+
+class Firmware:
+    """Flash the devices that have a pin over OTA, and bring them back to their stock firmware."""
+
+    def __init__(
+        self,
+        wiring: Callable[[], tuple[Mapping[str, Pin], Mapping[str, str]]],
+        build: Callable[[str], Awaitable[Build | None]],
+        upload: Callable[[str, bytes], Awaitable[None]] = ota.upload,
+    ) -> None:
+        """Start without pins; `reload` reads them.
+
+        `wiring` returns the pins and the ESPHome host of the devices, by device id. `build` returns
+        the build the device at a host reports, or None when it does not answer; it raises OSError
+        when the lab cannot ask it, such as without its API key.
+        """
+        self._wiring = wiring
+        self._build = build
+        self._upload = upload
+        self._pins: dict[str, Pin] = {}
+        self._hosts: dict[str, str] = {}
+        # one flash or restore at a time per device
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    @property
+    def pinned(self) -> frozenset[str]:
+        """Return the ids of the devices with a pin and a host."""
+        return frozenset(self._pins)
+
+    def reload(self) -> None:
+        """Read the pins and hosts again; raises ValueError for a damaged pin."""
+        pins, hosts = self._wiring()
+        self._pins = {device_id: pin for device_id, pin in pins.items() if device_id in hosts}
+        self._hosts = dict(hosts)
+
+    async def flash(
+        self, device_id: str, data: bytes, force: bool = False
+    ) -> tuple[Build | None, Build]:
+        """Flash an app image onto a device; return the builds it ran and runs.
+
+        The first is None when the device did not answer before the flash. Only a device with a
+        pin gets flashed, since only that gets its stock firmware back. An image for another chip,
+        flash size or project than the pinned one is refused unless `force`. A device that runs
+        the image's build already is left as it is. Raises ValueError for a refused image and for
+        a failed flash.
+        """
+        pin = self._pins.get(device_id)
+        if pin is None:
+            msg = f"device:{device_id} has no pinned stock firmware to go back to, so no flash"
+            raise ValueError(msg)
+        image = parse_image(data)
+        if not force and image.target != pin.image.target:
+            msg = (
+                f"the image is {image}, but the stock firmware of device:{device_id} is"
+                f" {pin.image}; --force flashes it anyway"
+            )
+            raise ValueError(msg)
+        host = self._hosts[device_id]
+        async with self._locks[device_id]:
+            before = await self._running(host)
+            after = await self._flash(host, data, image, before)
+        LOGGER.info("device:%s ran %s, runs %s", device_id, before, after)
+        return before, after
+
+    async def restore(self, device_id: str, report: Callable[[str], None]) -> str | None:
+        """Bring a device back to its stock firmware; return why that failed, or None.
+
+        It asks the device for its build and flashes the pinned image when it runs another one, in
+        up to `RESTORE_TRIES` tries `RESTORE_RETRY_S` apart. A device without a pin needs nothing.
+        `report` gets each step.
+        """
+        pin = self._pins.get(device_id)
+        if pin is None:
+            return None
+        host = self._hosts[device_id]
+        failure = ""
+        for attempt in range(1, RESTORE_TRIES + 1):
+            tries = f"try {attempt} of {RESTORE_TRIES}"
+            async with self._locks[device_id]:
+                report(f"checking its firmware, {tries}")
+                try:
+                    build = await self._running(host)
+                    if build is not None and build.time == pin.image.build:
+                        LOGGER.info("device:%s runs its stock firmware: %s", device_id, build)
+                        return None
+                    report(f"restoring its stock firmware, {tries}")
+                    LOGGER.info(
+                        "device:%s runs %s, restoring its stock firmware",
+                        device_id,
+                        build or "nothing that answers",
+                    )
+                    after = await self._flash(host, pin.data, pin.image, build)
+                except ValueError as err:
+                    failure = str(err)
+                    LOGGER.warning("restoring device:%s failed, %s: %s", device_id, tries, failure)
+                else:
+                    LOGGER.info("device:%s runs its stock firmware again: %s", device_id, after)
+                    return None
+            if attempt < RESTORE_TRIES:
+                report(f"{tries} failed, next in {RESTORE_RETRY_S:g} s: {failure}")
+                await asyncio.sleep(RESTORE_RETRY_S)
+        return failure
+
+    async def _flash(self, host: str, data: bytes, image: Image, before: Build | None) -> Build:
+        """Upload an image unless the device runs it already; return the build it comes back on.
+
+        Raises ValueError when the upload fails, or the device does not come back on the image's
+        build.
+        """
+        if before is not None and before.time == image.build:
+            return before
+        try:
+            await self._upload(host, data)
+        except (ota.OtaError, OSError, TimeoutError) as err:
+            msg = f"uploading to {host} failed: {err}"
+            raise ValueError(msg) from err
+        after = await self._back(host, before)
+        if image.build and after.time != image.build:
+            msg = f"{host} came back on {after}, not on the image's build of {image.build}"
+            raise ValueError(msg)
+        return after
+
+    async def _back(self, host: str, before: Build | None) -> Build:
+        """Wait until the device answers on its API with another build than `before`."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(BACK_TIMEOUT_S):
+                while (build := await self._running(host)) is None or build == before:
+                    await asyncio.sleep(BACK_INTERVAL_S)
+                return build
+        msg = f"{host} did not answer on its API with a new build within {BACK_TIMEOUT_S:g} s"
+        raise ValueError(msg)
+
+    async def _running(self, host: str) -> Build | None:
+        """Return the build a device reports, or None; raises ValueError when it cannot be asked."""
+        try:
+            return await self._build(host)
+        except OSError as err:
+            msg = f"cannot ask {host} for its build: {err}"
+            raise ValueError(msg) from err
+
+
+def _pin(url: str, sha256: str, data: bytes) -> Pin:
+    """Check an image against its sha256 and read it; raises ValueError as `write_pin` does."""
+    if hashlib.sha256(data).hexdigest() != sha256.lower():
+        msg = f"the image does not have sha256 {sha256}"
+        raise ValueError(msg)
+    image = parse_image(data)
+    if not image.build:
+        msg = "the image has no ESPHome build time to check a device's build against"
+        raise ValueError(msg)
+    return Pin(url, sha256.lower(), image, data)
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """Write a file in one step, through a temp file."""
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _text(field: bytes) -> str:
+    """Return a NUL-padded text field of an image."""
+    return field.split(b"\0", 1)[0].decode(errors="replace")
+
+
+def _word(data: bytes, offset: int) -> int:
+    """Return the little-endian 32-bit word at `offset`."""
+    word: int = struct.unpack_from("<I", data, offset)[0]
+    return word

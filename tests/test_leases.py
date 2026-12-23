@@ -218,3 +218,40 @@ def test_state_keeps_sessions() -> None:
     old = {key: value for key, value in asdict(run).items() if key not in ("parent", "slot")}
     restored.load({"leases": [old], "queue": []})
     assert restored.leases[0].slot
+
+
+def test_checked_name_is_blocked_once_its_last_lease_ends() -> None:
+    """A checked device stays with its session until that ends, then waits for its check."""
+    vpe = device_resource("vpe-1")
+    manager = LeaseManager(2, {vpe}, default_ttl=120, clock=FakeClock())
+    manager.checked = frozenset({vpe})
+    session = manager.request("marcel", "session", [vpe], slot=False)
+    run = manager.request("marcel", "dev", [vpe], parent=session.id)
+    waiter = manager.request("marvin", "session", [vpe], slot=False)
+
+    manager.release(run.id)
+    assert manager.blocked == {}
+    manager.release(session.id)
+    assert manager.blocked == {vpe: "waiting for its check"}
+    assert manager.position(waiter.id) == 1
+
+    manager.block(vpe, "checking its firmware")
+    assert manager.blocked == {vpe: "checking its firmware"}
+    manager.unblock(vpe)
+    assert manager.blocked == {}
+    assert manager.position(waiter.id) == 0
+
+
+def test_state_keeps_blocked_names() -> None:
+    """A snapshot round trip keeps a block; a snapshot from before blocks loads without any."""
+    vpe = device_resource("vpe-1")
+    manager = LeaseManager(1, {vpe}, default_ttl=120, clock=FakeClock())
+    manager.checked = frozenset({vpe})
+    manager.release(manager.request("marcel", "session", [vpe], slot=False).id)
+
+    restored = LeaseManager(1, {vpe}, default_ttl=120, clock=FakeClock())
+    restored.load(manager.to_dict())
+    assert restored.blocked == {vpe: "waiting for its check"}
+    assert restored.position(restored.request("marvin", "dev", [vpe]).id) == 1
+    restored.load({"leases": [], "queue": []})
+    assert restored.blocked == {}

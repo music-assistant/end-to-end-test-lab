@@ -23,6 +23,7 @@ from labctl import (
     areas,
     bootstrap,
     canary,
+    firmware,
     flakes,
     frontend,
     haos,
@@ -176,6 +177,9 @@ def status(config: LabConfig) -> None:
     click.echo(f"capacity: {slots}/{state['capacity']} in use")
     for lease in state["leases"]:
         click.echo(f"  {_describe(lease)}  expires in {lease['expires'] - now:.0f}s")
+    # an older labd blocks nothing
+    for name, reason in sorted(state.get("blocked", {}).items()):
+        click.echo(f"  blocked  {name}  {reason}")
     for position, lease in enumerate(state["queue"], start=1):
         click.echo(f"  queued #{position}  {_describe(lease)}")
 
@@ -216,6 +220,35 @@ def release(config: LabConfig, run_id: str) -> None:
         click.echo(f"released hold {hold}")
     if failure is not None:
         raise click.ClickException(failure)
+
+
+@cli.command("flash")
+@click.argument("device")
+@click.argument("image")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Flash an image for another chip, flash size or project than the stock firmware.",
+)
+@click.pass_obj
+def flash_device(config: LabConfig, device: str, image: str, force: bool) -> None:
+    """Flash IMAGE, the file or URL of an ESPHome .ota.bin, onto DEVICE of this session over OTA.
+
+    It returns once the device answers on its new build. When the session's lease on the device
+    ends, labd puts its stock firmware back.
+    """
+    device = device.removeprefix("device:")
+    session = session_lease()
+    if session is None:
+        raise click.ClickException(f"only a session that holds device:{device} can flash it")
+    with _cli_errors():
+        data = firmware.download(image) if "://" in image else Path(image).read_bytes()
+    before, after = _run(_client(config).flash(session, device, data, force))
+    if before == after:
+        click.echo(f"{device} runs that build already: {after}")
+        return
+    click.echo(f"{device} ran:  {before or 'nothing that answered on its API'}")
+    click.echo(f"{device} runs: {after}")
 
 
 @cli.command()
@@ -432,6 +465,16 @@ def hw_power_cycle(config: LabConfig, device: str, sockets: tuple[str, ...]) -> 
         raise click.ClickException(msg)
 
 
+@hw_group.command("restore")
+@click.argument("device")
+@click.pass_obj
+def hw_restore(config: LabConfig, device: str) -> None:
+    """Try again to put back the stock firmware of a device that labd keeps blocked."""
+    device = device.removeprefix("device:")
+    _run(_client(config).restore(device))
+    click.echo(f"{device} runs its stock firmware again")
+
+
 @hw_group.command("couple")
 @click.argument("set_id")
 @click.pass_obj
@@ -459,6 +502,27 @@ def hw_screenshot(device: str, out: Path | None) -> None:
     """Take a screenshot of a device of this session, from the capture card its HDMI goes into."""
     with _cli_errors():
         click.echo(screen.screenshot(device, out))
+
+
+@cli.group("firmware")
+def firmware_group() -> None:
+    """Stock firmware that labd puts back on a device; run on labd's host, as its user."""
+
+
+@firmware_group.command("pin")
+@click.argument("device")
+@click.argument("url")
+@click.argument("sha256")
+@click.pass_obj
+def firmware_pin(config: LabConfig, device: str, url: str, sha256: str) -> None:
+    """Pin the ESPHome .ota.bin at URL, with SHA256, as DEVICE's stock firmware; labd reloads."""
+    entry = config.devices.get(device)
+    if entry is None or not entry.esphome:
+        raise click.ClickException(f"{device} is no device with an esphome host in [devices]")
+    with _cli_errors():
+        pin = firmware.write_pin(device, url, sha256, firmware.download(url))
+    _run(_client(config).reload())
+    click.echo(f"pinned {device}: {pin.image}")
 
 
 @cli.group("haos")

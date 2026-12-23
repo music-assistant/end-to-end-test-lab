@@ -234,11 +234,11 @@ lab status
 lab release <run id>
 ```
 
-`lab status` prints `capacity: <used>/<total> in use`, one line per granted lease (id, purpose, resources, the session a run leases from, seconds until it expires) and one line per queued request (`queued #n`). For manual debugging, run with `--keep`: `lab release <run id>` tears the kept run down and releases the hold it kept.
+`lab status` prints `capacity: <used>/<total> in use`, one line per granted lease (id, purpose, resources, the session a run leases from, seconds until it expires), one line per blocked device (`blocked`, see Firmware under Hardware) and one line per queued request (`queued #n`). For manual debugging, run with `--keep`: `lab release <run id>` tears the kept run down and releases the hold it kept.
 
 A running `lab run` heartbeats every 30 s (`heartbeat_s`) from a helper thread and its lease lasts 120 s (`lease_ttl_s`). If the client dies, the lease is freed within the TTL. A failed heartbeat is retried at the next interval; if labd no longer knows the lease, the run finishes and `lab run` then fails (see Running tests). Queued requests stay alive by polling in the same way.
 
-labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases and the queue are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]`, `[bench]` and `[power]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
+labd keeps its state in `/srv/lab/state.json`, rewritten after every change, and loads it on start. After a restart the granted leases, the queue and the blocked devices are back, clients retry the socket for 15 s, and a lease that expired while labd was down is dropped by the first sweep. labd reads the `[accounts]`, `[devices]`, `[bench]` and `[power]` tables at start. `lab reload` makes it reread them without a restart; `lab accounts freeze` and `lab accounts remove` do that themselves. systemd restarts labd after a crash.
 
 ## Sessions
 
@@ -953,6 +953,24 @@ The recorders start with the run and stop at its teardown: the HDMI recorder sta
 `test_heard` in `scenarios/bench/test_play_stop.py` listens to a device on its own capture when it has one, else on its `input`; on a home theater set, its TV's capture has to stay silent meanwhile, as the set plays on its speakers. It skips a device without either (`no input hears <device>`) and one whose input the run does not record (`the run records no mic:1`), as in a session without the microphone. A recording that is missing, stopped or wrote nothing for 2 s, such as when its sound card went away or hangs, fails it with `no recording <name>`: a fault of the bench, not of the server; for the HDMI card see Apple setups. What it asserts and the levels it measured are in [players.md](players.md#bench-devices).
 
 A microphone hears a speaker at volume 2 far below the -60 dBFS under which the oracle takes a player's capture for silent, and under the room's own noise. So the check does not go by level: it compares the level at the tone's frequency (`a2t4`, 1324 Hz, clear of the hum's harmonics) with the median of the spectrum within 250 Hz of it (`Capture.narrowband`), and hears the tone once it stands 15 dB out for 6 windows of 4096 samples in a row (0.51 s). A sound of the room can stand that far out at the tone's frequency, but briefly: in 24 runs of the room microphone (2026-12-15 to 21) for at most 4 windows in a row, while a device's tone holds for seconds. Music played in the room held it longer, so keep the room free of music while a run listens. Counting a single window made a clink 5 s after a stop fail `silent_after_stop` (run 20261218-063224-e283) and one before the tone started fail `heard` on the Nest Hub (run 20261218-090830-fbae). It sets the device to volume 5 while it listens, and back to 2 after. On the UMC1820 (2026-12-17) every speaker stood 31 to 50 dB out at volume 5 on the ECM8000 and every line input 31 to 54 dB, with the Edifier over AirPlay as the exception that plays far too loud (`docs/players.md`).
+
+### Firmware
+
+A session can put its own firmware on an ESPHome device it holds, such as a Voice PE with a build of a firmware PR, and labd puts the device's stock firmware back once the session is done with it. Such a device needs three things: `esphome = "<host>"` in its `[devices]` entry, the address of its ESPHome API and OTA; its API key in `secrets/esphome-<host>.key` under the lab root, as the HAOS template's devices have (see HAOS); and its stock firmware pinned on labd's host:
+
+```
+sudo -u lab env LAB_CONFIG=/srv/lab/lab.toml /opt/lab/.venv/bin/labctl firmware pin vpe-1 \
+  https://github.com/esphome/home-assistant-voice-pe/releases/download/26.11.0/ha-voice-8mb-esp32s3.ota.bin \
+  c70d679550e8373e582a553f2792b2e535c18c52fdf5b2c7e050b39424d619a6
+lab flash device:vpe-1 https://example.com/my-build.ota.bin    # in a session that holds device:vpe-1
+lab hw restore vpe-1                                           # after a failed restore
+```
+
+- `labctl firmware pin <device> <url> <sha256>` downloads the ESPHome `.ota.bin`, checks its sha256 and that it carries ESPHome's build time, writes it to `/etc/lab/firmware/<device>.bin` with its pin `<device>.json`, and makes labd reload. `/etc/lab` is outside the volume the sessions share, so no session can change what labd puts back. Pin again to move to another version; remove both files and run `lab reload` to stop.
+- `lab flash device:<id> <file or URL>` works only in a session that holds the device. It reads the image (a file in the session, or a URL), and labd uploads it over ESPHome's OTA (port 3232, no password), waits up to 120 s until the device answers on its API with another build, and prints the builds it ran and runs, such as `26.11.0, ESPHome 2026.11.0b4, built 2026-11-13 21:34:54 +0000`. It refuses an image for another chip, flash size or project than the stock one, unless `--force`, and a device without pinned stock firmware. The lab builds nothing: the image comes from a firmware PR's CI or a build in the session.
+- When the last lease on a device with pinned stock firmware ends, labd blocks the device before anyone else gets it and asks it for its build. When that is the stock image's build, it lets it go; otherwise it flashes the stock image and checks again, in up to 3 tries 60 s apart. A session or run that asks for the device meanwhile waits in the queue, and `lab status` shows the step. After 3 failed tries the device stays blocked, `lab status` says why, and `lab hw restore <id>` tries again and returns once it runs its stock firmware. A restart of labd checks a blocked device again. A blocked device keeps its power sockets on.
+- A build is told apart by the build time ESPHome stamps into the image, which the device reports as its `compilation_time`. Images of one release built together share it, such as the VPE's 8 MB and 16 MB images; only the chip, flash size and project check of `lab flash` keeps those apart.
+- Only an image with ESPHome's OTA, whose API takes the lab's key, can be undone over the network. A device that no longer takes an OTA upload stays blocked until the bench owner flashes it over USB.
 
 ## Maintenance
 

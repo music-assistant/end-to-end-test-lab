@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -259,6 +260,7 @@ def _devices(
     `members` makes the entry a home theater set: two or more other devices of the table, each once,
     that are no sets and have `deviceids`, the first a TV with a `remote` pairing file. A set gets
     the `deviceids` of its members. `input` must be a microphone or line input of `bench`.
+    `esphome` must be a host name or IPv4 address.
     """
     for device_id, entry in raw.items():
         if device_id.rsplit("-", 1)[0] in PLAYER_KINDS:
@@ -293,6 +295,10 @@ def _devices(
         if "input" in entry and not _is_input(entry["input"], bench):
             msg = f"input of device {device_id!r} must be a microphone or line input of [bench]"
             raise ValueError(msg)
+        host = entry.get("esphome")
+        if host is not None and not (isinstance(host, str) and re.fullmatch(r"[\w.-]+", host)):
+            msg = f"esphome of device {device_id!r} must be a host name or IPv4 address"
+            raise ValueError(msg)
     # entries may carry more keys than the ones a Device needs
     return {
         device_id: Device(
@@ -304,6 +310,7 @@ def _devices(
             _deviceids(raw, entry),
             entry.get("capture", ""),
             entry.get("input", ""),
+            entry.get("esphome", ""),
         )
         for device_id, entry in raw.items()
     }

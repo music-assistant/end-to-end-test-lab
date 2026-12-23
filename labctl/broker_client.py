@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import threading
@@ -114,6 +115,22 @@ class BrokerClient:
         reply = await self.call("power_cycle", id=lease_id, device=device, sockets=list(sockets))
         booting: float = reply["booting_s"]
         return booting
+
+    async def flash(
+        self, lease_id: str, device: str, image: bytes, force: bool = False
+    ) -> tuple[str | None, str]:
+        """Flash an app image onto a device the lease holds; return the builds it ran and runs.
+
+        The first is None when the device did not answer before the flash. With `force`, the image
+        may be for another chip, flash size or project than the device's stock firmware.
+        """
+        encoded = base64.b64encode(image).decode()
+        reply = await self.call("flash", id=lease_id, device=device, image=encoded, force=force)
+        return reply["before"], reply["after"]
+
+    async def restore(self, device: str) -> None:
+        """Bring a blocked device back to its stock firmware again; return once it runs it."""
+        await self.call("restore", device=device)
 
     @contextlib.contextmanager
     def lease_sync(

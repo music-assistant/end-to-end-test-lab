@@ -211,6 +211,20 @@ def test_device_input(tmp_path: Path) -> None:
     assert cfg.devices["sonos-1"].input == ""
 
 
+def test_device_esphome(tmp_path: Path) -> None:
+    """A device names the host of its ESPHome API; a device without one has none."""
+    cfg = load_config(_with_wiim(tmp_path, 'provider = "wiim", esphome = "10.50.0.86"'))
+    assert cfg.devices["wiim-1"].esphome == "10.50.0.86"
+    assert cfg.devices["sonos-1"].esphome == ""
+
+
+@pytest.mark.parametrize("host", ['""', '"10.50.0.86/24"', '"a b"', "86"])
+def test_device_esphome_refused(tmp_path: Path, host: str) -> None:
+    """An ESPHome host that is no host name or address fails to load, naming the device."""
+    with pytest.raises(ValueError, match="esphome of device 'wiim-1' must be a host name"):
+        load_config(_with_wiim(tmp_path, f'provider = "wiim", esphome = {host}'))
+
+
 @pytest.mark.parametrize("name", ['"mic:2"', '"line:6"', '"audio"', '""', "1"])
 def test_device_input_refused(tmp_path: Path, name: str) -> None:
     """An input that is no microphone or line input of [bench] fails to load, naming the device."""

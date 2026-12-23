@@ -38,6 +38,9 @@ class Device:
     # the bench input that hears it: `mic:<n>` in its room, or the `line:<n>` its output is wired
     # to; empty for none
     input: str = ""
+    # the host of its ESPHome API and OTA, whose API key is `secrets/esphome-<host>.key`; empty for
+    # a device without ESPHome
+    esphome: str = ""
 
 
 def leased(devices: Mapping[str, Device], device_ids: Iterable[str]) -> tuple[str, ...]:
@@ -101,6 +104,7 @@ def from_env(text: str) -> dict[str, Device]:
             tuple(entry["deviceids"]),
             entry["capture"],
             entry["input"],
+            entry["esphome"],
         )
         for device_id, entry in json.loads(text).items()
     }

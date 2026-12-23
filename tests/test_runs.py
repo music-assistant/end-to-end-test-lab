@@ -496,7 +496,7 @@ def test_hardware_profile(config: LabConfig) -> None:
     assert "ports" not in project["services"]["ma"]
     env = project["services"]["tests"]["environment"]
     assert env["LAB_DEVICES"] == (
-        '{"sonos-1": {"capture": "", "deviceids": [], "input": "", "members": [],'
+        '{"sonos-1": {"capture": "", "deviceids": [], "esphome": "", "input": "", "members": [],'
         ' "name": "Office", "power": [], "probe": "", "providers": ["sonos"]}}'
     )
     assert env["LAB_PROTOCOL"] == "sonos"

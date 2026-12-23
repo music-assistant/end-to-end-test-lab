@@ -93,6 +93,69 @@ def test_power_cycle_fails_when_the_device_does_not_come_back(
     )
 
 
+def test_flash_only_in_a_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A flash outside a session is refused before labd gets the image."""
+
+    async def flashed(self: BrokerClient, *args: Any) -> tuple[str | None, str]:
+        pytest.fail("labd got the image")
+
+    monkeypatch.setattr(BrokerClient, "flash", flashed)
+    monkeypatch.delenv("LAB_SESSION", raising=False)
+    image = tmp_path / "firmware.ota.bin"
+    image.write_bytes(b"image")
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    result = CliRunner().invoke(cli.flash_device, ["device:vpe-1", str(image)], obj=config)
+    assert result.exit_code == 1
+    assert "only a session that holds device:vpe-1 can flash it" in result.output
+
+
+@pytest.mark.parametrize(
+    ("before", "lines"),
+    [
+        ("26.11.0, built a", ["vpe-1 ran:  26.11.0, built a", "vpe-1 runs: 26.12.0, built b"]),
+        (None, ["vpe-1 ran:  nothing that answered on its API", "vpe-1 runs: 26.12.0, built b"]),
+        ("26.12.0, built b", ["vpe-1 runs that build already: 26.12.0, built b"]),
+    ],
+)
+def test_flash_in_a_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, before: str | None, lines: list[str]
+) -> None:
+    """A flash in a session hands labd the image as the session's lease and prints the builds."""
+    calls = []
+
+    async def flashed(
+        self: BrokerClient, lease_id: str, device: str, image: bytes, force: bool = False
+    ) -> tuple[str | None, str]:
+        calls.append((lease_id, device, image, force))
+        return before, "26.12.0, built b"
+
+    monkeypatch.setattr(BrokerClient, "flash", flashed)
+    monkeypatch.setenv("LAB_SESSION", "session-1")
+    image = tmp_path / "firmware.ota.bin"
+    image.write_bytes(b"image")
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    args = ["vpe-1", str(image), "--force"]
+    result = CliRunner().invoke(cli.flash_device, args, obj=config)
+    assert result.exit_code == 0, result.output
+    assert calls == [("session-1", "vpe-1", b"image", True)]
+    assert result.output.splitlines() == lines
+
+
+def test_status_lists_blocked_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`lab status` shows a blocked device with why, and works with a labd that blocks nothing."""
+    state: dict[str, Any] = {"capacity": 1, "leases": [], "queue": []}
+
+    async def status(self: BrokerClient) -> dict[str, Any]:
+        return state
+
+    monkeypatch.setattr(BrokerClient, "status", status)
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    assert CliRunner().invoke(cli.status, obj=config).output == "capacity: 0/1 in use\n"
+    state["blocked"] = {"device:vpe-1": "checking its firmware, try 1 of 3"}
+    result = CliRunner().invoke(cli.status, obj=config)
+    assert "  blocked  device:vpe-1  checking its firmware, try 1 of 3" in result.output
+
+
 def test_run_refuses_devices_paired_under_different_server_ids(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -1,0 +1,188 @@
+"""App images, pinned stock firmware, and flashing and restoring against a fake ESPHome device."""
+
+from pathlib import Path
+
+import pytest
+from fake_esphome import (
+    HOST,
+    NEW_BUILD,
+    STOCK_BUILD,
+    FakeDevice,
+    flasher,
+    make_image,
+    make_pin,
+    sha,
+)
+
+from labctl import firmware
+from labctl.firmware import Firmware, load_pins, parse_image, write_pin
+
+
+def test_parse_image() -> None:
+    """An app image gives its chip, flash size, project, ESPHome version and build time."""
+    image = parse_image(make_image())
+    assert image == firmware.Image("ESP32-S3", 8, "ha-voice-8mb", "2026.11.0b4", STOCK_BUILD)
+    assert str(image) == (
+        f"ha-voice-8mb for ESP32-S3 with 8 MB flash, ESPHome 2026.11.0b4, built {STOCK_BUILD}"
+    )
+
+
+def test_parse_image_without_one_build_time() -> None:
+    """An image without a build time, or with two, has none to check a device against."""
+    assert parse_image(make_image(build="")).build == ""
+    two = bytearray(make_image())
+    two[2000 : 2000 + len(NEW_BUILD)] = NEW_BUILD.encode()
+    assert parse_image(bytes(two)).build == ""
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\x00" + make_image()[1:],
+        # a factory image starts with the bootloader, which has no app description
+        make_image()[:32] + b"\x00" * 4 + make_image()[36:],
+    ],
+)
+def test_parse_image_refuses_anything_else(data: bytes) -> None:
+    """Data that is no ESP32 app image is refused."""
+    with pytest.raises(ValueError, match="not an ESP32 app image"):
+        parse_image(data)
+
+
+def test_pin_round_trip(tmp_path: Path) -> None:
+    """A pin is written as JSON and image, and loads back as it was."""
+    data = make_image()
+    pin = write_pin("vpe-1", "https://example.com/stock.ota.bin", sha(data).upper(), data, tmp_path)
+    assert pin.sha256 == sha(data)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["vpe-1.bin", "vpe-1.json"]
+    assert load_pins(tmp_path) == {"vpe-1": pin}
+    assert load_pins(tmp_path / "missing") == {}
+
+
+@pytest.mark.parametrize(
+    ("data", "sha256", "error"),
+    [
+        (make_image(), "0" * 64, "does not have sha256"),
+        (make_image(build=""), sha(make_image(build="")), "no ESPHome build time"),
+    ],
+)
+def test_pin_refused(tmp_path: Path, data: bytes, sha256: str, error: str) -> None:
+    """An image with another sha256 or no build time is not pinned."""
+    with pytest.raises(ValueError, match=error):
+        write_pin("vpe-1", "https://example.com/x.ota.bin", sha256, data, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_damaged_pin(tmp_path: Path) -> None:
+    """A pin whose image changed after it was written does not load."""
+    data = make_image()
+    write_pin("vpe-1", "https://example.com/stock.ota.bin", sha(data), data, tmp_path)
+    (tmp_path / "vpe-1.bin").write_bytes(make_image(NEW_BUILD))
+    with pytest.raises(ValueError, match="vpe-1.json is damaged"):
+        load_pins(tmp_path)
+
+
+async def test_flash() -> None:
+    """A flash uploads the image and returns once the device answers on the new build."""
+    device = FakeDevice()
+    before, after = await flasher(device).flash("vpe-1", make_image(NEW_BUILD))
+    assert before is not None and before.time == STOCK_BUILD
+    assert after.time == NEW_BUILD
+    assert device.uploads == 1
+
+
+async def test_flash_of_the_running_build() -> None:
+    """An image of the build the device runs is not uploaded again."""
+    device = FakeDevice()
+    before, after = await flasher(device).flash("vpe-1", make_image())
+    assert before == after
+    assert device.uploads == 0
+
+
+async def test_flash_needs_a_pin() -> None:
+    """A device without stock firmware to go back to is not flashed."""
+    device = FakeDevice()
+    with pytest.raises(ValueError, match="no pinned stock firmware"):
+        await flasher(device, pins={}).flash("vpe-1", make_image(NEW_BUILD))
+    assert device.uploads == 0
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        make_image(NEW_BUILD, project="home-assistant-voice"),
+        make_image(NEW_BUILD, flash_size=4),
+        make_image(NEW_BUILD, chip=5),
+    ],
+)
+async def test_flash_of_another_target(image: bytes) -> None:
+    """An image for another project, flash size or chip goes only with force."""
+    device = FakeDevice()
+    flashing = flasher(device)
+    with pytest.raises(ValueError, match="--force flashes it anyway"):
+        await flashing.flash("vpe-1", image)
+    assert device.uploads == 0
+    _, after = await flashing.flash("vpe-1", image, force=True)
+    assert after.time == NEW_BUILD
+
+
+async def test_flash_fails_when_the_device_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device that comes back on its old build fails the flash."""
+    monkeypatch.setattr(firmware, "BACK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(firmware, "BACK_INTERVAL_S", 0.01)
+    device = FakeDevice()
+
+    async def rolled_back(host: str, data: bytes) -> None:
+        device.uploads += 1
+
+    flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), device.read, rolled_back)
+    flashing.reload()
+    with pytest.raises(ValueError, match="did not answer on its API with a new build"):
+        await flashing.flash("vpe-1", make_image(NEW_BUILD))
+
+
+async def test_restore_of_a_device_on_stock() -> None:
+    """A device that runs its stock build only gets checked."""
+    device = FakeDevice()
+    steps: list[str] = []
+    assert await flasher(device).restore("vpe-1", steps.append) is None
+    assert device.uploads == 0
+    assert steps == ["checking its firmware, try 1 of 3"]
+
+
+@pytest.mark.parametrize("build", [NEW_BUILD, None])
+async def test_restore_flashes_stock(build: str | None) -> None:
+    """A device on another build, or that does not answer, gets its stock image back."""
+    device = FakeDevice(build)
+    steps: list[str] = []
+    assert await flasher(device).restore("vpe-1", steps.append) is None
+    assert device.uploads == 1
+    assert device.build is not None and device.build.time == STOCK_BUILD
+    assert steps[-1] == "restoring its stock firmware, try 1 of 3"
+
+
+async def test_restore_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed try is followed by another, up to the third."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    device = FakeDevice(NEW_BUILD, failures=2)
+    steps: list[str] = []
+    assert await flasher(device).restore("vpe-1", steps.append) is None
+    assert device.uploads == 3
+    assert "try 2 of 3 failed, next in 0 s: uploading to 10.50.0.86 failed" in steps[-3]
+
+
+async def test_restore_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After three failed tries the restore returns the last failure."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    device = FakeDevice(NEW_BUILD, failures=3)
+    failure = await flasher(device).restore("vpe-1", lambda step: None)
+    assert failure == "uploading to 10.50.0.86 failed: connection refused"
+    assert device.uploads == 3
+
+
+async def test_restore_of_a_device_without_pin() -> None:
+    """A device without a pin has nothing to restore."""
+    device = FakeDevice(NEW_BUILD)
+    assert await flasher(device, pins={}).restore("vpe-1", lambda step: None) is None
+    assert device.uploads == 0

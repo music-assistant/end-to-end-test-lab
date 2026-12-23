@@ -3,7 +3,8 @@
 An ESPHome device reboots once no API client has been connected for 15 minutes (its api
 `reboot_timeout`). The devices the HAOS template adds have their key in
 `secrets/esphome-<host>.key` under the lab root: `keep` holds a connection to each of them, next to
-the Home Assistant of a session's HAOS, and `provision` gives a device its key.
+the Home Assistant of a session's HAOS, and `provision` gives a device its key. labd reads the
+firmware build of a device with `build`.
 """
 
 from __future__ import annotations
@@ -21,11 +22,14 @@ from aioesphomeapi.core import ZERO_NOISE_PSK, APIConnectionError
 from aioesphomeapi.reconnect_logic import ReconnectLogic
 
 from labctl.config import load_config
+from labctl.firmware import Build
 
 PORT = 6053
 CLIENT_INFO = "lab-esphome"
 # a device stores a new key and restarts its API in a few seconds
 KEY_TIMEOUT_S = 30.0
+# a device that takes longer to connect and answer does not answer
+BUILD_TIMEOUT_S = 10.0
 LOGGER = logging.getLogger(__name__)
 
 
@@ -104,6 +108,25 @@ async def provision(secrets_dir: Path, host: str) -> bool:
             raise click.ClickException(msg)
         await asyncio.sleep(2)
     return True
+
+
+async def build(secrets_dir: Path, host: str) -> Build | None:
+    """Return the firmware build the device at `host` reports, or None when it does not answer.
+
+    It connects with the key in `secrets_dir`, so a device with another key does not answer either.
+    Raises OSError when that has no key for it.
+    """
+    key = key_file(secrets_dir, host).read_text().strip()
+    client = APIClient(host, PORT, None, noise_psk=key, client_info=CLIENT_INFO)
+    try:
+        async with asyncio.timeout(BUILD_TIMEOUT_S):
+            await client.connect(login=True)
+            info = await client.device_info()
+    except (APIConnectionError, OSError, TimeoutError):
+        return None
+    finally:
+        await client.disconnect()
+    return Build(info.compilation_time, info.esphome_version, info.project_version)
 
 
 @click.group()

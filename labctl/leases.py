@@ -9,6 +9,9 @@ Requests that cannot be granted wait in a queue: runs in a session that holds be
 first, as that session's time is limited, then everything else, each first in, first out.
 Waiters are granted in queue order, and a waiter blocked on a busy name does not hold up later
 waiters whose resources are free. Leases and waiters expire unless heartbeated.
+
+A name in `checked` is blocked once its last lease ends, before any waiter can get it, and stays
+blocked until `unblock`: labd checks such a device before it leases it out again.
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ if TYPE_CHECKING:
 AUDIO = "audio"
 # resource kinds that are bench hardware
 HARDWARE_KINDS = ("device", "mic", "line", "haos", AUDIO)
+# why a checked name is blocked until its check says more
+CHECK_PENDING = "waiting for its check"
 
 
 @dataclass
@@ -63,10 +68,14 @@ class LeaseManager:
         """Create an empty manager; `names` are the exclusive resources that may be leased."""
         self.capacity = capacity
         self.names = frozenset(names)
+        # names blocked once their last lease ends, until `unblock`
+        self.checked: frozenset[str] = frozenset()
         self._default_ttl = default_ttl
         self._clock = clock
         self._leases: dict[str, Lease] = {}
         self._queue: list[Lease] = []
+        # blocked names, with why
+        self._blocked: dict[str, str] = {}
 
     @property
     def leases(self) -> list[Lease]:
@@ -77,6 +86,11 @@ class LeaseManager:
     def queue(self) -> list[Lease]:
         """Waiting requests in queue order."""
         return list(self._queue)
+
+    @property
+    def blocked(self) -> dict[str, str]:
+        """Blocked names, with why each is blocked."""
+        return dict(self._blocked)
 
     def request(
         self,
@@ -143,7 +157,10 @@ class LeaseManager:
         return lease
 
     def release(self, lease_id: str) -> None:
-        """Drop a lease or waiting request with its runs, and grant whoever can now run."""
+        """Drop a lease or waiting request with its runs, and grant whoever can now run.
+
+        The checked names that no lease holds any more are blocked first.
+        """
         lease = self._get(lease_id)
         everything = [*self._leases.values(), *self._queue]
         runs = [other for other in everything if other.parent == lease_id]
@@ -152,6 +169,19 @@ class LeaseManager:
                 del self._leases[dropped.id]
             else:
                 self._queue.remove(dropped)
+        if lease.granted:
+            held = {name for other in self._leases.values() for name in other.names}
+            for name in (self.checked & set(lease.names)) - held:
+                self._blocked.setdefault(name, CHECK_PENDING)
+        self._grant()
+
+    def block(self, name: str, reason: str) -> None:
+        """Keep a name from new leases until `unblock`, saying why."""
+        self._blocked[name] = reason
+
+    def unblock(self, name: str) -> None:
+        """Let a blocked name be leased again, and grant whoever can now run."""
+        self._blocked.pop(name, None)
         self._grant()
 
     def sweep(self) -> bool:
@@ -170,12 +200,14 @@ class LeaseManager:
         return {
             "leases": [asdict(lease) for lease in self._leases.values()],
             "queue": [asdict(lease) for lease in self._queue],
+            "blocked": dict(self._blocked),
         }
 
     def load(self, data: dict[str, Any]) -> None:
         """Replace the current state with a `to_dict` snapshot."""
         self._leases = {raw["id"]: _lease_from_dict(raw) for raw in data["leases"]}
         self._queue = [_lease_from_dict(raw) for raw in data["queue"]]
+        self._blocked = dict(data.get("blocked", {}))
         self._grant()
 
     def _get(self, lease_id: str) -> Lease:
@@ -202,7 +234,8 @@ class LeaseManager:
                 continue
             # a run shares its session's names and competes only with its siblings for them
             others = [held for held in self._leases.values() if held.id != lease.parent]
-            if all(set(lease.names).isdisjoint(held.names) for held in others):
+            free = set(lease.names).isdisjoint(self._blocked)
+            if free and all(set(lease.names).isdisjoint(held.names) for held in others):
                 now = self._clock()
                 self._queue.remove(lease)
                 lease.started = now
