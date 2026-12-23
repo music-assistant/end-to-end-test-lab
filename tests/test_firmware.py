@@ -15,7 +15,7 @@ from fake_esphome import (
 )
 
 from labctl import firmware
-from labctl.firmware import Firmware, load_pins, parse_image, write_pin
+from labctl.firmware import Build, Firmware, load_pins, parse_image, write_pin
 
 
 def test_parse_image() -> None:
@@ -138,8 +138,25 @@ async def test_flash_fails_when_the_device_rolls_back(monkeypatch: pytest.Monkey
 
     flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), device.read, rolled_back)
     flashing.reload()
-    with pytest.raises(ValueError, match="did not answer on its API with a new build"):
+    with pytest.raises(ValueError, match="with the image's build of .*; it runs 26.11.0"):
         await flashing.flash("vpe-1", make_image(NEW_BUILD))
+
+
+async def test_flash_waits_for_the_image_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device that did not answer before the flash is back only once it runs the image."""
+    monkeypatch.setattr(firmware, "BACK_INTERVAL_S", 0)
+    device = FakeDevice(None)
+    # no answer before the upload, then the old firmware once more before it reboots
+    answers = iter([None, Build(STOCK_BUILD, "2026.11.0b4", "26.11.0")])
+
+    async def read(host: str) -> Build | None:
+        return next(answers, device.build)
+
+    flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), read, device.upload)
+    flashing.reload()
+    before, after = await flashing.flash("vpe-1", make_image(NEW_BUILD))
+    assert before is None
+    assert after.time == NEW_BUILD
 
 
 async def test_restore_of_a_device_on_stock() -> None:

@@ -1,6 +1,8 @@
 """Broker round trip over a real Unix socket."""
 
 import asyncio
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -320,6 +322,42 @@ async def test_power_cycle_of_one_socket_minds_only_that_socket(
         await broker.stop()
 
 
+async def test_power_cycle_minds_a_blocked_device(
+    config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A socket that also feeds a device taking its stock firmware is not cut until it is done."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "vpe-1": Device(("sendspin",), "Voice A", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
+    }
+    names = [VPE, "device:voicepe-2"]
+    device = FakeDevice(NEW_BUILD)
+    device.gate = asyncio.Event()
+    broker = Broker(config, lambda: names, power=lambda: (power, devices), firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="marcel", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        await _blocked(client, "restoring its stock firmware")
+        mine = await client.call(
+            "acquire", owner="marvin", ref="session", names=["device:voicepe-2"], slot=False
+        )
+        with pytest.raises(BrokerError, match=f"shares a power socket with {VPE}, held by another"):
+            await client.power_cycle(mine["id"], "voicepe-2")
+        assert "off 5" not in _calls(power_command)
+        device.gate.set()
+        async with asyncio.timeout(2):
+            while (await client.status())["blocked"]:
+                await asyncio.sleep(0.01)
+        assert await client.power_cycle(mine["id"], "voicepe-2") > 0
+        assert _calls(power_command)[-2:] == ["off 5", "on 5"]
+    finally:
+        await broker.stop()
+
+
 async def test_run_power_cycle_minds_only_its_sibling_runs(
     config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,6 +518,13 @@ async def _blocked(client: BrokerClient, reason: str) -> dict[str, str]:
 def _calls(command: Path) -> list[str]:
     """Return the calls the power command got, oldest first."""
     return command.with_name("calls").read_text().splitlines()
+
+
+def test_broker_imports_without_aioesphomeapi() -> None:
+    """The broker and the scheduler load on a host without the `esphome` extra."""
+    # None in sys.modules makes every import of the package fail
+    code = "import sys; sys.modules['aioesphomeapi'] = None; import labctl.broker, labctl.scheduler"
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_home_theater_set_has_no_lease_name(monkeypatch: pytest.MonkeyPatch) -> None:

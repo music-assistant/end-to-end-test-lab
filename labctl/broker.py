@@ -18,8 +18,9 @@ Each request is one JSON object per line with an `op` field; each reply is one l
   devices' power sockets with `[power]`.
 - `power_cycle {id, device}` switches the power of a device that lease `id` holds off and on
   again, and replies `{booting_s}` once it is back on. Optional `sockets` cuts only those of the
-  device's sockets. A socket it cuts that also feeds a device another lease holds is refused; a
-  session and its runs share their devices, so a run minds only its sibling runs.
+  device's sockets. A socket it cuts that also feeds a device another lease holds, or a blocked
+  device, is refused; a session and its runs share their devices, so a run minds only its sibling
+  runs.
 - `flash {id, device, image}` flashes `image`, a base64 ESP32 app image, onto a device that lease
   `id` holds and that has pinned stock firmware, and replies `{before, after}`, the builds it ran
   and runs; `before` is null when the device did not answer. Optional `force` takes an image for
@@ -46,12 +47,12 @@ import os
 import time
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
+from pathlib import Path
 from typing import Any
 
-from labctl import esphome
 from labctl.config import BrokerConfig, PowerConfig, load_config
 from labctl.devices import Device
-from labctl.firmware import Firmware, Pin, load_pins
+from labctl.firmware import Build, Firmware, Pin, load_pins
 from labctl.leases import Lease, LeaseManager, device_resource, resource_names
 from labctl.power import Power
 
@@ -211,8 +212,13 @@ class Broker:
             if lease.id not in (lease_id, holder.parent) and lease.parent != lease_id
             for held in lease.names
         }
+        # a blocked device may be taking its stock firmware
+        others |= set(self._manager.blocked)
         if shared := sorted(self._power.sharing(name, sockets) & others):
-            msg = f"{name} shares a power socket with {', '.join(shared)}, held by another lease"
+            msg = (
+                f"{name} shares a power socket with {', '.join(shared)},"
+                " held by another lease or blocked"
+            )
             raise ValueError(msg)
         if failed := await self._power.cycle(name, sockets):
             raise ValueError("; ".join(failed))
@@ -323,7 +329,7 @@ def main() -> None:
     # its connection logs would drown the firmware checks' own
     logging.getLogger("aioesphomeapi").setLevel(logging.ERROR)
     config = load_config()
-    firmware = Firmware(_firmware_wiring, partial(esphome.build, config.root / "secrets"))
+    firmware = Firmware(_firmware_wiring, partial(_build, config.root / "secrets"))
     broker = Broker(config.broker, lease_names, power=_power_wiring, firmware=firmware)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(broker.serve_forever())
@@ -347,3 +353,11 @@ def _firmware_wiring() -> tuple[dict[str, Pin], dict[str, str]]:
     """Return the pinned stock firmware, and the ESPHome host of each device in the lab config."""
     devices = load_config().devices
     return load_pins(), {device_id: d.esphome for device_id, d in devices.items() if d.esphome}
+
+
+async def _build(secrets_dir: Path, host: str) -> Build | None:
+    """Return the build the device at `host` reports, as `esphome.build` does."""
+    # aioesphomeapi is an optional extra, needed only once a device has pinned stock firmware
+    from labctl import esphome
+
+    return await esphome.build(secrets_dir, host)

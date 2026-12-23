@@ -269,20 +269,27 @@ class Firmware:
         except (ota.OtaError, OSError, TimeoutError) as err:
             msg = f"uploading to {host} failed: {err}"
             raise ValueError(msg) from err
-        after = await self._back(host, before)
-        if image.build and after.time != image.build:
-            msg = f"{host} came back on {after}, not on the image's build of {image.build}"
-            raise ValueError(msg)
-        return after
+        return await self._back(host, image, before)
 
-    async def _back(self, host: str, before: Build | None) -> Build:
-        """Wait until the device answers on its API with another build than `before`."""
+    async def _back(self, host: str, image: Image, before: Build | None) -> Build:
+        """Wait until the device answers on its API with the image's build.
+
+        For an image without a build time, any build other than `before` will do.
+        """
+        build: Build | None = None
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(BACK_TIMEOUT_S):
-                while (build := await self._running(host)) is None or build == before:
+                while True:
+                    build = await self._running(host)
+                    # the old firmware can still answer in the moment before it reboots
+                    if build is not None and (
+                        build.time == image.build if image.build else build != before
+                    ):
+                        return build
                     await asyncio.sleep(BACK_INTERVAL_S)
-                return build
-        msg = f"{host} did not answer on its API with a new build within {BACK_TIMEOUT_S:g} s"
+        wanted = f"the image's build of {image.build}" if image.build else "a new build"
+        runs = f"; it runs {build}" if build is not None else ""
+        msg = f"{host} did not answer on its API with {wanted} within {BACK_TIMEOUT_S:g} s{runs}"
         raise ValueError(msg)
 
     async def _running(self, host: str) -> Build | None:

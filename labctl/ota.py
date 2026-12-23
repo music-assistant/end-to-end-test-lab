@@ -16,8 +16,10 @@ MAGIC = bytes([0x6C, 0x26, 0xF7, 0x5C, 0x45])
 VERSIONS = (1, 2)
 BLOCK_SIZE = 8192
 CONNECT_TIMEOUT_S = 10.0
-# the device erases flash while it takes the image, so a reply can be slow
-REPLY_TIMEOUT_S = 60.0
+# the whole upload after the connect: a VPE took a 3.2 MB image in about 25 s, so this leaves room
+# for a 16 MB one
+UPLOAD_TIMEOUT_S = 300.0
+CLOSE_TIMEOUT_S = 5.0
 
 OK = 0x00
 HEADER_OK = 0x40
@@ -60,52 +62,57 @@ async def upload(host: str, image: bytes, port: int = PORT) -> None:
     """Upload an app image to the ESPHome device at `host`; it reboots into it once this returns.
 
     Raises OtaError when the device refuses or fails the update, and OSError or TimeoutError when
-    it cannot be reached or stops answering.
+    it cannot be reached, or stops answering or reading within `UPLOAD_TIMEOUT_S`.
     """
     async with asyncio.timeout(CONNECT_TIMEOUT_S):
         reader, writer = await asyncio.open_connection(host, port)
     try:
-        writer.write(MAGIC)
-        status, version = await _read(reader, 2)
-        _expect(status, OK, "magic bytes")
-        if version not in VERSIONS:
-            msg = f"unsupported OTA version {version}"
-            raise OtaError(msg)
-        # no features: plain uploads only
-        writer.write(bytes([0]))
-        _expect((await _read(reader, 1))[0], HEADER_OK, "features")
-        auth = (await _read(reader, 1))[0]
-        if auth in REQUEST_AUTH:
-            msg = "the device wants an OTA password, which the lab does not support"
-            raise OtaError(msg)
-        _expect(auth, AUTH_OK, "auth")
-        writer.write(len(image).to_bytes(4, "big"))
-        _expect((await _read(reader, 1))[0], PREPARE_OK, "size")
-        writer.write(hashlib.md5(image).hexdigest().encode())
-        _expect((await _read(reader, 1))[0], MD5_OK, "checksum")
-        for offset in range(0, len(image), BLOCK_SIZE):
-            writer.write(image[offset : offset + BLOCK_SIZE])
+        async with asyncio.timeout(UPLOAD_TIMEOUT_S):
+            writer.write(MAGIC)
+            status, version = await _read(reader, 2)
+            _expect(status, OK, "magic bytes")
+            if version not in VERSIONS:
+                msg = f"unsupported OTA version {version}"
+                raise OtaError(msg)
+            # no features: plain uploads only
+            writer.write(bytes([0]))
+            _expect((await _read(reader, 1))[0], HEADER_OK, "features")
+            auth = (await _read(reader, 1))[0]
+            if auth in REQUEST_AUTH:
+                msg = "the device wants an OTA password, which the lab does not support"
+                raise OtaError(msg)
+            _expect(auth, AUTH_OK, "auth")
+            writer.write(len(image).to_bytes(4, "big"))
+            _expect((await _read(reader, 1))[0], PREPARE_OK, "size")
+            writer.write(hashlib.md5(image).hexdigest().encode())
+            _expect((await _read(reader, 1))[0], MD5_OK, "checksum")
+            for offset in range(0, len(image), BLOCK_SIZE):
+                writer.write(image[offset : offset + BLOCK_SIZE])
+                await writer.drain()
+                if version >= 2:
+                    _expect((await _read(reader, 1))[0], CHUNK_OK, "image block")
+            _expect((await _read(reader, 1))[0], RECEIVE_OK, "image")
+            _expect((await _read(reader, 1))[0], END_OK, "update end")
+            writer.write(bytes([OK]))
             await writer.drain()
-            if version >= 2:
-                _expect((await _read(reader, 1))[0], CHUNK_OK, "image block")
-        _expect((await _read(reader, 1))[0], RECEIVE_OK, "image")
-        _expect((await _read(reader, 1))[0], END_OK, "update end")
-        writer.write(bytes([OK]))
-        await writer.drain()
     finally:
         writer.close()
-        # the device closes the connection as it reboots
-        with contextlib.suppress(OSError):
-            await writer.wait_closed()
+        try:
+            # the device closes the connection as it reboots
+            with contextlib.suppress(OSError):
+                async with asyncio.timeout(CLOSE_TIMEOUT_S):
+                    await writer.wait_closed()
+        except TimeoutError:
+            # the bytes a device stopped reading keep the connection from closing
+            writer.transport.abort()
 
 
 async def _read(reader: asyncio.StreamReader, size: int) -> bytes:
     """Read `size` bytes of a reply; an error code the device sends instead raises OtaError."""
     try:
-        async with asyncio.timeout(REPLY_TIMEOUT_S):
-            first = await reader.readexactly(1)
-            _check(first[0])
-            return first + await reader.readexactly(size - 1)
+        first = await reader.readexactly(1)
+        _check(first[0])
+        return first + await reader.readexactly(size - 1)
     except asyncio.IncompleteReadError as err:
         msg = "the device closed the connection"
         raise OtaError(msg) from err

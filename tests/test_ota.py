@@ -100,3 +100,36 @@ async def test_closed_connection() -> None:
         port = server.sockets[0].getsockname()[1]
         with pytest.raises(ota.OtaError, match="closed the connection"):
             await ota.upload("127.0.0.1", IMAGE, port)
+
+
+async def test_device_that_stops_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device that stops reading the image fails the upload in time, closing its connection."""
+    monkeypatch.setattr(ota, "UPLOAD_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(ota, "CLOSE_TIMEOUT_S", 0.1)
+    release = asyncio.Event()
+
+    async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # a protocol 1 device takes the header, then reads none of the image
+        await reader.readexactly(5)
+        writer.write(bytes([ota.OK, 1]))
+        await reader.readexactly(1)
+        writer.write(bytes([ota.HEADER_OK, ota.AUTH_OK]))
+        await reader.readexactly(4)
+        writer.write(bytes([ota.PREPARE_OK]))
+        await reader.readexactly(32)
+        writer.write(bytes([ota.MD5_OK]))
+        await release.wait()
+        writer.close()
+
+    server = await asyncio.start_server(stall, "127.0.0.1", 0)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        try:
+            # more than the socket buffers hold, so the client's writes stall
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(ota.upload("127.0.0.1", bytes(32 * 1024 * 1024), port), 5)
+            assert loop.time() - start < 2
+        finally:
+            release.set()
