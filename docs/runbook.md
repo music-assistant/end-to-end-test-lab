@@ -982,16 +982,16 @@ cache=/srv/lab-cache/esphome
 export ESPHOME_DATA_DIR=$cache/data ESPHOME_ESP_IDF_PREFIX=$cache/idf PIP_CACHE_DIR=$cache/pip
 venv=$cache/venv/${esphome//[^[:alnum:].=-]/_}
 [ -x "$venv/bin/esphome" ] || { python3 -m venv --clear "$venv" && "$venv/bin/pip" install -q "$esphome"; }
-rm -rf ~/vpe
+rm -rf ~/vpe ~/ha-voice-8mb.ota.bin
 git clone -q --depth 1 -b 26.11.0 https://github.com/esphome/home-assistant-voice-pe ~/vpe
 sed -i 's/version: dev/version: 26.11.0/' ~/vpe/home-assistant-voice.8mb.yaml
 "$venv/bin/esphome" compile ~/vpe/home-assistant-voice.8mb.yaml
 cp "$ESPHOME_DATA_DIR/build/ha-voice-8mb/build/firmware.ota.bin" ~/ha-voice-8mb.ota.bin
 EOF
-lab flash device:vpe-1 ~/ha-voice-8mb.ota.bin
+/opt/lab/.venv/bin/labctl flash device:vpe-1 ~/ha-voice-8mb.ota.bin
 ```
 
-On a bench NUC the first build takes about 10 minutes and leaves 3.2 GB in the cache; the same build again takes 26 s, one with another ESPHome release under 3 minutes, and one without its build directory 82 s, from ccache. The image is copied out of the build directory under the lock, as the next build reuses that directory. The tag's YAML takes its `voice_kit` component from the firmware repo's `dev` branch, so a rebuild is close to the release, not identical to it. For a firmware PR, clone its branch instead of the tag. For an ESPHome fix, name a commit rather than a branch: each value of `esphome` keeps its first install. Nothing prunes the cache; when it runs full, remove what is no longer needed under `/srv/lab-cache/esphome` while holding the lock.
+On a bench NUC the first build takes about 10 minutes and leaves 3.2 GB in the cache; the same build again takes 26 s, one with another ESPHome release under 3 minutes, and one without its build directory 82 s, from ccache. The image is copied out of the build directory under the lock, as the next build reuses that directory. The block runs in the session, so it calls `labctl` itself (`lab flash` from your machine does the same). The YAML takes its `voice_kit` component from the firmware repo's `dev` branch, so a rebuild of a tag is close to the release, not identical to it. For a firmware PR, clone its branch and point that `voice_kit` source at the clone (`type: local`, `path: esphome/components`). For an ESPHome fix, name a commit rather than a branch, as each value of `esphome` keeps its first install, and remove the YAML's own pinned source of any component the fix touches, or that source overrides it. Nothing prunes the cache; when it runs full, remove what is no longer needed under `/srv/lab-cache/esphome` while holding the lock.
 
 ## Maintenance
 

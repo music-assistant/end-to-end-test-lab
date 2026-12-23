@@ -3,7 +3,8 @@
 # a Debian template. The host's network is set up beforehand, and its bench config BENCH names the
 # bridge on the lab network and the lab's addresses (see docs/lab-v2.md).
 # LAB_CACHE_GB adds the sessions' build cache, a volume of that many GB; running this again on a set
-# up host adds it there.
+# up host adds it there. Sessions mount it with this version's lab-session helper, which
+# setup-lab-control.sh installs.
 set -euo pipefail
 
 BENCH=/etc/lab/bench.env
