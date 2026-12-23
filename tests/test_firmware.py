@@ -108,6 +108,15 @@ async def test_flash_needs_a_pin() -> None:
     assert device.uploads == 0
 
 
+@pytest.mark.parametrize("force", [False, True])
+async def test_flash_needs_a_build_time(force: bool) -> None:
+    """An image without ESPHome's build time is not flashed, not even with force."""
+    device = FakeDevice()
+    with pytest.raises(ValueError, match="no ESPHome build time"):
+        await flasher(device).flash("vpe-1", make_image(""), force)
+    assert device.uploads == 0
+
+
 @pytest.mark.parametrize(
     "image",
     [

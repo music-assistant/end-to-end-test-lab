@@ -7,7 +7,6 @@ no extended protocol, which every ESPHome device takes unless its OTA requires e
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 
 PORT = 3232
@@ -98,13 +97,15 @@ async def upload(host: str, image: bytes, port: int = PORT) -> None:
     finally:
         writer.close()
         try:
-            # the device closes the connection as it reboots
-            with contextlib.suppress(OSError):
-                async with asyncio.timeout(CLOSE_TIMEOUT_S):
-                    await writer.wait_closed()
+            async with asyncio.timeout(CLOSE_TIMEOUT_S):
+                await writer.wait_closed()
+        # TimeoutError is an OSError too, so it goes first
         except TimeoutError:
             # the bytes a device stopped reading keep the connection from closing
             writer.transport.abort()
+        except OSError:
+            # the device closes the connection as it reboots
+            pass
 
 
 async def _read(reader: asyncio.StreamReader, size: int) -> bytes:

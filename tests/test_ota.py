@@ -103,10 +103,25 @@ async def test_closed_connection() -> None:
 
 
 async def test_device_that_stops_reading(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A device that stops reading the image fails the upload in time, closing its connection."""
+    """A device that stops reading the image fails the upload in time, aborting its connection."""
     monkeypatch.setattr(ota, "UPLOAD_TIMEOUT_S", 0.5)
     monkeypatch.setattr(ota, "CLOSE_TIMEOUT_S", 0.1)
     release = asyncio.Event()
+    aborted: list[bool] = []
+    connect = asyncio.open_connection
+
+    async def watched(host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        reader, writer = await connect(host, port)
+        abort = writer.transport.abort
+
+        def spy() -> None:
+            aborted.append(True)
+            abort()
+
+        monkeypatch.setattr(writer.transport, "abort", spy)
+        return reader, writer
+
+    monkeypatch.setattr(asyncio, "open_connection", watched)
 
     async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # a protocol 1 device takes the header, then reads none of the image
@@ -131,5 +146,6 @@ async def test_device_that_stops_reading(monkeypatch: pytest.MonkeyPatch) -> Non
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(ota.upload("127.0.0.1", bytes(32 * 1024 * 1024), port), 5)
             assert loop.time() - start < 2
+            assert aborted == [True]
         finally:
             release.set()

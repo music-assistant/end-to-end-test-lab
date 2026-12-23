@@ -15,6 +15,7 @@ from labctl import (
     accounts,
     bootstrap,
     cli,
+    firmware,
     frontend,
     haos_session,
     hometheater,
@@ -139,6 +140,22 @@ def test_flash_in_a_session(
     assert result.exit_code == 0, result.output
     assert calls == [("session-1", "vpe-1", b"image", True)]
     assert result.output.splitlines() == lines
+
+
+def test_flash_of_an_image_too_large(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An image over the size labd takes is refused before labd gets it."""
+
+    async def flashed(self: BrokerClient, *args: Any) -> tuple[str | None, str]:
+        pytest.fail("labd got the image")
+
+    monkeypatch.setattr(BrokerClient, "flash", flashed)
+    monkeypatch.setenv("LAB_SESSION", "session-1")
+    image = tmp_path / "firmware.ota.bin"
+    image.write_bytes(bytes(firmware.MAX_IMAGE_BYTES + 1))
+    config = load_config(REPO_ROOT / "config" / "lab.example.toml")
+    result = CliRunner().invoke(cli.flash_device, ["vpe-1", str(image)], obj=config)
+    assert result.exit_code == 1
+    assert "the image has 16777217 bytes, more than the 16 MiB the lab flashes" in result.output
 
 
 def test_status_lists_blocked_devices(monkeypatch: pytest.MonkeyPatch) -> None:

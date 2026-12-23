@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fake_esphome import NEW_BUILD, STOCK_BUILD, FakeDevice, flasher, make_image
+from fake_esphome import HOST, NEW_BUILD, STOCK_BUILD, FakeDevice, flasher, make_image, make_pin
 
 from labctl import firmware
 from labctl import power as power_module
@@ -18,6 +18,7 @@ from labctl.broker import Broker, lease_names
 from labctl.broker_client import BrokerClient, BrokerError
 from labctl.config import REPO_ROOT, BrokerConfig, PowerConfig
 from labctl.devices import Device
+from labctl.firmware import Build, Firmware
 
 VPE = "device:vpe-1"
 
@@ -431,6 +432,21 @@ async def test_flash_only_for_what_the_lease_holds(config: BrokerConfig) -> None
         await broker.stop()
 
 
+async def test_flash_of_the_largest_image(config: BrokerConfig) -> None:
+    """An image of the largest size labd takes fits in one request line."""
+    device = FakeDevice()
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        session = await client.call("hold", owner="marcel", ref="session", names=[VPE], ttl=60)
+        image = make_image(NEW_BUILD).ljust(firmware.MAX_IMAGE_BYTES, b"\0")
+        _, after = await client.flash(session["id"], "vpe-1", image)
+        assert NEW_BUILD in after
+    finally:
+        await broker.stop()
+
+
 async def test_device_goes_to_the_next_lease_once_it_runs_stock(config: BrokerConfig) -> None:
     """A flashed device waits for its stock firmware before the next session gets it."""
     device = FakeDevice()
@@ -477,6 +493,59 @@ async def test_failed_restore_waits_for_lab_hw_restore(
         assert device.uploads == 7
         assert (await client.call("wait", id=waiter["id"], timeout=2))["position"] == 0
         with pytest.raises(BrokerError, match=f"{VPE} is not blocked"):
+            await client.restore("vpe-1")
+    finally:
+        await broker.stop()
+
+
+async def test_reload_unblocks_a_device_without_pin(
+    config: BrokerConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A device whose pin is gone is unblocked on reload, once its restore no longer runs."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    device = FakeDevice(NEW_BUILD, failures=3)
+    device.gate = asyncio.Event()
+    pins = {"vpe-1": make_pin()}
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device, pins))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="a", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        restoring = await _blocked(client, "restoring its stock firmware, try 1 of 3")
+        waiter = await client.call("acquire", owner="b", ref="dev", names=[VPE])
+        pins.clear()
+        await client.reload()
+        assert (await client.status())["blocked"] == restoring
+        device.gate.set()
+        await _blocked(client, "tries again")
+        await client.reload()
+        assert (await client.status())["blocked"] == {}
+        assert (await client.call("wait", id=waiter["id"], timeout=2))["position"] == 0
+    finally:
+        await broker.stop()
+
+
+async def test_restore_that_breaks_keeps_the_device_blocked(
+    config: BrokerConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A restore that fails in an unforeseen way keeps the device blocked, saying why."""
+
+    async def without_extra(host: str) -> Build | None:
+        raise ModuleNotFoundError("No module named 'aioesphomeapi'")
+
+    flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), without_extra)
+    flashing.reload()
+    broker = Broker(config, lambda: [VPE], firmware=flashing)
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="a", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        [reason] = (await _blocked(client, "tries again")).values()
+        assert "ModuleNotFoundError: No module named 'aioesphomeapi'" in reason
+        assert any(record.exc_info for record in caplog.records)
+        with pytest.raises(BrokerError, match="No module named 'aioesphomeapi'"):
             await client.restore("vpe-1")
     finally:
         await broker.stop()

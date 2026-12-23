@@ -14,8 +14,9 @@ Each request is one JSON object per line with an `op` field; each reply is one l
 - `heartbeat {id}` renews a lease, `release {id}` drops it, `status` lists leases and queue.
 - `keep {id, ttl}` turns a lease into a hold of `ttl` seconds in place, so a run kept up
   after `lab run` returns keeps its slot and account without a queue round trip.
-- `reload` rereads the config: the leasable names (account sets, devices and `[bench]`), and the
-  devices' power sockets with `[power]`.
+- `reload` rereads the config: the leasable names (account sets, devices and `[bench]`), the
+  devices' power sockets with `[power]`, and the pinned stock firmware; a blocked device that lost
+  its pin goes free once no restore of it runs.
 - `power_cycle {id, device}` switches the power of a device that lease `id` holds off and on
   again, and replies `{booting_s}` once it is back on. Optional `sockets` cuts only those of the
   device's sockets. A socket it cuts that also feeds a device another lease holds, or a blocked
@@ -52,13 +53,14 @@ from typing import Any
 
 from labctl.config import BrokerConfig, PowerConfig, load_config
 from labctl.devices import Device
-from labctl.firmware import Build, Firmware, Pin, load_pins
+from labctl.firmware import MAX_IMAGE_BYTES, Build, Firmware, Pin, load_pins
 from labctl.leases import Lease, LeaseManager, device_resource, resource_names
 from labctl.power import Power
 
 SWEEP_INTERVAL_S = 1.0
-# a flash request carries its image, base64 in its one line
-LINE_LIMIT = 16 * 1024 * 1024
+# a flash request carries its image, base64 in its one line, next to a few short fields
+LINE_LIMIT = (MAX_IMAGE_BYTES + 2) // 3 * 4 + 4096
+LOGGER = logging.getLogger(__name__)
 
 
 class Broker:
@@ -155,6 +157,7 @@ class Broker:
             if self._wiring is not None:
                 self._power.configure(*self._wiring())
             self._reload_firmware()
+            self._unblock_unchecked()
             return {"names": sorted(self._manager.names)}
         if op == "power_cycle":
             return await self._power_cycle(req["id"], req["device"], req.get("sockets", ()))
@@ -259,7 +262,11 @@ class Broker:
         """
         device = name.removeprefix("device:")
         report = partial(self._manager.block, name)
-        failure = await self._firmware.restore(device, report) if self._firmware else None
+        try:
+            failure = await self._firmware.restore(device, report) if self._firmware else None
+        except Exception as err:
+            LOGGER.exception("checking the firmware of %s failed", name)
+            failure = f"{type(err).__name__}: {err}"
         if failure is None:
             self._restores.pop(name, None)
             self._manager.unblock(name)
@@ -273,6 +280,21 @@ class Broker:
         self._notify()
         self._update_power()
         return failure
+
+    def _unblock_unchecked(self) -> None:
+        """Unblock each blocked device that lost its pin, unless its restore still runs."""
+        unblocked = False
+        for name in self._manager.blocked:
+            task = self._restores.get(name)
+            if name in self._manager.checked or (task is not None and not task.done()):
+                continue
+            self._restores.pop(name, None)
+            self._manager.unblock(name)
+            unblocked = True
+        if unblocked:
+            self._save()
+            self._notify()
+            self._update_power()
 
     def _holder(self, lease_id: str, name: str) -> Lease:
         """Return the granted lease `lease_id`; raises ValueError when it does not hold `name`."""

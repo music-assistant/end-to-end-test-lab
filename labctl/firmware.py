@@ -26,6 +26,8 @@ from labctl import ota
 
 PIN_DIR = Path("/etc/lab/firmware")
 HTTP_TIMEOUT_S = 60
+# the largest image a device gets flashed with; an ESPHome app partition is far smaller
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
 IMAGE_MAGIC = 0xE9
 # esp_app_desc_t, at the start of an app image's first segment
 APP_DESC_MAGIC = 0xABCD5432
@@ -194,16 +196,22 @@ class Firmware:
         """Flash an app image onto a device; return the builds it ran and runs.
 
         The first is None when the device did not answer before the flash. Only a device with a
-        pin gets flashed, since only that gets its stock firmware back. An image for another chip,
-        flash size or project than the pinned one is refused unless `force`. A device that runs
-        the image's build already is left as it is. Raises ValueError for a refused image and for
-        a failed flash.
+        pin gets flashed, since only that gets its stock firmware back, and only with an image that
+        carries ESPHome's build time. An image for another chip, flash size or project than the
+        pinned one is refused unless `force`. A device that runs the image's build already is left
+        as it is. Raises ValueError for a refused image and for a failed flash.
         """
         pin = self._pins.get(device_id)
         if pin is None:
             msg = f"device:{device_id} has no pinned stock firmware to go back to, so no flash"
             raise ValueError(msg)
         image = parse_image(data)
+        if not image.build:
+            msg = (
+                "the image has no ESPHome build time, so the lab cannot tell when the device"
+                " runs it"
+            )
+            raise ValueError(msg)
         if not force and image.target != pin.image.target:
             msg = (
                 f"the image is {image}, but the stock firmware of device:{device_id} is"
@@ -269,27 +277,22 @@ class Firmware:
         except (ota.OtaError, OSError, TimeoutError) as err:
             msg = f"uploading to {host} failed: {err}"
             raise ValueError(msg) from err
-        return await self._back(host, image, before)
+        return await self._back(host, image)
 
-    async def _back(self, host: str, image: Image, before: Build | None) -> Build:
-        """Wait until the device answers on its API with the image's build.
-
-        For an image without a build time, any build other than `before` will do.
-        """
+    async def _back(self, host: str, image: Image) -> Build:
+        """Wait until the device answers on its API with the image's build."""
         build: Build | None = None
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(BACK_TIMEOUT_S):
-                while True:
-                    build = await self._running(host)
-                    # the old firmware can still answer in the moment before it reboots
-                    if build is not None and (
-                        build.time == image.build if image.build else build != before
-                    ):
-                        return build
+                # the old firmware can still answer in the moment before it reboots
+                while (build := await self._running(host)) is None or build.time != image.build:
                     await asyncio.sleep(BACK_INTERVAL_S)
-        wanted = f"the image's build of {image.build}" if image.build else "a new build"
+                return build
         runs = f"; it runs {build}" if build is not None else ""
-        msg = f"{host} did not answer on its API with {wanted} within {BACK_TIMEOUT_S:g} s{runs}"
+        msg = (
+            f"{host} did not answer on its API with the image's build of {image.build}"
+            f" within {BACK_TIMEOUT_S:g} s{runs}"
+        )
         raise ValueError(msg)
 
     async def _running(self, host: str) -> Build | None:

@@ -243,6 +243,10 @@ def flash_device(config: LabConfig, device: str, image: str, force: bool) -> Non
         raise click.ClickException(f"only a session that holds device:{device} can flash it")
     with _cli_errors():
         data = firmware.download(image) if "://" in image else Path(image).read_bytes()
+    if len(data) > firmware.MAX_IMAGE_BYTES:
+        limit = firmware.MAX_IMAGE_BYTES // 1024 // 1024
+        msg = f"the image has {len(data)} bytes, more than the {limit} MiB the lab flashes"
+        raise click.ClickException(msg)
     before, after = _run(_client(config).flash(session, device, data, force))
     if before == after:
         click.echo(f"{device} runs that build already: {after}")
