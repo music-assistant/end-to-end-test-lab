@@ -34,7 +34,8 @@ pct exec "$CTID" -- bash -c '
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q >/dev/null
   apt-get dist-upgrade -y -q >/dev/null
-  apt-get install -y -q sudo rsync locales git alsa-utils v4l-utils >/dev/null
+  # ESPHome compiles through ccache when it is on PATH, which keeps its objects in the build cache
+  apt-get install -y -q sudo rsync locales git alsa-utils v4l-utils ccache >/dev/null
   sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen && locale-gen >/dev/null
   id lab >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash lab
   # the sound cards, serial devices and video devices a session leases come with these groups

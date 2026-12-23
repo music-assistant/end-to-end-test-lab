@@ -967,10 +967,31 @@ lab hw restore vpe-1                                           # after a failed 
 ```
 
 - `labctl firmware pin <device> <url> <sha256>` downloads the ESPHome `.ota.bin`, checks its sha256 and that it carries ESPHome's build time, writes it to `/etc/lab/firmware/<device>.bin` with its pin `<device>.json`, and makes labd reload. `/etc/lab` is outside the volume the sessions share, so no session can change what labd puts back. Pin again to move to another version; remove both files and run `lab reload` to stop, which also lets go of a device a failed restore left blocked.
-- `lab flash device:<id> <file or URL>` works only in a session that holds the device. It reads the image (a file in the session, or a URL), and labd uploads it over ESPHome's OTA (port 3232, no password), waits up to 120 s until the device answers on its API with the image's build, and prints the builds it ran and runs, such as `26.11.0, ESPHome 2026.11.0b4, built 2026-11-13 21:34:54 +0000`. It refuses a device without pinned stock firmware, an image without ESPHome's build time (by which the lab tells that the device runs it) and, unless `--force`, an image for another chip, flash size or project than the stock one. The lab builds nothing: the image comes from a firmware PR's CI or a build in the session.
+- `lab flash device:<id> <file or URL>` works only in a session that holds the device. It reads the image (a file in the session, or a URL), and labd uploads it over ESPHome's OTA (port 3232, no password), waits up to 120 s until the device answers on its API with the image's build, and prints the builds it ran and runs, such as `26.11.0, ESPHome 2026.11.0b4, built 2026-11-13 21:34:54 +0000`. It refuses a device without pinned stock firmware, an image without ESPHome's build time (by which the lab tells that the device runs it) and, unless `--force`, an image for another chip, flash size or project than the stock one. The lab builds nothing: the image comes from a firmware PR's CI or a build in the session (below).
 - When the last lease on a device with pinned stock firmware ends, labd blocks the device before anyone else gets it and asks it for its build. When that is the stock image's build, it lets it go; otherwise it flashes the stock image and checks again, in up to 3 tries 60 s apart. A session or run that asks for the device meanwhile waits in the queue, and `lab status` shows the step. After 3 failed tries the device stays blocked, `lab status` says why, and `lab hw restore <id>` tries again and returns once it runs its stock firmware. A restart of labd checks a blocked device again. A blocked device keeps its power sockets on.
 - A build is told apart by the build time ESPHome stamps into the image, which the device reports as its `compilation_time`. Images of one release built together share it, such as the VPE's 8 MB and 16 MB images; only the chip, flash size and project check of `lab flash` keeps those apart.
 - Only an image with ESPHome's OTA, whose API takes the lab's key, can be undone over the network. A device that no longer takes an OTA upload stays blocked until the bench owner flashes it over USB.
+
+A session builds firmware with ESPHome itself, on the bench's build cache `/srv/lab-cache`: a volume of its own on the host, which `setup-pve.sh` makes with `LAB_CACHE_GB` and every session mounts at that path. ESPHome keeps its ESP-IDF toolchains and ccache there (`ESPHOME_ESP_IDF_PREFIX`) and its build directories and downloaded components (`ESPHOME_DATA_DIR`); pip keeps its downloads there, and each ESPHome version its own install, so only the first build with a version installs ESPHome and its toolchain. The sessions share these directories, so a lock in the cache runs one build at a time. The Voice PE's stock firmware, from its release tag with the ESPHome version and project version of its release:
+
+```
+flock /srv/lab-cache/esphome.lock bash -s <<'EOF'
+set -euo pipefail
+esphome=esphome==2026.11.0b4    # or git+https://github.com/esphome/esphome@<commit>
+cache=/srv/lab-cache/esphome
+export ESPHOME_DATA_DIR=$cache/data ESPHOME_ESP_IDF_PREFIX=$cache/idf PIP_CACHE_DIR=$cache/pip
+venv=$cache/venv/${esphome//[^[:alnum:].=-]/_}
+[ -x "$venv/bin/esphome" ] || { python3 -m venv --clear "$venv" && "$venv/bin/pip" install -q "$esphome"; }
+rm -rf ~/vpe
+git clone -q --depth 1 -b 26.11.0 https://github.com/esphome/home-assistant-voice-pe ~/vpe
+sed -i 's/version: dev/version: 26.11.0/' ~/vpe/home-assistant-voice.8mb.yaml
+"$venv/bin/esphome" compile ~/vpe/home-assistant-voice.8mb.yaml
+cp "$ESPHOME_DATA_DIR/build/ha-voice-8mb/build/firmware.ota.bin" ~/ha-voice-8mb.ota.bin
+EOF
+lab flash device:vpe-1 ~/ha-voice-8mb.ota.bin
+```
+
+On a bench NUC the first build takes about 10 minutes and leaves 3.2 GB in the cache; the same build again takes 26 s, one with another ESPHome release under 3 minutes, and one without its build directory 82 s, from ccache. The image is copied out of the build directory under the lock, as the next build reuses that directory. The tag's YAML takes its `voice_kit` component from the firmware repo's `dev` branch, so a rebuild is close to the release, not identical to it. For a firmware PR, clone its branch instead of the tag. For an ESPHome fix, name a commit rather than a branch: each value of `esphome` keeps its first install. Nothing prunes the cache; when it runs full, remove what is no longer needed under `/srv/lab-cache/esphome` while holding the lock.
 
 ## Maintenance
 

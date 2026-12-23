@@ -310,3 +310,14 @@ def test_bad_devices(tmp_path: Path, devices: str, error: str) -> None:
     result = add_devices(tmp_path, devices, "audio", "device:appletv-1")
     assert (result.returncode, result.stdout) == (2, "")
     assert error in result.stderr
+
+
+def test_session_mounts(tmp_path: Path) -> None:
+    """A session gets the shared volume, and the build cache only on a bench that has one."""
+    cache = tmp_path / "lab-cache"
+    script = f'BUILD_CACHE="{cache}"; session_mounts; echo "${{mounts[*]}}"'
+    assert helper(tmp_path, BENCH, script).stdout == "--mp0 /srv/lab,mp=/srv/lab\n"
+    cache.mkdir()
+    assert helper(tmp_path, BENCH, script).stdout == (
+        f"--mp0 /srv/lab,mp=/srv/lab --mp1 {cache},mp={cache}\n"
+    )
