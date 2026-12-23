@@ -1,6 +1,8 @@
 """Broker round trip over a real Unix socket."""
 
 import asyncio
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -8,12 +10,17 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from fake_esphome import HOST, NEW_BUILD, STOCK_BUILD, FakeDevice, flasher, make_image, make_pin
 
+from labctl import firmware
 from labctl import power as power_module
 from labctl.broker import Broker, lease_names
 from labctl.broker_client import BrokerClient, BrokerError
 from labctl.config import REPO_ROOT, BrokerConfig, PowerConfig
 from labctl.devices import Device
+from labctl.firmware import Build, Firmware
+
+VPE = "device:vpe-1"
 
 
 @pytest.fixture
@@ -316,6 +323,42 @@ async def test_power_cycle_of_one_socket_minds_only_that_socket(
         await broker.stop()
 
 
+async def test_power_cycle_minds_a_blocked_device(
+    config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A socket that also feeds a device taking its stock firmware is not cut until it is done."""
+    monkeypatch.setattr(power_module, "CYCLE_PAUSE_S", 0)
+    power = PowerConfig(boot_s=0.3)
+    devices = {
+        "vpe-1": Device(("sendspin",), "Voice A", ("5",)),
+        "voicepe-2": Device(("esphome",), "Voice B", ("5",)),
+    }
+    names = [VPE, "device:voicepe-2"]
+    device = FakeDevice(NEW_BUILD)
+    device.gate = asyncio.Event()
+    broker = Broker(config, lambda: names, power=lambda: (power, devices), firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="marcel", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        await _blocked(client, "restoring its stock firmware")
+        mine = await client.call(
+            "acquire", owner="marvin", ref="session", names=["device:voicepe-2"], slot=False
+        )
+        with pytest.raises(BrokerError, match=f"shares a power socket with {VPE}, held by another"):
+            await client.power_cycle(mine["id"], "voicepe-2")
+        assert "off 5" not in _calls(power_command)
+        device.gate.set()
+        async with asyncio.timeout(2):
+            while (await client.status())["blocked"]:
+                await asyncio.sleep(0.01)
+        assert await client.power_cycle(mine["id"], "voicepe-2") > 0
+        assert _calls(power_command)[-2:] == ["off 5", "on 5"]
+    finally:
+        await broker.stop()
+
+
 async def test_run_power_cycle_minds_only_its_sibling_runs(
     config: BrokerConfig, power_command: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -371,9 +414,186 @@ async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -
     assert _calls(power_command) == ["on 4"]
 
 
+async def test_flash_only_for_what_the_lease_holds(config: BrokerConfig) -> None:
+    """A lease flashes only a device it holds, and gets the builds it ran and runs."""
+    device = FakeDevice()
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        session = await client.call("hold", owner="marcel", ref="session", names=[VPE], ttl=60)
+        other = await client.call("acquire", owner="marvin", ref="dev", names=[])
+        with pytest.raises(BrokerError, match=f"lease {other['id']} does not hold {VPE}"):
+            await client.flash(other["id"], "vpe-1", make_image(NEW_BUILD))
+        before, after = await client.flash(session["id"], "vpe-1", make_image(NEW_BUILD))
+        assert before is not None and STOCK_BUILD in before
+        assert NEW_BUILD in after
+    finally:
+        await broker.stop()
+
+
+async def test_flash_of_the_largest_image(config: BrokerConfig) -> None:
+    """An image of the largest size labd takes fits in one request line."""
+    device = FakeDevice()
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        session = await client.call("hold", owner="marcel", ref="session", names=[VPE], ttl=60)
+        image = make_image(NEW_BUILD).ljust(firmware.MAX_IMAGE_BYTES, b"\0")
+        _, after = await client.flash(session["id"], "vpe-1", image)
+        assert NEW_BUILD in after
+    finally:
+        await broker.stop()
+
+
+async def test_device_goes_to_the_next_lease_once_it_runs_stock(config: BrokerConfig) -> None:
+    """A flashed device waits for its stock firmware before the next session gets it."""
+    device = FakeDevice()
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        first = await client.call("hold", owner="marcel", ref="session", names=[VPE], ttl=60)
+        await client.flash(first["id"], "vpe-1", make_image(NEW_BUILD))
+        device.gate = asyncio.Event()
+        await client.release(first["id"])
+        second = await client.call("hold", owner="marvin", ref="session", names=[VPE], ttl=60)
+        assert second["position"] == 1
+        blocked = await _blocked(client, "restoring its stock firmware, try 1 of 3")
+        assert blocked == {VPE: "restoring its stock firmware, try 1 of 3"}
+        device.gate.set()
+        assert (await client.call("wait", id=second["id"], timeout=2))["position"] == 0
+        assert device.build is not None and device.build.time == STOCK_BUILD
+        assert (await client.status())["blocked"] == {}
+    finally:
+        await broker.stop()
+
+
+async def test_failed_restore_waits_for_lab_hw_restore(
+    config: BrokerConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After three failed tries the device stays blocked until a restore on request succeeds."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    # three tries after the lease, three more for the first request
+    device = FakeDevice(NEW_BUILD, failures=6)
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="a", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        [reason] = (await _blocked(client, "`lab hw restore vpe-1` tries again")).values()
+        assert reason.startswith("its stock firmware did not come back: uploading to")
+        waiter = await client.call("acquire", owner="b", ref="dev", names=[VPE])
+        assert waiter["position"] == 1
+        with pytest.raises(BrokerError, match="connection refused"):
+            await client.restore("vpe-1")
+        await client.restore("vpe-1")
+        assert device.uploads == 7
+        assert (await client.call("wait", id=waiter["id"], timeout=2))["position"] == 0
+        with pytest.raises(BrokerError, match=f"{VPE} is not blocked"):
+            await client.restore("vpe-1")
+    finally:
+        await broker.stop()
+
+
+async def test_reload_unblocks_a_device_without_pin(
+    config: BrokerConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A device whose pin is gone is unblocked on reload, once its restore no longer runs."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    device = FakeDevice(NEW_BUILD, failures=3)
+    device.gate = asyncio.Event()
+    pins = {"vpe-1": make_pin()}
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device, pins))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="a", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        restoring = await _blocked(client, "restoring its stock firmware, try 1 of 3")
+        waiter = await client.call("acquire", owner="b", ref="dev", names=[VPE])
+        pins.clear()
+        await client.reload()
+        assert (await client.status())["blocked"] == restoring
+        device.gate.set()
+        await _blocked(client, "tries again")
+        await client.reload()
+        assert (await client.status())["blocked"] == {}
+        assert (await client.call("wait", id=waiter["id"], timeout=2))["position"] == 0
+    finally:
+        await broker.stop()
+
+
+async def test_restore_that_breaks_keeps_the_device_blocked(
+    config: BrokerConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A restore that fails in an unforeseen way keeps the device blocked, saying why."""
+
+    async def without_extra(host: str) -> Build | None:
+        raise ModuleNotFoundError("No module named 'aioesphomeapi'")
+
+    flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), without_extra)
+    flashing.reload()
+    broker = Broker(config, lambda: [VPE], firmware=flashing)
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    try:
+        used = await client.call("acquire", owner="a", ref="dev", names=[VPE])
+        await client.release(used["id"])
+        [reason] = (await _blocked(client, "tries again")).values()
+        assert "ModuleNotFoundError: No module named 'aioesphomeapi'" in reason
+        assert any(record.exc_info for record in caplog.records)
+        with pytest.raises(BrokerError, match="No module named 'aioesphomeapi'"):
+            await client.restore("vpe-1")
+    finally:
+        await broker.stop()
+
+
+async def test_restart_checks_a_blocked_device_again(
+    config: BrokerConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A device still blocked when labd stops gets checked again at the next start."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    device = FakeDevice(NEW_BUILD, failures=3)
+    broker = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    await client.release((await client.call("acquire", owner="a", ref="dev", names=[VPE]))["id"])
+    await _blocked(client, "tries again")
+    await broker.stop()
+
+    restarted = Broker(config, lambda: [VPE], firmware=flasher(device))
+    await restarted.start()
+    try:
+        granted = await client.call("acquire", owner="b", ref="dev", names=[VPE])
+        assert (await client.call("wait", id=granted["id"], timeout=2))["position"] == 0
+        assert device.build is not None and device.build.time == STOCK_BUILD
+    finally:
+        await restarted.stop()
+
+
+async def _blocked(client: BrokerClient, reason: str) -> dict[str, str]:
+    """Return labd's blocked devices once one is blocked for a reason that contains `reason`."""
+    async with asyncio.timeout(2):
+        while True:
+            blocked: dict[str, str] = (await client.status())["blocked"]
+            if any(reason in why for why in blocked.values()):
+                return blocked
+            await asyncio.sleep(0.01)
+
+
 def _calls(command: Path) -> list[str]:
     """Return the calls the power command got, oldest first."""
     return command.with_name("calls").read_text().splitlines()
+
+
+def test_broker_imports_without_aioesphomeapi() -> None:
+    """The broker and the scheduler load on a host without the `esphome` extra."""
+    # None in sys.modules makes every import of the package fail
+    code = "import sys; sys.modules['aioesphomeapi'] = None; import labctl.broker, labctl.scheduler"
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_home_theater_set_has_no_lease_name(monkeypatch: pytest.MonkeyPatch) -> None:

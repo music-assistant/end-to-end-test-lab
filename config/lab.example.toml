@@ -92,6 +92,9 @@ haos_slots = 1                      # HAOS clones that fit next to the sessions:
 # setups in docs/runbook.md.
 # `input` is the input of [inputs] that hears the device: `mic:<n>` for a speaker in that
 # microphone's room, or the `line:<n>` its output is wired to. See Listening in docs/runbook.md.
+# `esphome = "<host>"` is the address of an ESPHome device's API and OTA, its key in
+# secrets/esphome-<host>.key: with pinned stock firmware a session can flash it, see Firmware in
+# docs/runbook.md.
 sonos-1 = { provider = "sonos", name = "Office Sonos" }
 homepod-1 = { provider = "airplay", name = "Office HomePod", input = "mic:1" }
 nestmini-1 = { provider = "chromecast", name = "Office Nest Mini", input = "mic:1" }
