@@ -329,7 +329,7 @@ capture and HAOS.
 | MA server | at a ref (`dev`, `pr/<n>`, a sha), on a fresh data dir, optionally serving a frontend ref built once per sha |
 | browser | headless Chromium with Playwright in the tests container, for the frontend area's checks of the UI the server serves |
 | virtual player | one per kind and role, as in v1 ([players.md](players.md)) |
-| music source | a frozen account set, or a local library container (Jellyfin; Plex is planned) |
+| music source | a frozen account set, or a local library container (Jellyfin, Plex) |
 | bench device | a real speaker from the registry |
 | capture | the room microphone, or a line input |
 | HAOS | a leased clone, with the MA dev app on the run's ref |

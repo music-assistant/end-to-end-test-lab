@@ -10,6 +10,7 @@ lab run --ref pr/7244 --areas queue        # PR gate: core plus the queue area
 lab run --ref pr/7244 --providers airplay  # core plus the AirPlay journey
 lab run --ref pr/7244 --providers spotify  # music scenarios on the Spotify account set
 lab run --ref pr/7244 --providers jellyfin # a Jellyfin server with a small tagged library
+lab run --ref pr/7244 --providers plex     # the same on a Plex server, plus an audiobook
 lab run --ref pr/7244 --providers devices  # real speakers on the bench
 lab run --ref dev                          # smoke test on one player of each kind
 lab runs                                   # recent runs with their purpose and exit code
