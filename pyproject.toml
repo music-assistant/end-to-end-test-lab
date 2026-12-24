@@ -52,6 +52,7 @@ addopts = "--strict-markers"
 markers = [
     "smoke: play and stop on every virtual player",
     "music: scenario against a real streaming account",
+    "media: scenario against a media server the run starts, such as Jellyfin",
     "bench: scenario that needs leased real devices",
     "on_demand: bench scenario that runs only with `lab run --on-demand`",
     "gate: per-area journey a PR gate runs",

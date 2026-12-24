@@ -22,6 +22,8 @@ class RunSpec:
     # gate areas recorded in run.json and summary.json
     areas: tuple[str, ...] = ()
     account_set: str | None = None
+    # provider domain of the media server the run starts
+    media_server: str | None = None
     devices: tuple[str, ...] = ()
     # provider domain the run pins its devices' output to
     protocol: str | None = None
@@ -87,8 +89,8 @@ def plan(
                 on_demand=on_demand,
             )
             specs.append(spec)
-    elif selected.account_sets:
-        # the listed players are the stage of the music runs below, not a gate of their own
+    elif selected.account_sets or selected.media_servers:
+        # the listed players are the stage of the runs below, not a gate of their own
         pass
     elif listed:
         purpose = areas.purpose("gate", ref, ",".join(_domains(listed)), keep=keep)
@@ -102,6 +104,9 @@ def plan(
     for account_set in selected.account_sets:
         purpose = areas.purpose("music", ref, account_set, keep=keep)
         specs.append(RunSpec("music", purpose, stage, "music", account_set=account_set))
+    for server in selected.media_servers:
+        purpose = areas.purpose("media", ref, server, keep=keep)
+        specs.append(RunSpec("media", purpose, stage, "media", media_server=server, rerun=True))
     return tuple(specs)
 
 
@@ -119,11 +124,11 @@ def _check(
         raise ValueError("--areas, --all and --deep exclude each other")
     if deep and keep:
         raise ValueError("--deep starts several runs, --keep keeps one")
-    if deep and (selected.account_sets or selected.devices):
+    if deep and (selected.account_sets or selected.media_servers or selected.devices):
         raise ValueError("--deep takes player providers only")
     if all_areas and selected != areas.Providers():
         raise ValueError("--all runs every provider, drop --providers")
-    if keep and len(selected.account_sets) > 1:
+    if keep and len(selected.account_sets + selected.media_servers) > 1:
         raise ValueError("--keep keeps one run, name one music provider")
     if keep and len(_by_protocol(selected.passes)) > 1:
         raise ValueError("--keep keeps one run, name one protocol: <id>:<domain>")

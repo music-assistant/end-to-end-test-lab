@@ -28,6 +28,7 @@ from labctl.broker_client import BrokerClient, BrokerError, HeldLease
 from labctl.config import REPO_ROOT, LabConfig, load_config
 from labctl.devices import Device
 from labctl.hometheater import State
+from labctl.media_server import Jellyfin
 from labctl.plan import RunSpec
 
 
@@ -866,3 +867,41 @@ def test_haos_up_needs_what_it_uses(
     assert result.exit_code != 0
     assert f"does not hold {missing}" in result.output
     assert started == {}
+
+
+@pytest.mark.parametrize(
+    ("run_id", "path", "up", "message"),
+    [
+        ("r1", "Items", True, "starts with a /"),
+        ("r2", "/Items", True, "no run r2"),
+        ("r1", "/Items", False, "r1 is not up"),
+        ("r1", "/Items", True, None),
+    ],
+)
+def test_media_get(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    run_id: str,
+    path: str,
+    up: bool,
+    message: str | None,
+) -> None:
+    """The answer of a kept run's media server is printed without the run's credentials."""
+
+    class Server(Jellyfin):
+        async def get(self, path: str) -> Any:
+            return {"path": path, "leak": "secret-password"}
+
+    config = replace(load_config(REPO_ROOT / "config" / "lab.example.toml"), root=tmp_path)
+    run = runs.Run("r1", tmp_path / "runs" / "r1", ("sendspin-1",), media_server="jellyfin")
+    run.dir.mkdir(parents=True)
+    run.compose_file.touch()
+    monkeypatch.setattr(runs, "load", lambda config, run_id: run)
+    monkeypatch.setattr(runs, "is_up", lambda run: up)
+    monkeypatch.setattr(runs, "media_server", lambda run: Server("http://x", "secret-password"))
+    result = CliRunner().invoke(cli.media_get, [run_id, path], obj=config)
+    if message is None:
+        assert (result.exit_code, json.loads(result.output)) == (0, {"path": path, "leak": "***"})
+    else:
+        assert result.exit_code != 0
+        assert message in result.output

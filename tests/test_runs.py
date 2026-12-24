@@ -674,3 +674,45 @@ def test_prune_for_space_never_deletes_a_fresh_run(
 
     assert runs.prune_for_space(config, 10 * GB) == []
     assert (config.runs_dir / "20261105-000000-eeee").exists()
+
+
+def test_media_server(config: LabConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A media server run starts its server with the media library, on the VM's loopback only."""
+    checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
+    run = runs.create(config, checkout, ("sendspin-1",), media_server="jellyfin")
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)
+    service = project["services"]["jellyfin"]
+    # lab.toml names no image for it, so it follows the stable release
+    assert (service["image"], service["pull_policy"]) == ("jellyfin/jellyfin:latest", "daily")
+    assert service["ports"] == ["127.0.0.1::8096"]
+    assert service["volumes"] == [f"{run.media_library_dir}:/media:ro"]
+    assert project["services"]["tests"]["environment"]["LAB_MEDIA_SERVER"] == "jellyfin"
+
+    runs.write_compose(run, project)
+    loaded = runs.load(config, run.id)
+    assert loaded.media_server == "jellyfin"
+    monkeypatch.setattr(runs, "_compose", lambda run, *args: "127.0.0.1:32768\n")
+    user = runs.media_server(loaded).setup_values()["user"]
+    assert user["url"] == "http://jellyfin:8096"
+    assert user["password"] == service["environment"]["LAB_MEDIA_PASSWORD"]
+
+
+def test_media_server_image_and_password(config: LabConfig) -> None:
+    """`[images]` can name another image, and every run gets a password of its own."""
+    config = dataclasses.replace(config, images={**config.images, "jellyfin": "jf:old"})
+    run = runs.Run("r1", config.runs_dir / "r1", ("sendspin-1",), media_server="jellyfin")
+    first, second = (
+        runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]["jellyfin"]
+        for _ in range(2)
+    )
+    assert first["image"] == "jf:old"
+    assert first["environment"] != second["environment"]
+
+
+def test_other_runs_have_no_media_server(config: LabConfig) -> None:
+    """A run without a media server renders none and has no client for one."""
+    run = runs.Run("r1", config.runs_dir / "r1", ("sendspin-1",))
+    services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+    assert "jellyfin" not in services
+    with pytest.raises(RuntimeError, match="r1 has no media server"):
+        runs.media_server(run)

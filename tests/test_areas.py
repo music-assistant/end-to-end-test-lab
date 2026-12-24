@@ -124,3 +124,11 @@ def test_purpose() -> None:
     """Empty parts drop out and a kept run says so."""
     assert areas.purpose("gate", "pr/7244", "queue", "") == "gate pr/7244 queue"
     assert areas.purpose("all", "dev", keep=True) == "all dev keep"
+
+
+def test_media_servers() -> None:
+    """A media server is selected by its provider domain, once, next to the players it plays on."""
+    selected = areas.parse_providers("slim,jellyfin,jellyfin", SETS, DEVICES)
+    assert selected == areas.Providers(kinds=("slim",), media_servers=("jellyfin",))
+    with pytest.raises(ValueError, match="known: .*jellyfin"):
+        areas.parse_providers("emby", SETS, DEVICES)

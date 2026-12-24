@@ -10,8 +10,8 @@ HELPERS = ("stop",)
 
 def test_every_check_has_a_test() -> None:
     """Every check is used by name in a test, an import alone does not count."""
-    # gate journeys only chain checks; music and smoke checks cannot run in a deep run
-    layers = (SCENARIOS / "deep", SCENARIOS / "bench", SCENARIOS / "music", SCENARIOS / "smoke")
+    # gate journeys only chain checks; music, media and smoke checks cannot run in a deep run
+    layers = [SCENARIOS / layer for layer in ("deep", "bench", "music", "media", "smoke")]
     used = {
         node.id
         for layer in layers
@@ -20,7 +20,7 @@ def test_every_check_has_a_test() -> None:
         if isinstance(node, ast.Name)
     }
     untested = [node.name for node in _checks() if node.name not in used]
-    assert not untested, f"checks without a deep, bench, music or smoke test: {untested}"
+    assert not untested, f"checks without a deep, bench, music, media or smoke test: {untested}"
 
 
 def test_every_check_is_decorated() -> None:

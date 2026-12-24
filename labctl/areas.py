@@ -1,4 +1,4 @@
-"""Gate areas, and the providers `--providers` names: player kinds, account sets, bench devices."""
+"""Gate areas, and what `--providers` names: players, account sets, media servers, bench devices."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from labctl.devices import Device
+from labctl.media_server import MEDIA_SERVERS
 
 # the gate always runs this area, whatever --areas names
 CORE_AREA = "core"
@@ -86,6 +87,8 @@ class Providers:
     # virtual player kinds in the given order, repeated for more players of a kind
     kinds: tuple[str, ...] = ()
     account_sets: tuple[str, ...] = ()
+    # provider domains of the media servers to run as a container
+    media_servers: tuple[str, ...] = ()
     # bench devices as (device id, protocol) pairs: one pass of a device over one of its protocols
     passes: tuple[tuple[str, str], ...] = ()
 
@@ -98,7 +101,7 @@ class Providers:
 def parse_providers(
     value: str, account_sets: Iterable[str], devices: Mapping[str, Device]
 ) -> Providers:
-    """Resolve player domains or kinds, music domains or set names, and bench devices.
+    """Resolve player domains or kinds, music domains or set names, media servers and devices.
 
     A device id or `devices` selects every protocol of the devices, `<id>:<domain>` one protocol
     of a device and `devices:<domain>` every device that speaks a protocol. Raises ValueError for
@@ -109,6 +112,7 @@ def parse_providers(
     kind_by_name = {**{d: k for k, d in PLAYER_DOMAINS.items()}, **{k: k for k in PLAYER_DOMAINS}}
     kinds: list[str] = []
     sets: list[str] = []
+    media_servers: list[str] = []
     passes: set[tuple[str, str]] = set()
     for name in (part.strip() for part in value.split(",")):
         target, _, protocol = name.partition(PROTOCOL_SEPARATOR)
@@ -120,11 +124,19 @@ def parse_providers(
             sets.append(name)
         elif name in MUSIC_AREAS:
             sets.append(_account_set(name, sets_known))
+        elif name in MEDIA_SERVERS:
+            media_servers.append(name)
         else:
-            known = [*PLAYER_DOMAINS.values(), *MUSIC_AREAS, *sorted(devices), ALL_DEVICES]
+            known = [*PLAYER_DOMAINS.values(), *MUSIC_AREAS, *MEDIA_SERVERS]
+            known += [*sorted(devices), ALL_DEVICES]
             msg = f"unknown provider {name!r}, known: {', '.join(known)}"
             raise ValueError(msg)
-    return Providers(tuple(kinds), tuple(dict.fromkeys(sets)), tuple(sorted(passes)))
+    return Providers(
+        tuple(kinds),
+        tuple(dict.fromkeys(sets)),
+        tuple(dict.fromkeys(media_servers)),
+        tuple(sorted(passes)),
+    )
 
 
 def account_set_provider(account_set: str) -> str:
