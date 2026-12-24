@@ -1,5 +1,6 @@
 """App images, pinned stock firmware, and flashing and restoring against a fake ESPHome device."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -263,7 +264,82 @@ async def test_restore_flashes_stock(build: str | None) -> None:
     assert await flasher(device).restore("vpe-1", steps.append) is None
     assert device.uploads == 1
     assert device.build is not None and device.build.time == STOCK_BUILD
-    assert steps[-1] == "restoring its stock firmware, try 1 of 3"
+    assert steps == [
+        "checking its firmware, try 1 of 3",
+        "restoring its stock firmware, try 1 of 3",
+        "checking it keeps its stock firmware, try 1 of 3",
+    ]
+
+
+async def test_restore_asks_for_the_build_again_after_the_flash() -> None:
+    """After the flash the device is asked for its build once more, to check it kept stock."""
+    device = FakeDevice(NEW_BUILD)
+    events: list[str] = []
+
+    async def read(host: str) -> Build | None:
+        build = await device.read(host)
+        events.append(f"runs {build and build.time}")
+        return build
+
+    flashing = Firmware(lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), read, device.upload)
+    flashing.reload()
+    assert await flashing.restore("vpe-1", events.append) is None
+    assert events == [
+        "checking its firmware, try 1 of 3",
+        f"runs {NEW_BUILD}",
+        "restoring its stock firmware, try 1 of 3",
+        f"runs {STOCK_BUILD}",
+        "checking it keeps its stock firmware, try 1 of 3",
+        f"runs {STOCK_BUILD}",
+    ]
+
+
+async def test_restore_tries_again_after_a_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device that boots its old build again while the check waits fails that try."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    monkeypatch.setattr(firmware, "CONFIRM_S", 0.05)
+    device = FakeDevice(NEW_BUILD)
+    before = device.build
+    steps: list[str] = []
+
+    def report(step: str) -> None:
+        steps.append(step)
+        # a reset within the check's wait boots the image the device ran before the flash
+        if step == "checking it keeps its stock firmware, try 1 of 3":
+            asyncio.get_running_loop().call_later(0.01, setattr, device, "build", before)
+
+    assert await flasher(device).restore("vpe-1", report) is None
+    assert device.uploads == 2
+    assert device.build is not None and device.build.time == STOCK_BUILD
+    assert steps[3] == (
+        "try 1 of 3 failed, next in 0 s: 0.05 s after the flash it runs 26.11.0, ESPHome"
+        f" 2026.11.0b4, built {NEW_BUILD}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "runs"),
+    [
+        (NEW_BUILD, f"26.11.0, ESPHome 2026.11.0b4, built {NEW_BUILD}"),
+        (None, "nothing that answers"),
+    ],
+)
+async def test_restore_gives_up_when_the_device_keeps_rolling_back(
+    monkeypatch: pytest.MonkeyPatch, build: str | None, runs: str
+) -> None:
+    """A device that boots another build, or none, while every check waits fails the restore."""
+    monkeypatch.setattr(firmware, "RESTORE_RETRY_S", 0)
+    monkeypatch.setattr(firmware, "CONFIRM_S", 0.05)
+    device = FakeDevice(build)
+    before = device.build
+
+    def report(step: str) -> None:
+        if step.startswith("checking it keeps"):
+            asyncio.get_running_loop().call_later(0.01, setattr, device, "build", before)
+
+    failure = await flasher(device).restore("vpe-1", report)
+    assert failure == f"0.05 s after the flash it runs {runs}"
+    assert device.uploads == 3
 
 
 async def test_restore_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,7 +349,7 @@ async def test_restore_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
     steps: list[str] = []
     assert await flasher(device).restore("vpe-1", steps.append) is None
     assert device.uploads == 3
-    assert "try 2 of 3 failed, next in 0 s: uploading to 10.50.0.86 failed" in steps[-3]
+    assert "try 2 of 3 failed, next in 0 s: uploading to 10.50.0.86 failed" in steps[-4]
 
 
 async def test_restore_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:

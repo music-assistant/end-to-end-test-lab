@@ -55,6 +55,9 @@ BUILD_TIME = re.compile(rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}")
 # how long a flashed device may take to answer on its API with its new build
 BACK_TIMEOUT_S = 120.0
 BACK_INTERVAL_S = 2.0
+# ESPHome keeps an image from an OTA update only once it ran `boot_is_good_after` (60 s by
+# default); a reset before then boots the previous image
+CONFIRM_S = 65.0
 RESTORE_TRIES = 3
 RESTORE_RETRY_S = 60.0
 LOGGER = logging.getLogger(__name__)
@@ -272,7 +275,9 @@ class Firmware:
                         device_id,
                         build or "nothing that answers",
                     )
-                    after = await self._flash(device_id, host, pin.data, pin.image, build)
+                    await self._flash(device_id, host, pin.data, pin.image, build)
+                    report(f"checking it keeps its stock firmware, {tries}")
+                    after = await self._kept(host, pin.image)
                 except ValueError as err:
                     failure = str(err)
                     LOGGER.warning("restoring device:%s failed, %s: %s", device_id, tries, failure)
@@ -324,6 +329,18 @@ class Firmware:
             f" within {BACK_TIMEOUT_S:g} s{runs}"
         )
         raise ValueError(msg)
+
+    async def _kept(self, host: str, image: Image) -> Build:
+        """Return the build a device runs `CONFIRM_S` after a flash.
+
+        Raises ValueError when that is not the image's build, or the device does not answer.
+        """
+        await asyncio.sleep(CONFIRM_S)
+        build = await self._running(host)
+        if build is None or build.time != image.build:
+            msg = f"{CONFIRM_S:g} s after the flash it runs {build or 'nothing that answers'}"
+            raise ValueError(msg)
+        return build
 
     async def _running(self, host: str) -> Build | None:
         """Return the build a device reports, or None; raises ValueError when it cannot be asked."""
