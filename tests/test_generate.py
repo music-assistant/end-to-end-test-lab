@@ -111,19 +111,21 @@ def test_media_library_carries_its_tags(tmp_path: Path, monkeypatch: pytest.Monk
     assert media.generate(out)
     assert not media.generate(out)
     library = MediaLibrary.load(media.MEDIA)
-    paths = [album.path(track) for album in library.albums for track in album.tracks]
-    assert len(set(paths)) == len(library.tracks)
+    paths = [f"music/{album.path(track)}" for album in library.albums for track in album.tracks]
+    # apart, so a server's music library does not get the audiobook
+    paths += [f"audiobooks/{library.audiobook.path(track)}" for track in library.audiobook.tracks]
+    assert len(set(paths)) == len(library.tracks) + 3
     assert {p.relative_to(out).as_posix() for p in out.rglob("*.flac")} == set(paths)
     assert (out / tones.VERSION_FILE).read_text() == f"{media_version()}\n"
 
     goldberg, netbloc, plain = library.albums
-    tags = FLAC(out / goldberg.path(goldberg.tracks[16]))
+    tags = FLAC(out / "music" / goldberg.path(goldberg.tracks[16]))
     assert (tags["discnumber"], tags["tracknumber"], tags["disctotal"]) == (["2"], ["1"], ["2"])
     assert tags["musicbrainz_trackid"] == [goldberg.tracks[16].recording_id]
     assert tags["musicbrainz_releasetrackid"] == [goldberg.tracks[16].track_id]
     # a track credited to two artists keeps both ids
-    assert len(FLAC(out / netbloc.path(netbloc.tracks[1]))["musicbrainz_artistid"]) == 2
-    without_ids = FLAC(out / plain.path(plain.tracks[0]))
+    assert len(FLAC(out / "music" / netbloc.path(netbloc.tracks[1]))["musicbrainz_artistid"]) == 2
+    without_ids = FLAC(out / "music" / plain.path(plain.tracks[0]))
     assert not [key for key in without_ids if key.startswith("musicbrainz")]
 
 

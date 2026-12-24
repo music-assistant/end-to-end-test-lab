@@ -42,7 +42,7 @@ from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.devices import leased, wait_answer
 from labctl.leases import AUDIO, account_resource, device_resource
 from labctl.media_library import MediaLibrary
-from labctl.media_server import Jellyfin
+from labctl.media_server import MediaServer
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines, probe_lines
 
@@ -905,6 +905,7 @@ def _test(
     runs.prepare_worktree(checkout.worktree, cliairplay)
     ma_image, base_digest = runs.build_ma_image(checkout.image)
     tracks: int | None = None
+    library: MediaLibrary | None = None
     if account_set is None:
         golden = seed.ensure_golden(config, checkout.worktree, ma_image)
         token = seed.prepare_data(golden, checkout.worktree, run.data_dir)
@@ -914,7 +915,8 @@ def _test(
         tracks = len(Manifest.load(run.src_dir / "tones" / "manifest.json").tracks)
         if run.media_server is not None:
             run.media_library_dir.symlink_to(seed.ensure_media(config, run.src_dir))
-            tracks = len(MediaLibrary.load(run.src_dir / "tones" / "media.json").tracks)
+            library = MediaLibrary.load(run.src_dir / "tones" / "media.json")
+            tracks = len(library.tracks)
     else:
         seed.refresh_default_providers(run.data_dir, checkout.worktree)
         token = accounts.token(config, account_set)
@@ -937,8 +939,8 @@ def _test(
         _prepare_sets(config, run)
         runs.up(run)
         server = runs.media_server(run) if run.media_server is not None else None
-        if server is not None and tracks is not None:
-            media = asyncio.run(_prepare_media_server(run, server, tracks))
+        if server is not None and library is not None:
+            media = asyncio.run(_prepare_media_server(run, server, library))
         devices = {device: config.devices[device] for device in run.devices}
         url = runs.ma_url(run, config)
         asyncio.run(
@@ -984,16 +986,16 @@ def _test(
 
 
 async def _prepare_media_server(
-    run: runs.Run, server: Jellyfin, track_count: int
+    run: runs.Run, server: MediaServer, library: MediaLibrary
 ) -> dict[str, str]:
     """Set up a run's media server and save its listings; return its `media_server` summary."""
-    await server.prepare(track_count)
+    await server.prepare(library)
     run.media_dir.mkdir()
     for name, path in server.listings.items():
         listing = json.dumps(await server.get(path), indent=2, ensure_ascii=False)
         (run.media_dir / f"{name}.json").write_text(listing + "\n")
     version = await server.version()
-    click.echo(f"run {run.id}: {server.domain} {version} scanned {track_count} tracks")
+    click.echo(f"run {run.id}: {server.domain} {version} scanned {len(library.tracks)} tracks")
     image = runs.image_digest(run, server.domain)
     return {"domain": server.domain, "version": version, "image": image}
 

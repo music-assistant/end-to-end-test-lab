@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from music_assistant_models.enums import ExternalID
+from music_assistant_models.enums import ExternalID, ProviderFeature
 from music_assistant_models.media_items import Album, Track
 
 from labctl.media_library import MediaLibrary
@@ -19,7 +20,7 @@ from scenarios.checks.queue import HEARD_MIN_S, HEARD_TIMEOUT_S, hear, play_medi
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from music_assistant_models.media_items import Artist, ItemMapping
+    from music_assistant_models.media_items import Artist, Audiobook, ItemMapping
 
     from labctl.media_library import MediaAlbum, MediaTrack
     from scenarios.checks.context import CheckContext
@@ -32,6 +33,7 @@ LISTINGS_DIR = Path("/run/media")
 LIBRARY_LIMIT = 500
 # bootstrap only waits for the number of tracks
 SYNC_TIMEOUT_S = 30.0
+CHAPTERS_TIMEOUT_S = 30.0
 POLL_S = 0.5
 SHOWN_ITEMS = 3
 FOLDERS = ("artists", "albums", "tracks")
@@ -44,12 +46,13 @@ ID_NAMES = {
 
 
 @check
-async def library_syncs(ctx: CheckContext) -> None:
+async def library_syncs(ctx: CheckContext, server: str) -> None:
     """Check the library holds the media library's artists, albums and tracks with their details."""
     library = MediaLibrary.load(LIBRARY_FILE)
+    media_server = MEDIA_SERVERS[server]
 
     with ctx.step("artists"):
-        expected = {track.artist for track in library.tracks}
+        expected = media_server.artists(library)
         deadline = time.monotonic() + SYNC_TIMEOUT_S
         while (found := await _artist_names(ctx)) != expected:
             assert time.monotonic() < deadline, f"artists {_difference(found, expected)}"
@@ -58,7 +61,9 @@ async def library_syncs(ctx: CheckContext) -> None:
     with ctx.step("albums"):
         albums = await ctx.client.music.get_library_albums(limit=LIBRARY_LIMIT)
         found_albums = {(album.name, _names(album.artists), album.year) for album in albums}
-        expected_albums = {(a.title, a.artist, int(a.date[:4])) for a in library.albums}
+        expected_albums = {
+            (a.title, media_server.album_artist(a), int(a.date[:4])) for a in library.albums
+        }
         assert found_albums == expected_albums, (
             f"albums {_difference(found_albums, expected_albums)}"
         )
@@ -160,6 +165,40 @@ async def track_plays(ctx: CheckContext, role: str) -> None:
         await stop(ctx, queue_id)
 
 
+@check
+async def audiobook_syncs(ctx: CheckContext, server: str) -> None:
+    """Check the library holds the media library's audiobook, once, with its author and chapters."""
+    expected = MediaLibrary.load(LIBRARY_FILE).audiobook
+
+    with ctx.step("audiobook"):
+        deadline = time.monotonic() + SYNC_TIMEOUT_S
+        while not (books := await ctx.client.music.get_library_audiobooks(limit=LIBRARY_LIMIT)):
+            assert time.monotonic() < deadline, "no audiobook in the library"
+            await asyncio.sleep(POLL_S)
+        found = [(book.name, book.artist_str) for book in books]
+        assert found == [(expected.title, expected.artist)], f"the audiobooks are {found}"
+
+    with ctx.step("chapters"):
+        ends = list(accumulate(chapter.duration_s for chapter in expected.tracks))
+        titles = [chapter.title for chapter in expected.tracks]
+        wanted = list(zip(titles, [0.0, *ends[:-1]], ends, strict=True))
+        instance_id = _instance_id(ctx, server, ProviderFeature.LIBRARY_AUDIOBOOKS)
+        item_id = _item_id(books[0], server)
+        # the first look at a book makes the server get its chapters, in the background
+        deadline = time.monotonic() + CHAPTERS_TIMEOUT_S
+        while (chapters := await _chapters(ctx, item_id, instance_id)) != wanted:
+            assert time.monotonic() < deadline, f"(chapter, start, end) is {chapters}, not {wanted}"
+            await asyncio.sleep(POLL_S)
+
+
+async def _chapters(
+    ctx: CheckContext, item_id: str, instance_id: str
+) -> list[tuple[str, float, float]]:
+    """Title, start and end of an audiobook's chapters, in whole seconds."""
+    book = await ctx.client.music.get_audiobook(item_id, instance_id)
+    return [(c.name, round(c.start), round(c.end or 0)) for c in book.metadata.chapters or ()]
+
+
 async def _artist_names(ctx: CheckContext) -> set[str]:
     """Names of the library's artists."""
     return {a.name for a in await ctx.client.music.get_library_artists(limit=LIBRARY_LIMIT)}
@@ -170,13 +209,19 @@ async def _browse(ctx: CheckContext, server: str, folder: str) -> list[Any]:
     return await ctx.client.music.browse(f"{_instance_id(ctx, server)}://{folder}")
 
 
-def _instance_id(ctx: CheckContext, server: str) -> str:
-    """Instance id of the server's provider."""
-    [instance_id] = [p.instance_id for p in ctx.client.providers if p.domain == server]
+def _instance_id(
+    ctx: CheckContext, server: str, feature: ProviderFeature = ProviderFeature.LIBRARY_TRACKS
+) -> str:
+    """Instance id of the server's provider with `feature`; each library has its own."""
+    [instance_id] = [
+        p.instance_id
+        for p in ctx.client.providers
+        if p.domain == server and feature in p.supported_features
+    ]
     return instance_id
 
 
-def _item_id(item: Album | Artist | Track, server: str) -> str:
+def _item_id(item: Album | Artist | Audiobook | Track, server: str) -> str:
     """Id of an item on the server."""
     [item_id] = [m.item_id for m in item.provider_mappings if m.provider_domain == server]
     return item_id

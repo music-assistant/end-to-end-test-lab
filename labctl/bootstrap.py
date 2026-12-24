@@ -10,7 +10,7 @@ import aiohttp
 from music_assistant_client import MusicAssistantClient
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
-from labctl.media_server import Jellyfin
+from labctl.media_server import MediaServer
 from labctl.protocols import (
     linked_domains,
     output_option,
@@ -78,7 +78,7 @@ async def bootstrap(
     track_count: int | None,
     devices: dict[str, Device],
     protocol: str | None = None,
-    media_server: Jellyfin | None = None,
+    media_server: MediaServer | None = None,
 ) -> None:
     """Add player providers, wait for every role and device; `track_count` also adds the tones.
 
@@ -91,10 +91,10 @@ async def bootstrap(
         await _add_player_providers(client, roles, devices)
         if track_count is not None:
             if media_server is None:
-                instance_id = await add_music_folder(client, MUSIC_PATH)
+                instance_ids = [await add_music_folder(client, MUSIC_PATH)]
             else:
-                instance_id = await _add_media_server(client, media_server)
-            await client.send_command("music/sync", providers=[instance_id])
+                instance_ids = await _add_media_server(client, media_server)
+            await client.send_command("music/sync", providers=instance_ids)
             await _wait_track_count(client, track_count)
         await _name_mpd_players(client, roles)
         await _approve_sources(client, roles)
@@ -267,12 +267,14 @@ async def _run_source_setup(client: MusicAssistantClient, player_id: str) -> Non
     await _answer_flow(client, step, SOURCE_SETUP_VALUES, f"source {player_id}")
 
 
-async def _add_media_server(client: MusicAssistantClient, server: Jellyfin) -> str:
-    """Set up the provider of a media server through its setup flow; return its instance id."""
-    step = await client.send_command("config/providers/setup", provider_domain=server.domain)
-    step = await _answer_flow(client, step, server.setup_values(), server.domain)
-    instance_id: str = step["result"]["instance_id"]
-    return instance_id
+async def _add_media_server(client: MusicAssistantClient, server: MediaServer) -> list[str]:
+    """Set up a media server's provider instances through their flow; return the instance ids."""
+    instance_ids = []
+    for values in server.setups():
+        step = await client.send_command("config/providers/setup", provider_domain=server.domain)
+        step = await _answer_flow(client, step, values, server.domain)
+        instance_ids.append(step["result"]["instance_id"])
+    return instance_ids
 
 
 async def _answer_flow(
@@ -283,9 +285,14 @@ async def _answer_flow(
 ) -> dict[str, Any]:
     """Answer a setup flow from `step` on with `values` by step id; return its finish step.
 
-    Aborts the flow and raises on a step without values or with rejected ones.
+    Waits while the server shows a progress step, which has its own deadline there. Aborts the flow
+    and raises on a step without values or with rejected ones.
     """
-    while step["type"] == "form":
+    while step["type"] in ("form", "progress"):
+        if step["type"] == "progress":
+            await asyncio.sleep(POLL_S)
+            step = await client.send_command("config/flows/get", flow_id=step["flow_id"])
+            continue
         answer = values.get(step["step_id"])
         if answer is None or step.get("errors"):
             await client.send_command("config/flows/abort", flow_id=step["flow_id"])

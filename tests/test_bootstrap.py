@@ -9,7 +9,7 @@ import pytest
 
 from labctl import bootstrap
 from labctl.devices import DEVICE_VOLUME, Device
-from labctl.media_server import Jellyfin
+from labctl.media_server import Jellyfin, Plex
 
 ROLE_ID = "slim1"
 HOMEPOD_ID = "pl5c611c209561"
@@ -356,7 +356,7 @@ async def test_disable_other_players() -> None:
     ]
 
 
-MEDIA_VALUES = Jellyfin("http://127.0.0.1:1", "secret-password").setup_values()
+[MEDIA_VALUES] = Jellyfin("http://127.0.0.1:1", "secret-password").setups()
 AUTH_METHOD = {"type": "form", "flow_id": "f1", "step_id": "auth_method", "errors": {}}
 USER = {"type": "form", "flow_id": "f1", "step_id": "user", "errors": {}}
 
@@ -365,12 +365,40 @@ async def test_media_server_added_through_its_flow() -> None:
     """The provider's own setup flow gets the server's address and login."""
     server = FlowServer([AUTH_METHOD, USER, {**FINISH, "result": {"instance_id": "jellyfin--1"}}])
     media = Jellyfin("http://127.0.0.1:1", "secret-password")
-    assert await bootstrap._add_media_server(cast(Any, server), media) == "jellyfin--1"
+    assert await bootstrap._add_media_server(cast(Any, server), media) == ["jellyfin--1"]
     assert server.commands == [
         ("config/providers/setup", {"provider_domain": "jellyfin"}),
         ("config/flows/submit", {"flow_id": "f1", "values": MEDIA_VALUES["auth_method"]}),
         ("config/flows/submit", {"flow_id": "f1", "values": MEDIA_VALUES["user"]}),
     ]
+
+
+async def test_media_server_with_two_libraries() -> None:
+    """Plex gets a provider instance per library; the flow's progress steps are waited out."""
+
+    def step(name: str, kind: str = "form") -> dict[str, Any]:
+        return {"type": kind, "flow_id": "f1", "step_id": name, "errors": {}}
+
+    flow = [
+        step("discovering", "progress"),
+        step("server"),
+        step("auth_method"),
+        step("loading_libraries", "progress"),
+        step("loading_libraries", "progress"),
+        step("library"),
+    ]
+    ends = [{**FINISH, "result": {"instance_id": f"plex--{n}"}} for n in (1, 2)]
+    server = FlowServer([*flow, ends[0], *flow, ends[1]])
+    media = Plex("http://127.0.0.1:1")
+    assert await bootstrap._add_media_server(cast(Any, server), media) == ["plex--1", "plex--2"]
+    submitted = [kwargs["values"] for name, kwargs in server.commands if name.endswith("submit")]
+    assert submitted[0]["local_server_ip"] == "plex"
+    assert submitted[1] == {"auth_method": "local"}
+    assert [submitted[2], submitted[5]] == [
+        {"library_id": "plex / Music", "library_type": "music"},
+        {"library_id": "plex / Audiobooks", "library_type": "audiobooks"},
+    ]
+    assert [name for name, _ in server.commands].count("config/flows/get") == 6
 
 
 async def test_refused_login_does_not_name_the_password() -> None:

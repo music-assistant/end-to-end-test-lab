@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# directories of the library, one per library a media server has
+MUSIC_DIR = "music"
+AUDIOBOOKS_DIR = "audiobooks"
+
 
 @dataclass(frozen=True)
 class MediaTrack:
@@ -39,7 +43,7 @@ class MediaAlbum:
     artist_ids: tuple[str, ...] = ()
 
     def path(self, track: MediaTrack) -> str:
-        """Return the file of one of its tracks, relative to the library."""
+        """Return the file of one of its tracks, relative to its directory of the library."""
         name = f"{track.disc}-{track.number:02d} - {track.title}.flac"
         return "/".join(_file_name(part) for part in (self.artist, self.title, name))
 
@@ -49,16 +53,20 @@ class MediaLibrary:
     """The media library as `tones/media.json` describes it."""
 
     albums: tuple[MediaAlbum, ...]
+    # its artist is the author, its tracks are the chapters
+    audiobook: MediaAlbum
 
     @classmethod
     def load(cls, path: Path) -> MediaLibrary:
         """Read a media.json."""
         raw = json.loads(path.read_text())
-        return cls(tuple(_album(album, raw["duration_s"]) for album in raw["albums"]))
+        duration_s = raw["duration_s"]
+        albums = tuple(_album(album, duration_s) for album in raw["albums"])
+        return cls(albums, _album(raw["audiobook"], duration_s))
 
     @property
     def tracks(self) -> tuple[MediaTrack, ...]:
-        """Return the tracks of every album."""
+        """Return the tracks of every album, without the chapters of the audiobook."""
         return tuple(track for album in self.albums for track in album.tracks)
 
 
