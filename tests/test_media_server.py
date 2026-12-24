@@ -1,5 +1,6 @@
 """The clients of a run's media servers, against fakes of their HTTP APIs."""
 
+import asyncio
 import io
 import zipfile
 from collections.abc import AsyncIterator
@@ -212,6 +213,24 @@ async def test_plex_prepare() -> None:
         ("Audiobooks", "/media/audiobooks"),
     ]
     assert all(online for _, online in fake.libraries)
+
+
+async def test_wait_up_after_a_request_without_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request the starting server leaves without an answer is sent again."""
+    monkeypatch.setattr(media_server, "REQUEST_TIMEOUT_S", 0.05)
+    requests = []
+
+    async def handle(request: web.Request) -> web.Response:
+        requests.append(request.path)
+        if len(requests) == 1:
+            await asyncio.sleep(0.5)
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_get("/identity", handle)
+    async with TestServer(app) as server:
+        await Plex(_url(server))._wait_up("/identity")
+    assert len(requests) == 2
 
 
 async def test_plex_without_plex_tv() -> None:

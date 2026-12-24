@@ -95,7 +95,7 @@ class MediaServer(ABC):
             try:
                 if answer in await self._read("GET", path):
                     return
-            except (aiohttp.ClientError, RuntimeError):
+            except (aiohttp.ClientError, TimeoutError, RuntimeError):
                 pass
             if time.monotonic() > deadline:
                 raise RuntimeError(f"{self.domain} not up after {READY_TIMEOUT_S:.0f} s")
