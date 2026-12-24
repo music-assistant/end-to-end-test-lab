@@ -45,6 +45,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
 - `--providers` is a comma-separated list. Each entry is one of:
   - a virtual player provider by its Music Assistant domain: `sendspin`, `airplay`, `dlna`, `squeezelite`, `snapcast`, `mpd` (`slim` and `snap` work too). Repeat one for more players of it: `squeezelite,squeezelite` gives `slim-1` and `slim-2`. Each role shows up in Music Assistant as `lab-<role>`. Without any, a run gets one of each.
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
+  - a media server: `jellyfin`, see [Media servers](#media-servers).
   - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one, over every protocol the device speaks; `<id>:<domain>` (`wiim-1:airplay`) or `devices:<domain>` takes one protocol. See Hardware.
 - `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `frontend`, see [Frontend area](#frontend-area)).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
@@ -58,13 +59,14 @@ The flags pick what runs:
 - Player providers without `--areas`, `--all` or `--deep`: a gate over `core` and each provider's journey, `-m "gate and (area_core or provider_<domain> ...)"`, on the listed players plus `slim-1` for `core`.
 - `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend)"`: every other area and every journey, on those areas' roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
+- Media servers: one run per server (`-m media`) under its own lease, on the first listed player provider or `sendspin-1`, rerun once like a gate, see [Media servers](#media-servers).
 - Devices: one bench run per protocol, see Hardware.
 - `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin, and `cast-1` for the live source release) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
 - Nothing of the above: a smoke run, `-m smoke`, no rerun.
 
-With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers or devices, `--areas` takes no devices, devices go only with `sendspin` players, `--keep` with devices takes one protocol, and `--on-demand` needs devices. `--frontend` goes with every mode, and every run of the command serves the same build. Several runs exit with the worst exit code; each prints its own id.
+With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers, media servers or devices, `--areas` takes no devices, devices go only with `sendspin` players, `--keep` with devices takes one protocol, and `--on-demand` needs devices. `--frontend` goes with every mode, and every run of the command serves the same build. Several runs exit with the worst exit code; each prints its own id.
 
-Every run has a purpose, which the lease, `run.json` and `summary.json` carry and `lab status` and `lab runs` show: `gate <ref> <areas> [<domains>]`, `all <ref>`, `deep <ref>` and `deep <ref> <set>` for its music runs, `music <ref> <set>`, `smoke <ref>` or `bench <ref> <ids>`, plus ` keep` with `--keep`. A gate's rerun has the same purpose.
+Every run has a purpose, which the lease, `run.json` and `summary.json` carry and `lab status` and `lab runs` show: `gate <ref> <areas> [<domains>]`, `all <ref>`, `deep <ref>` and `deep <ref> <set>` for its music runs, `music <ref> <set>`, `media <ref> <server>`, `smoke <ref>` or `bench <ref> <ids>`, plus ` keep` with `--keep`. A gate's rerun has the same purpose.
 
 Which areas a PR needs is in [pr-gate.md](pr-gate.md).
 
@@ -74,7 +76,7 @@ The CLI prints the run id and sha (and the frontend's ref, sha and version with 
 
 Ctrl-C tears the run down (unless `--keep`) and then releases the lease.
 
-Gate rerun. When a gate run exits 1 and wrote `junit.xml` (test failures, not 2 to 5, a failure before pytest or a pytest that died), `lab run` reruns the failed and errored tests once, by node id with the same marker, as a new run in a fresh compose project under the same lease and checkout. The command's exit code is the rerun's, so the gate is red only when a test fails twice. The first run's `summary.json` gets `rerun_run_id` and `reruns` (`[{"test": <node id>, "first": "fail", "second": "pass"|"fail"}]`); the rerun's `junit.xml`, captures and `ma.log` live in its own run dir. `--keep` skips the rerun and keeps the failed run up. Smoke, music, bench and `--deep` runs never rerun.
+Gate rerun. When a gate run exits 1 and wrote `junit.xml` (test failures, not 2 to 5, a failure before pytest or a pytest that died), `lab run` reruns the failed and errored tests once, by node id with the same marker, as a new run in a fresh compose project under the same lease and checkout. The command's exit code is the rerun's, so the gate is red only when a test fails twice. The first run's `summary.json` gets `rerun_run_id` and `reruns` (`[{"test": <node id>, "first": "fail", "second": "pass"|"fail"}]`); the rerun's `junit.xml`, captures and `ma.log` live in its own run dir. `--keep` skips the rerun and keeps the failed run up. A media server run is rerun the same way. Smoke, music, bench and `--deep` runs never rerun.
 
 Flake ledger. Every gate rerun appends one line per rerun test to `/srv/lab/flakes.jsonl` (date, run id, ref, node id, role, check, first and second outcome, and `first_checkpoint` and `second_checkpoint`: the failed or else last checkpoint of each run, `-` when that run passed or recorded none). `lab flakes [--days n]` (default 30) prints the reruns per check in two sections, `flaky (failed, then passed on rerun)` and `steady red (failed twice)`, each most rerun first: `<check>  <k> of <n> reruns  roles <roles>`, where `n` counts all reruns of the check and the roles are those of the section. A check can show up in both. `lab flakes --list` prints the entries themselves, newest first: `<date>  <run id>  <ref>  <node id>  fail (<checkpoint>) -> pass (-)`. Lines written before the checkpoints were recorded show `-`.
 
@@ -93,17 +95,20 @@ prints per run either `run <id>: green (<n> tests, <s> s)`, or a header with ref
 A run leaves `/srv/lab/runs/<run id>/` (the id is a UTC timestamp plus a suffix):
 
 ```
-summary.json      run_id, ref, sha, frontend (ref, sha and version with --frontend, else null), purpose, base image digest the build used (from its provenance), roles, areas, deep, duration_s, exit_code, junit totals; a rerun gate run adds rerun_run_id and reruns
+summary.json      run_id, ref, sha, frontend (ref, sha and version with --frontend, else null), purpose, base image digest the build used (from its provenance), roles, areas, deep, media_server (domain, version and image digest, else null), duration_s, exit_code, junit totals; a rerun gate run adds rerun_run_id and reruns
 junit.xml         pytest results
 ma.log            server log, written at teardown
 players.log       player and pacer container logs with timestamps, written at teardown; a snapclient or squeezelite that died or hung is diagnosed here
 captures/         <role>.pcm, .stamps and .json per role: the audio received, per-write timestamps (a Sendspin role adds how many ns after its play-at time a chunk arrived), format
 compose.yml       the rendered compose project, named lab-<run id>
-run.json          ref, sha (so gc keeps the worktree), frontend, purpose, areas, deep, devices and protocol; written first, before any slow step. Kept runs add the hold id
+run.json          ref, sha (so gc keeps the worktree), frontend, purpose, areas, deep, devices, protocol and media_server; written first, before any slow step. Kept runs add the hold id
 src/              copy of what the run mounts from the lab repo (labctl, scenarios, pyproject.toml, tone manifest, mpd and shairport configs)
 data/             the server data dir (not in music runs, which use the account set's data dir), read-only at /data in the tests container
 music-extra/      not in music runs: writable music folder, /music/extra in the server (the tone library is /music/tones) and /run/music-extra in the tests container
 tones             not in music runs: link to the tone library of src/, mounted read-only at /music/tones in the server
+media/            in a media server run: artists.json, albums.json and tracks.json, the server's own listings after its scan
+media-library     in a media server run: link to the media library of src/, mounted read-only in the server
+<server>.log      in a media server run: the media server's log, such as jellyfin.log, written at teardown
 tags/             not in music runs: files of the tag test set, read-only at /tags in the server and /run/tags in the tests container; the check empties it again
 frontend/         with --frontend: the run's copy of its frontend build, hard links into cache/frontend/<sha>, read-only at /frontend/music_assistant_frontend in the server
 browser/          with the frontend area: browser/<module>/<test>/ per failed browser test, with trace.zip, screenshot.png, video.webm and console.log, see Frontend area
@@ -712,6 +717,32 @@ lab accounts remove spotify-a
 stops the set's login instance if one runs, deletes `/srv/lab/accounts/<set>`, drops its line from
 `lab.toml` and makes labd reread its lease names. It refuses while a run holds or waits for `account:<set>`.
 
+## Media servers
+
+`--providers jellyfin` runs a Jellyfin server next to Music Assistant, a throwaway container in the run's own compose project: it boots empty, scans a small library, is tested and goes with the run. Nothing stays up between runs, and it needs no account.
+
+```
+lab run --ref pr/<n> --providers jellyfin
+```
+
+The media library (`tones/media.json`, generated by `tones/media.py`) is 47 files, 7 MB: a two-disc album and a compilation tagged like the real releases, with their MusicBrainz ids, and an invented album without ids. Only names and ids are taken over, from the MusicBrainz core data (CC0); the audio is the lab's own tones, so a capture shows which track was played.
+
+labctl completes Jellyfin's first-run setup with a password made up for the run (in `compose.yml` only, as the run's token), adds the library and waits for the scan. Then bootstrap adds the provider through its own setup flow, and Music Assistant's library holds what Jellyfin has and nothing else. Jellyfin resolves no internet names, so it reports what the files say and nothing from online services; artists therefore have no MusicBrainz ids there.
+
+The checks are in `scenarios/checks/media_server.py`: `library_syncs` (artists, albums, tracks, discs and the artists of the compilation), `ids_match` (each MusicBrainz id is stored as the type it is: a recording id is no release track id), `browses` and `track_plays`. A run takes about a minute. When `ids_match` fails at `server_reports_ids`, the server stopped reporting the ids; at any later step Music Assistant stored them wrong.
+
+What the server itself reports. Every run keeps its listings in `media/`. To ask something else, keep a run up:
+
+```
+lab run --ref dev --providers jellyfin --keep
+lab media get <run id> '/Items?recursive=true&includeItemTypes=Audio&limit=1&fields=ProviderIds'
+lab release <run id>
+```
+
+`lab media get` only sends a GET, logs in by itself and prints the JSON answer without the run's password and token. A kept run holds its slot, so release it when done.
+
+The image follows Jellyfin's newest stable release: the session template pulls it every night, and a run pulls it when its copy is over a day old. `summary.json` names the version and digest a run used. `[images] jellyfin` in `lab.toml` pins another one while a release is bad.
+
 ## Adding a player role
 
 A role is `<kind>-<n>`, and Music Assistant must show it as an available player named `lab-<role>`. Bootstrap (`_wait_players`) and the `players` test fixture both find a role by that name, so a role that registers under another name fails the run. Verified flags for the existing roles are in [players.md](players.md); do not repeat them here.
@@ -742,10 +773,10 @@ A check is one behaviour of the server, checked on one role or device, in a modu
 - Whatever the check starts, it stops in a `finally`, so a failed step does not leave a player playing into the next test.
 - Timeouts and tolerances are module constants. Give each one that is not self-explanatory a one-line comment with the why, such as a measurement or the server behaviour it allows for.
 - Record measurements with `ctx.record_property("<name>_s", value)`; the role is already in the node id.
-- Give every check one deep test of its own in `scenarios/deep/test_<area>.py`, a one-liner on the area's roles via `pytest.mark.roles(*AREA_ROLES["<area>"])` (bench checks get a test in `scenarios/bench/`, music checks in `scenarios/music/`). Gate journeys in `scenarios/gate/` chain checks on the same roles.
+- Give every check one deep test of its own in `scenarios/deep/test_<area>.py`, a one-liner on the area's roles via `pytest.mark.roles(*AREA_ROLES["<area>"])` (bench checks get a test in `scenarios/bench/`, music checks in `scenarios/music/`, media server checks in `scenarios/media/`). Gate journeys in `scenarios/gate/` chain checks on the same roles.
 - New roles for an area go in `AREA_ROLES` in `labctl/areas.py`, not in a test's marker.
 
-Two unit tests enforce this: `tests/test_scenario_coverage.py` fails on a check without `@check` or without a deep, bench, music or smoke test that calls it, and `tests/test_gate_roles.py` fails when a gate module asks for roles outside `gate_roles` of its area.
+Two unit tests enforce this: `tests/test_scenario_coverage.py` fails on a check without `@check` or without a deep, bench, music, media or smoke test that calls it, and `tests/test_gate_roles.py` fails when a gate module asks for roles outside `gate_roles` of its area.
 
 ## Known reds
 
@@ -1043,7 +1074,7 @@ lab run --ref dev
 
 labd does not read `[images]`, so it needs no restart. Update the digest when a ref fails at server start with `this ref needs a newer base image` (its PyAV pin is newer than the one in the base image). The stable image follows the `stable` tag and every run pulls it.
 
-Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of the run's copy of `tones/generate.py` and `tones/manifest.json` (`src/`), and generates it from that copy first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them.
+Tone library. A run without an account set mounts `/srv/lab/music/<version>`, named after a hash of the run's copy of `tones/generate.py` and `tones/manifest.json` (`src/`), and generates it from that copy first when it is missing. It is built aside and renamed, so runs that generate one version at the same time, in any session, never see half a library. A tone change therefore needs no manual step and leaves the libraries of older checkouts alone; delete old version directories by hand when no run uses them. The media library is stored next to it in the same way, as `media-<version>`, for the first run with a media server.
 
 Fresh data dir golden. `golden/tier1/` is built once, on the first run without a music provider, and is not rebuilt automatically. If a server change makes it stale, delete the directory and the next such run builds it again.
 

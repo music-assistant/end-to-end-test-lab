@@ -58,6 +58,7 @@ a real Cast or Sonos speaker stays the reference for that route.
 | `providers/mpd/**` | `--providers mpd`, plus the device run |
 | `providers/chromecast/**` | `--providers chromecast`, plus the device run |
 | `providers/<name>/**` of type `player` | the device run; without a registered device of it, no lab coverage: write that in the PR |
+| `providers/jellyfin/**` | `--providers jellyfin`: the provider against a Jellyfin server of the run's own |
 | `providers/<name>/**` of type `music` | music run on the matching frozen set: `lab run --ref pr/<n> --providers <domain>` with `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz` or `deezer`. Other music providers have no lab coverage. |
 | `providers/<name>/**` of type `plugin` | no lab area |
 | `models/**` | every area and player journey: `lab run --ref pr/<n> --all` |
@@ -70,6 +71,7 @@ a real Cast or Sonos speaker stays the reference for that route.
 lab run --ref pr/<n> --areas <a>[,<b>]     # core is always added; roles come from the areas
 lab run --ref pr/<n> --providers <player domain>   # core plus that provider's journey
 lab run --ref pr/<n> --providers <music domain>    # music run on its frozen account set
+lab run --ref pr/<n> --providers jellyfin  # media run on a Jellyfin server of its own
 lab run --ref pr/<n> --all                 # every area and journey on every player kind, not frontend
 lab run --ref dev --frontend pr/<n> --areas frontend   # a frontend PR in a browser, opt-in
 lab summary <run id>                       # failures per area with checkpoint and issues
@@ -112,6 +114,7 @@ Every run stores Autoplay off, so a queue ends after the last item a check put i
 - `tags`: `files_read_as_tagged`, without a player: a Local files source of its own reads files the check generates with the tag shapes users have (formats, ID3 versions, multi-value tags, Unicode, CUE sheets, untagged files and support cases), one step per case in `scenarios/checks/tag_set.py`, then follows a retag and a delete. On a stable ref the cases whose fix is newer than that release fail.
 - `frontend` (opt-in): `test_ui_smoke` in a headless Chromium on the frontend the run's server serves: logged in as `lab` without a login form, a secure context, every player of the run listed on Discover (the audio source is none), the player bar's selector switches to the other player and the bar follows, and no uncaught page error. Then the group flows: unticking the selected leader in the player bar's group panel moves the selection to a member at once and takes the leader out of its group, in a stopped group (frontend#3663) and in a playing group of two and of three, where no dialog asks first and the selection ends on the member the server gave the queue, which plays it on (frontend#3666); the playing flows report how long the move or join offer flashed, and never fail on it. On `slim-1` and `sendspin-1` to `sendspin-3`. A failed test keeps its trace, screenshot, video and console log, see [Frontend area](runbook.md#frontend-area).
 - `--providers <domain>`: album, resume, next drops the previous track, volume when the player advertises it, and announce on that provider's one role (`gate/test_player_kind.py`, marker `provider_<domain>`, area `<domain>` in `lab summary`); AirPlay adds `stop_sends_teardown` (the receiver logs a TEARDOWN within 5 s of stop and ends the session), Cast adds `seek_resumes`.
+- `--providers jellyfin`: `library_syncs`, `ids_match`, `browses` and `track_plays` against a Jellyfin server the run starts, see [Media servers](runbook.md#media-servers).
 
 Every check records the support issue ids it covers as JUnit properties. `lab summary` prints them for
 failed tests.

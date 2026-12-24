@@ -27,6 +27,9 @@ stable = "ghcr.io/music-assistant/server:stable"
 shairport = "mikebrady/shairport-sync:latest"
 # PO token server for the YT Music provider, a sidecar of login instances and music runs
 potoken = "brainicism/bgutil-ytdlp-pot-provider:latest"
+# Optional: the media server of `--providers jellyfin`. It follows the newest stable release; name
+# an older one, such as "jellyfin/jellyfin:12.4", while a release is bad.
+# jellyfin = "jellyfin/jellyfin:latest"
 
 [accounts]
 # Account sets: name = path of the golden data dir on the VM. `lab accounts freeze <set>`

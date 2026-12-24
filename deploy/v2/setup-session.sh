@@ -67,6 +67,8 @@ set -e
 cd /opt/lab
 docker build -q -t lab/players:latest -f images/players/Dockerfile . >/dev/null
 docker build -q -t lab/browser:latest images/browser >/dev/null
+# the media server of runs with --providers jellyfin, a large download; see labctl/media_server.py
+docker pull -q jellyfin/jellyfin:latest >/dev/null
 EOF
 
 # a session certificate from lab-control's CA opens a clone for that session's principal only,
