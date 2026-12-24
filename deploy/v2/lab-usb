@@ -8,13 +8,15 @@
 # lab-session gives sessions their hardware by; a device has at most one. `partitions` prints the
 # device's partition table, the 0xC00 bytes at 0x8000. `flash` writes the app image on stdin at the
 # app offset and blanks otadata, so the bootloader boots that app, and resets the chip into it.
-# `reset` resets the chip, as its reset button does. Each runs Debian's esptool, which resets the
-# chip into its bootloader first, and a device takes one command at a time. Exit code 3: the device
-# has no serial link in DEVICES; 2: bad arguments; 1: anything else failed.
+# `reset` resets the chip, as its reset button does. Each runs the esptool that setup-pve.sh
+# installs, which resets the chip into its bootloader first, and a device takes one command at a
+# time. Exit code 3: the device has no serial link in DEVICES; 2: bad arguments; 1: anything else
+# failed.
 set -euo pipefail
 
 DEVICES=/etc/lab/devices
 LOCKS=/run/lock
+ESPTOOL=/opt/esptool/bin/esptool
 # a USB-UART takes this; a native USB port ignores it
 BAUD=460800
 # the partition table, at the same place on every ESP32
@@ -27,8 +29,8 @@ PORT_WAIT_S=10
 NO_LINK=3
 
 usage() {
-  echo "usage: lab-usb partitions <id> | flash <id> <app offset> <otadata offset> <otadata size> |" \
-    "reset <id>" >&2
+  echo "usage: lab-usb partitions <id> | flash <id> <app offset> <otadata offset>" \
+    "<otadata size> | reset <id>" >&2
   exit 2
 }
 
@@ -104,11 +106,11 @@ lock_device() {
 esptool_on() {
   local port="$1" log="$tmp/esptool.log"
   shift
-  esptool --port "$port" --baud "$BAUD" --before default_reset --after hard_reset "$@" \
+  "$ESPTOOL" --port "$port" --baud "$BAUD" --before default-reset --after hard-reset "$@" \
     >"$log" 2>&1 && return 0
   cat "$log" >&2
   # labd reports the last line; esptool ends with hints after its reason
-  grep -E '^A (fatal|serial exception) error occurred' "$log" | tail -1 >&2 || true
+  sed -nE 's/^(ERROR: )?(A (fatal|serial exception) error occurred)/\2/p' "$log" | tail -1 >&2
   exit 1
 }
 
@@ -134,18 +136,18 @@ main() {
   port=$(serial_port "$link")
   case "$1" in
     partitions)
-      esptool_on "$port" read_flash "$TABLE_OFFSET" "$TABLE_SIZE" "$tmp/table"
+      esptool_on "$port" read-flash "$TABLE_OFFSET" "$TABLE_SIZE" "$tmp/table"
       cat "$tmp/table"
       ;;
     flash)
       # erased otadata, as ESP-IDF's own ota_data_initial.bin
       head -c $((size)) /dev/zero | LC_ALL=C tr '\0' '\377' >"$tmp/otadata"
-      esptool_on "$port" write_flash "$otadata" "$tmp/otadata" "$app" "$tmp/image"
+      esptool_on "$port" write-flash "$otadata" "$tmp/otadata" "$app" "$tmp/image"
       ;;
     reset)
       # esptool resets the chip into its bootloader and out again around any command; this one
       # only reads
-      esptool_on "$port" read_mac
+      esptool_on "$port" read-mac
       ;;
   esac
 }

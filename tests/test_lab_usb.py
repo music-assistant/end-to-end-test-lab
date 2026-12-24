@@ -18,7 +18,7 @@ device:appletv-1 /dev/snd/by-id/usb-MACROSILICON_UGREEN_25854-02
 IMAGE = b"\xe9" + bytes(4095)
 TABLE = bytes(range(256)) * 12
 # esptool's own arguments before its command
-ESPTOOL = "--port /dev/ttyACM0 --baud 460800 --before default_reset --after hard_reset"
+ESPTOOL = "--port /dev/ttyACM0 --baud 460800 --before default-reset --after hard-reset"
 
 
 def lab_usb(
@@ -26,15 +26,15 @@ def lab_usb(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run `script` with the helper's functions, DEVICES `devices` and fakes of what it runs.
 
-    The fake esptool appends its arguments to `esptool`, writes `table` where `read_flash` reads
-    to, and keeps what `write_flash` gets as `otadata` and `image`; with a file `esptool-fails` it
+    The fake esptool appends its arguments to `esptool`, writes `table` where `read-flash` reads
+    to, and keeps what `write-flash` gets as `otadata` and `image`; with a file `esptool-fails` it
     prints that and fails instead. Only LINK leads to a port.
     """
     (tmp_path / "devices").write_text(devices)
     (tmp_path / "table").write_bytes(TABLE)
     (tmp_path / "esptool").touch()
     fakes = f"""
-DEVICES="{tmp_path}/devices"; LOCKS="{tmp_path}"
+DEVICES="{tmp_path}/devices"; LOCKS="{tmp_path}"; ESPTOOL=esptool
 flock() {{ :; }}
 sleep() {{ :; }}
 device_node() {{ [ "$1" = "{LINK}" ] && echo /dev/ttyACM0; }}
@@ -43,8 +43,8 @@ esptool() {{
   if [ -f "{tmp_path}/esptool-fails" ]; then cat "{tmp_path}/esptool-fails"; return 2; fi
   shift 8
   case "$1" in
-    read_flash) cp "{tmp_path}/table" "$4" ;;
-    write_flash) cp "$3" "{tmp_path}/otadata"; cp "$5" "{tmp_path}/image" ;;
+    read-flash) cp "{tmp_path}/table" "$4" ;;
+    write-flash) cp "$3" "{tmp_path}/otadata"; cp "$5" "{tmp_path}/image" ;;
   esac
 }}
 """
@@ -106,7 +106,7 @@ def test_partitions(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout == TABLE
     [call] = esptool_calls(tmp_path)
-    assert call.startswith(f"{ESPTOOL} read_flash 0x8000 0xc00 ")
+    assert call.startswith(f"{ESPTOOL} read-flash 0x8000 0xc00 ")
 
 
 def test_flash(tmp_path: Path) -> None:
@@ -114,7 +114,7 @@ def test_flash(tmp_path: Path) -> None:
     result = lab_usb(tmp_path, "main flash vpe-1 0x110000 0xe000 0x2000", stdin=IMAGE)
     assert result.returncode == 0, result.stderr
     [call] = esptool_calls(tmp_path)
-    assert call.startswith(f"{ESPTOOL} write_flash 0xe000 ")
+    assert call.startswith(f"{ESPTOOL} write-flash 0xe000 ")
     assert " 0x110000 " in call
     assert (tmp_path / "image").read_bytes() == IMAGE
     assert (tmp_path / "otadata").read_bytes() == b"\xff" * 0x2000
@@ -123,14 +123,14 @@ def test_flash(tmp_path: Path) -> None:
 def test_reset(tmp_path: Path) -> None:
     """`reset` resets the chip through esptool, by a command that only reads."""
     assert lab_usb(tmp_path, "main reset vpe-1").returncode == 0
-    assert esptool_calls(tmp_path) == [f"{ESPTOOL} read_mac"]
+    assert esptool_calls(tmp_path) == [f"{ESPTOOL} read-mac"]
 
 
 def test_esptool_fails(tmp_path: Path) -> None:
     """A failing esptool fails the helper with exit code 1, its reason on the last line."""
     (tmp_path / "esptool-fails").write_text(
-        "esptool.py v4.7.0\nSerial port /dev/ttyACM0\nConnecting......\n\n"
-        "A fatal error occurred: Failed to connect to ESP32-S3: No serial data received.\n"
+        "esptool v5.7.0\nSerial port /dev/ttyACM0:\nConnecting......\n"
+        "ERROR: A fatal error occurred: Failed to connect to ESP32-S3: No serial data received.\n"
         "For troubleshooting steps visit: https://docs.espressif.com/projects/esptool\n"
     )
     result = lab_usb(tmp_path, "main partitions vpe-1")

@@ -15,15 +15,42 @@ NEW_BUILD = "2026-12-18 13:52:28 +0000"
 def make_image(
     build: str = STOCK_BUILD, project: str = "ha-voice-8mb", flash_size: int = 3, chip: int = 9
 ) -> bytes:
-    """Return an ESP32 app image as ESPHome builds it, with its build time among the data."""
-    data = bytearray(4096)
+    """Return an ESP32 app image as ESPHome builds it, with its build time among the data.
+
+    It has two segments, 4000 bytes at 32 and 64 at 4040, its checksum at 4111 and its SHA-256 at
+    4112.
+    """
+    data = bytearray(4144)
     data[0] = firmware.IMAGE_MAGIC
+    data[1] = 2
     data[3] = flash_size << 4
     struct.pack_into("<H", data, 12, chip)
+    # a SHA-256 follows the checksum
+    data[23] = 1
+    struct.pack_into("<II", data, 24, 0x3C000020, 4000)
     struct.pack_into("<I", data, 32, firmware.APP_DESC_MAGIC)
     data[48:59] = b"2026.11.0b4"
     data[80 : 80 + len(project)] = project.encode()
     data[1000 : 1000 + len(build)] = build.encode()
+    struct.pack_into("<II", data, 4032, 0x40370000, 64)
+    data[4040:4104] = bytes(range(1, 65))
+    return seal(data)
+
+
+def seal(image: bytes | bytearray) -> bytes:
+    """Return an app image with the checksum, and the SHA-256 when it has one, of its segments."""
+    data = bytearray(image)
+    offset, checksum = 24, 0xEF
+    for _ in range(data[1]):
+        size = struct.unpack_from("<I", data, offset + 4)[0]
+        offset += 8
+        for byte in data[offset : offset + size]:
+            checksum ^= byte
+        offset += size
+    offset |= 15
+    data[offset] = checksum
+    if data[23] == 1:
+        data[offset + 1 : offset + 33] = hashlib.sha256(data[: offset + 1]).digest()
     return bytes(data)
 
 

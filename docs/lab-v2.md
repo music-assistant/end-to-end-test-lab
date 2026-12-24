@@ -145,8 +145,8 @@ the session, and the container gone at its end.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
-- `setup-pve.sh`: a check of the host against its bench config, then repos, `esptool`, the shared
-  volume, with `LAB_CACHE_GB` the build cache, and the Debian template;
+- `setup-pve.sh`: a check of the host against its bench config, then repos, upstream `esptool` in
+  `/opt/esptool`, the shared volume, with `LAB_CACHE_GB` the build cache, and the Debian template;
 - `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host, the
   tunnel connector and `lab-esphome`, which keeps the bench's ESPHome devices connected; on the
   host, the `lab-session` and `lab-usb` helpers and the nightly timers of the session and HAOS

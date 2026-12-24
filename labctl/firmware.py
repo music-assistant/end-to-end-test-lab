@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
+import operator
 import os
 import re
 import struct
@@ -30,6 +32,11 @@ HTTP_TIMEOUT_S = 60
 # the largest image a device gets flashed with; an ESPHome app partition is far smaller
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 IMAGE_MAGIC = 0xE9
+# an app image: its header, then each segment's load address and size before its data, then a
+# checksum of the segments' data and, when the header says so, a SHA-256 of all before it
+IMAGE_HEADER_BYTES = 24
+SEGMENT_HEADER = struct.Struct("<II")
+CHECKSUM_SEED = 0xEF
 # esp_app_desc_t, at the start of an app image's first segment
 APP_DESC_MAGIC = 0xABCD5432
 # esp_chip_id_t in the image header
@@ -105,9 +112,17 @@ class Pin:
 
 
 def parse_image(data: bytes) -> Image:
-    """Read what an ESP32 app image is built for; raises ValueError for anything else."""
+    """Read what an ESP32 app image is built for.
+
+    Raises ValueError for anything else, and for a damaged image: cut short, or with a checksum or
+    SHA-256 that does not match.
+    """
     if len(data) < 112 or data[0] != IMAGE_MAGIC or _word(data, 32) != APP_DESC_MAGIC:
         msg = "not an ESP32 app image, such as ESPHome's .ota.bin"
+        raise ValueError(msg)
+    damage = _damage(data)
+    if damage:
+        msg = f"the image is damaged: {damage}"
         raise ValueError(msg)
     chip = struct.unpack_from("<H", data, 12)[0]
     builds = set(BUILD_TIME.findall(data))
@@ -144,8 +159,8 @@ def load_pins(directory: Path = PIN_DIR) -> dict[str, Pin]:
 def write_pin(device_id: str, url: str, sha256: str, data: bytes, directory: Path = PIN_DIR) -> Pin:
     """Pin an image as a device's stock firmware.
 
-    Raises ValueError for an image whose sha256 differs, that is no ESP32 app image, or that has no
-    ESPHome build time to check the device's build against.
+    Raises ValueError for an image whose sha256 differs, that is no ESP32 app image or a damaged
+    one, or that has no ESPHome build time to check the device's build against.
     """
     pin = _pin(url, sha256, data)
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -226,7 +241,7 @@ class Firmware:
         host = self._hosts[device_id]
         async with self._locks[device_id]:
             before = await self._running(host)
-            after = await self._flash(device_id, data, image, before)
+            after = await self._flash(device_id, host, data, image, before)
         LOGGER.info("device:%s ran %s, runs %s", device_id, before, after)
         return before, after
 
@@ -257,7 +272,7 @@ class Firmware:
                         device_id,
                         build or "nothing that answers",
                     )
-                    after = await self._flash(device_id, pin.data, pin.image, build)
+                    after = await self._flash(device_id, host, pin.data, pin.image, build)
                 except ValueError as err:
                     failure = str(err)
                     LOGGER.warning("restoring device:%s failed, %s: %s", device_id, tries, failure)
@@ -270,17 +285,16 @@ class Firmware:
         return failure
 
     async def _flash(
-        self, device_id: str, data: bytes, image: Image, before: Build | None
+        self, device_id: str, host: str, data: bytes, image: Image, before: Build | None
     ) -> Build:
         """Flash an image unless the device runs it already; return the build it comes back on.
 
-        It uploads the image over OTA, and writes it over USB when that fails and the device has
-        USB. Raises ValueError when the image does not get onto the device, or the device does not
-        come back on the image's build.
+        It uploads the image to the device's ESPHome `host` over OTA, and writes it over USB when
+        that fails and the device has USB. Raises ValueError when the image does not get onto the
+        device, or the device does not come back on the image's build.
         """
         if before is not None and before.time == image.build:
             return before
-        host = self._hosts[device_id]
         try:
             await self._upload(host, data)
         except (ota.OtaError, OSError, TimeoutError) as err:
@@ -318,6 +332,34 @@ class Firmware:
         except OSError as err:
             msg = f"cannot ask {host} for its build: {err}"
             raise ValueError(msg) from err
+
+
+def _damage(data: bytes) -> str:
+    """Return what is wrong with an app image's segments, checksum or SHA-256; empty if nothing."""
+    count = data[1]
+    offset = IMAGE_HEADER_BYTES
+    checksum = CHECKSUM_SEED
+    for segment in range(1, count + 1):
+        start = offset + SEGMENT_HEADER.size
+        if start > len(data) or (end := start + _word(data, start - 4)) > len(data):
+            return f"it ends in segment {segment} of {count}"
+        checksum = functools.reduce(operator.xor, data[start:end], checksum)
+        offset = end
+    # the checksum is the last byte of a 16-byte block
+    offset |= 15
+    if offset >= len(data):
+        return "it ends before its checksum"
+    if data[offset] != checksum:
+        return f"its checksum is {data[offset]:#04x}, its segments give {checksum:#04x}"
+    # hash_appended, the header's last byte
+    if data[IMAGE_HEADER_BYTES - 1] == 1:
+        digest = data[offset + 1 : offset + 33]
+        if len(digest) < 32:
+            return "it ends before its SHA-256"
+        if hashlib.sha256(data[: offset + 1]).digest() != digest:
+            return "its SHA-256 does not match"
+    # a secure boot signature block can follow
+    return ""
 
 
 def _pin(url: str, sha256: str, data: bytes) -> Pin:

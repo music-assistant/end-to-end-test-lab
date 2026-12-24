@@ -11,6 +11,7 @@ from fake_esphome import (
     flasher,
     make_image,
     make_pin,
+    seal,
     sha,
 )
 
@@ -32,7 +33,7 @@ def test_parse_image_without_one_build_time() -> None:
     assert parse_image(make_image(build="")).build == ""
     two = bytearray(make_image())
     two[2000 : 2000 + len(NEW_BUILD)] = NEW_BUILD.encode()
-    assert parse_image(bytes(two)).build == ""
+    assert parse_image(seal(two)).build == ""
 
 
 @pytest.mark.parametrize(
@@ -48,6 +49,39 @@ def test_parse_image_refuses_anything_else(data: bytes) -> None:
     """Data that is no ESP32 app image is refused."""
     with pytest.raises(ValueError, match="not an ESP32 app image"):
         parse_image(data)
+
+
+def flipped(offset: int) -> bytes:
+    """Return the stock image with one bit flipped in the byte at `offset`."""
+    data = bytearray(make_image())
+    data[offset] ^= 1
+    return bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("data", "damage"),
+    [
+        (make_image()[:3000], "it ends in segment 1 of 2"),
+        (make_image()[:4100], "it ends in segment 2 of 2"),
+        (make_image()[:4111], "it ends before its checksum"),
+        (make_image()[:-1], "it ends before its SHA-256"),
+        (flipped(4050), r"its checksum is 0x\w\w, its segments give 0x\w\w"),
+        # the header is only in the SHA-256
+        (flipped(2), "its SHA-256 does not match"),
+    ],
+)
+def test_parse_image_refuses_a_damaged_image(data: bytes, damage: str) -> None:
+    """An image that is cut short, or whose checksum or SHA-256 does not match, is refused."""
+    with pytest.raises(ValueError, match=f"^the image is damaged: {damage}$"):
+        parse_image(data)
+
+
+def test_parse_image_without_sha256() -> None:
+    """An image whose header appends no SHA-256 needs none, and data after an image is no damage."""
+    data = bytearray(make_image()[:-32])
+    data[23] = 0
+    assert parse_image(bytes(data)) == parse_image(make_image())
+    assert parse_image(make_image() + bytes(4096)) == parse_image(make_image())
 
 
 def test_pin_round_trip(tmp_path: Path) -> None:
