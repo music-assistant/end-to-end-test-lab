@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from labctl import power, usb
+from labctl import firmware, power, usb
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +20,12 @@ def outside_session(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_usb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give labd no USB command, so that no test reaches the devices of the host it runs on."""
     monkeypatch.setattr(usb, "COMMAND", tmp_path / "no-usb")
+
+
+@pytest.fixture(autouse=True)
+def no_confirm_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a restored device's build again right after its flash, not a minute later."""
+    monkeypatch.setattr(firmware, "CONFIRM_S", 0)
 
 
 @pytest.fixture
