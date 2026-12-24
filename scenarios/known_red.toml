@@ -7,8 +7,3 @@
 # account_set  optional, the account set of a music run (LAB_ACCOUNT_SET)
 # since        date the entry was added
 # note         reason and link
-
-[[known_red]]
-step = "ids_match.tracks"
-since = "2026-12-24"
-note = "Jellyfin's MusicBrainzTrack is the release track id, the server stores it as the recording id; the same mistake as Plex in server#9321, fix pending"
