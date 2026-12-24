@@ -397,6 +397,36 @@ async def test_run_power_cycle_minds_only_its_sibling_runs(
         await broker.stop()
 
 
+async def test_power_cycle_resets_a_device_without_sockets(
+    config: BrokerConfig, usb_command: Path
+) -> None:
+    """A device without power sockets gets its chip reset over USB by a lease that holds it."""
+    broker = Broker(config, lambda: [VPE])
+    await broker.start()
+    client = BrokerClient(config.socket, config.heartbeat_s)
+    fail = usb_command.with_name("fail")
+    try:
+        session = await client.call(
+            "hold", owner="marcel", ref="session", names=[VPE], ttl=60, slot=False
+        )
+        other = await client.call("acquire", owner="marvin", ref="dev", names=[])
+        with pytest.raises(BrokerError, match=f"lease {other['id']} does not hold {VPE}"):
+            await client.power_cycle(other["id"], "vpe-1")
+        with pytest.raises(BrokerError, match=f"{VPE} is not on a power socket$"):
+            await client.power_cycle(session["id"], "vpe-1", ["1"])
+        assert _calls(usb_command) == []
+        assert await client.power_cycle(session["id"], "vpe-1") == 0
+        assert _calls(usb_command) == ["reset vpe-1"]
+        fail.write_text("1 A fatal error occurred: Failed to connect to ESP32-S3\n")
+        with pytest.raises(BrokerError, match=f"resetting {VPE} over USB failed: A fatal error"):
+            await client.power_cycle(session["id"], "vpe-1")
+        fail.write_text("3 device:vpe-1 has no serial link in /etc/lab/devices\n")
+        with pytest.raises(BrokerError, match=f"{VPE} is not on a power socket and has no USB"):
+            await client.power_cycle(session["id"], "vpe-1")
+    finally:
+        await broker.stop()
+
+
 async def test_reload_rereads_power(config: BrokerConfig, power_command: Path) -> None:
     """Sockets added to the config are switched for leases granted after a reload."""
     power = PowerConfig(boot_s=0)

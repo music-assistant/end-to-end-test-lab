@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Prepare a fresh Proxmox VE 9 host for lab v2: no-subscription repos, the shared lab volume and
-# a Debian template. The host's network is set up beforehand, and its bench config BENCH names the
-# bridge on the lab network and the lab's addresses (see docs/lab-v2.md).
+# Prepare a fresh Proxmox VE 9 host for lab v2: no-subscription repos, esptool, the shared lab
+# volume and a Debian template. The host's network is set up beforehand, and its bench config BENCH
+# names the bridge on the lab network and the lab's addresses (see docs/lab-v2.md).
 # LAB_CACHE_GB adds the sessions' build cache, a volume of that many GB; running this again on a set
 # up host adds it there. Sessions mount it with this version's lab-session helper, which
 # setup-lab-control.sh installs.
@@ -27,6 +27,8 @@ Components: pve-no-subscription
 Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 EOF
 apt-get update -q >/dev/null
+# for the lab-usb helper, which flashes and resets the bench's ESP32 devices over USB
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q esptool >/dev/null
 
 # shared lab volume for lab-control and the sessions, owned by `lab` (uid 1000) as unprivileged
 # containers map it

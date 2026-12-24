@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Create the lab-control container: labd, the session scheduler with its ssh CA and jump host, the
 # keepalive of the bench's ESPHome devices, and the bench's Cloudflare Tunnel connector. On the
-# host: the lab-session helper the scheduler may run, and the nightly session template rebuild (run
+# host: the lab-session helper the scheduler may run, the lab-usb helper labd may run (with the
+# esptool that setup-pve.sh installs), and the nightly session template rebuild (run
 # rebuild-template.sh once for the first one).
 # The bench config, /etc/lab/bench.env, gives the lab network, lab-control's address on it and the
 # tunnel's public hostname, LAB_PUBLIC_HOSTNAME.
@@ -107,18 +108,20 @@ pct exec "$CTID" -- bash -c 'systemctl daemon-reload && systemctl enable -q lab-
   systemctl restart lab-esphome && echo "lab-esphome: $(systemctl is-active lab-esphome)"'
 
 # the scheduler: its ssh CA for session certificates, and its key for the host's lab-session
-# helper, which may run nothing else
+# helper; labd: its key for the host's lab-usb helper; each key may run nothing else
 pct exec "$CTID" -- bash -c 'install -d -m 700 -o lab -g lab /etc/lab
   [ -f /etc/lab/ssh_ca ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab session CA" -f /etc/lab/ssh_ca
-  [ -f /etc/lab/host_key ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab-scheduler" -f /etc/lab/host_key'
+  [ -f /etc/lab/host_key ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "lab-scheduler" -f /etc/lab/host_key
+  [ -f /etc/lab/usb_key ] || runuser -u lab -- ssh-keygen -q -t ed25519 -N "" -C "labd-usb" -f /etc/lab/usb_key'
 install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-session" /usr/local/sbin/lab-session
+install -m 755 "$(dirname "${BASH_SOURCE[0]}")/lab-usb" /usr/local/sbin/lab-usb
 # the bench owner's map of the hardware lab-session passes into session containers, on the host
 # where sessions cannot change it
 install -d -m 755 /etc/lab
 [ -f /etc/lab/devices ] || cat > /etc/lab/devices <<'EOF'
 # Bench hardware a session's container gets for a resource name it holds: <name> <path>, with the
 # stable path on this host, a line per device. A name without a line, such as a network speaker,
-# gets nothing.
+# gets nothing. labd flashes and resets a device over the /dev/serial/by-id link of its line.
 # audio /dev/snd/by-id/usb-BEHRINGER_UMC1820-00
 # device:voicepe-1 /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-if00
 # device:appletv-1 /dev/snd/by-id/usb-MACROSILICON_UGREEN_25854-02
@@ -127,6 +130,16 @@ EOF
 host_key=$(pct exec "$CTID" -- cat /etc/lab/host_key.pub)
 grep -qF "$host_key" /root/.ssh/authorized_keys \
   || echo "command=\"/usr/local/sbin/lab-session\",from=\"$LAB_CONTROL_IP\",restrict $host_key" >> /root/.ssh/authorized_keys
+usb_key=$(pct exec "$CTID" -- cat /etc/lab/usb_key.pub)
+grep -qF "$usb_key" /root/.ssh/authorized_keys \
+  || echo "command=\"/usr/local/sbin/lab-usb\",from=\"$LAB_CONTROL_IP\",restrict $usb_key" >> /root/.ssh/authorized_keys
+# labd's USB command, as /etc/lab/power is its power command
+pct exec "$CTID" -- bash -c 'cat > /etc/lab/usb && chmod 755 /etc/lab/usb' <<EOF
+#!/bin/sh
+# /etc/lab/usb: run the host's lab-usb helper with these arguments, stdin and stdout
+exec ssh -i /etc/lab/usb_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new \\
+  -o ConnectTimeout=10 -o ServerAliveInterval=15 root@$LAB_HOST_IP "\$@"
+EOF
 
 # lab-control is the jump host into the sessions: user `jump` with a session certificate may only
 # forward to the ssh port of one of the 16 sessions

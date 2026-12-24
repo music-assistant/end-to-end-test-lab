@@ -1,9 +1,10 @@
 """Firmware of the bench's ESPHome devices: app images, pinned stock firmware, and flashing.
 
 A device with a pin gets its stock firmware back once its last lease ends: labd keeps it from new
-leases, asks it for its build, and flashes the pinned image over OTA when it runs another one. The
-pins sit on labd's own host, out of reach of the sessions: `<device>.json` with the image's URL and
-sha256, next to the image itself as `<device>.bin`.
+leases, asks it for its build, and flashes the pinned image when it runs another one. A flash goes
+over OTA, and over USB when the OTA upload fails and the device has USB. The pins sit on labd's own
+host, out of reach of the sessions: `<device>.json` with the image's URL and sha256, next to the
+image itself as `<device>.bin`.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
 
-from labctl import ota
+from labctl import ota, usb
 
 PIN_DIR = Path("/etc/lab/firmware")
 HTTP_TIMEOUT_S = 60
@@ -157,23 +158,26 @@ def write_pin(device_id: str, url: str, sha256: str, data: bytes, directory: Pat
 
 
 class Firmware:
-    """Flash the devices that have a pin over OTA, and bring them back to their stock firmware."""
+    """Flash the devices that have a pin, and bring them back to their stock firmware."""
 
     def __init__(
         self,
         wiring: Callable[[], tuple[Mapping[str, Pin], Mapping[str, str]]],
         build: Callable[[str], Awaitable[Build | None]],
         upload: Callable[[str, bytes], Awaitable[None]] = ota.upload,
+        usb_flash: Callable[[str, bytes], Awaitable[None]] = usb.flash,
     ) -> None:
         """Start without pins; `reload` reads them.
 
         `wiring` returns the pins and the ESPHome host of the devices, by device id. `build` returns
         the build the device at a host reports, or None when it does not answer; it raises OSError
-        when the lab cannot ask it, such as without its API key.
+        when the lab cannot ask it, such as without its API key. `upload` sends an image to a host
+        over OTA, and `usb_flash` writes one to a device id over USB.
         """
         self._wiring = wiring
         self._build = build
         self._upload = upload
+        self._usb_flash = usb_flash
         self._pins: dict[str, Pin] = {}
         self._hosts: dict[str, str] = {}
         # one flash or restore at a time per device
@@ -195,11 +199,12 @@ class Firmware:
     ) -> tuple[Build | None, Build]:
         """Flash an app image onto a device; return the builds it ran and runs.
 
-        The first is None when the device did not answer before the flash. Only a device with a
-        pin gets flashed, since only that gets its stock firmware back, and only with an image that
-        carries ESPHome's build time. An image for another chip, flash size or project than the
-        pinned one is refused unless `force`. A device that runs the image's build already is left
-        as it is. Raises ValueError for a refused image and for a failed flash.
+        The first is None when the device did not answer before the flash. It goes over OTA, and
+        over USB when the OTA upload fails and the device has USB. Only a device with a pin gets
+        flashed, since only that gets its stock firmware back, and only with an image that carries
+        ESPHome's build time. An image for another chip, flash size or project than the pinned one
+        is refused unless `force`. A device that runs the image's build already is left as it is.
+        Raises ValueError for a refused image and for a failed flash.
         """
         pin = self._pins.get(device_id)
         if pin is None:
@@ -221,7 +226,7 @@ class Firmware:
         host = self._hosts[device_id]
         async with self._locks[device_id]:
             before = await self._running(host)
-            after = await self._flash(host, data, image, before)
+            after = await self._flash(device_id, data, image, before)
         LOGGER.info("device:%s ran %s, runs %s", device_id, before, after)
         return before, after
 
@@ -252,7 +257,7 @@ class Firmware:
                         device_id,
                         build or "nothing that answers",
                     )
-                    after = await self._flash(host, pin.data, pin.image, build)
+                    after = await self._flash(device_id, pin.data, pin.image, build)
                 except ValueError as err:
                     failure = str(err)
                     LOGGER.warning("restoring device:%s failed, %s: %s", device_id, tries, failure)
@@ -264,19 +269,30 @@ class Firmware:
                 await asyncio.sleep(RESTORE_RETRY_S)
         return failure
 
-    async def _flash(self, host: str, data: bytes, image: Image, before: Build | None) -> Build:
-        """Upload an image unless the device runs it already; return the build it comes back on.
+    async def _flash(
+        self, device_id: str, data: bytes, image: Image, before: Build | None
+    ) -> Build:
+        """Flash an image unless the device runs it already; return the build it comes back on.
 
-        Raises ValueError when the upload fails, or the device does not come back on the image's
-        build.
+        It uploads the image over OTA, and writes it over USB when that fails and the device has
+        USB. Raises ValueError when the image does not get onto the device, or the device does not
+        come back on the image's build.
         """
         if before is not None and before.time == image.build:
             return before
+        host = self._hosts[device_id]
         try:
             await self._upload(host, data)
         except (ota.OtaError, OSError, TimeoutError) as err:
-            msg = f"uploading to {host} failed: {err}"
-            raise ValueError(msg) from err
+            failure = f"uploading to {host} failed: {err}"
+            try:
+                await self._usb_flash(device_id, data)
+            except usb.NoUsbError:
+                raise ValueError(failure) from err
+            except usb.UsbError as usb_err:
+                msg = f"{failure}; flashing over USB failed: {usb_err}"
+                raise ValueError(msg) from usb_err
+            LOGGER.info("device:%s took the image over USB; %s", device_id, failure)
         return await self._back(host, image)
 
     async def _back(self, host: str, image: Image) -> Build:

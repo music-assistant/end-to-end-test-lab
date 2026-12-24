@@ -94,7 +94,7 @@ tests need the host's hardware video acceleration.
 
 | Guest | Kind | Holds |
 |---|---|---|
-| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the key for the host's `lab-session` helper; the SSH jump host into the sessions; only the bench owner logs in here |
+| `lab-control` | unprivileged LXC | `labd` with the session scheduler, the SSH CA, `cloudflared`, and the keys for the host's `lab-session` and `lab-usb` helpers; the SSH jump host into the sessions; only the bench owner logs in here |
 | `session-template` | LXC template, unprivileged, with nesting | Docker and the lab tooling |
 | `session-<n>` | linked clone of `session-template` | one running session: its holder is root inside, it gets the USB and audio devices it leased, and it is destroyed when the session ends |
 | `haos-template` | VM template | HAOS with the MA dev app, the source of the clones |
@@ -145,14 +145,16 @@ the session, and the container gone at its end.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
-- `setup-pve.sh`: a check of the host against its bench config, then repos, the shared volume, with
-  `LAB_CACHE_GB` the build cache, and the Debian template;
+- `setup-pve.sh`: a check of the host against its bench config, then repos, `esptool`, the shared
+  volume, with `LAB_CACHE_GB` the build cache, and the Debian template;
 - `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host, the
   tunnel connector and `lab-esphome`, which keeps the bench's ESPHome devices connected; on the
-  host, the `lab-session` helper and the nightly timers of the session and HAOS templates;
+  host, the `lab-session` and `lab-usb` helpers and the nightly timers of the session and HAOS
+  templates;
 - `rebuild-template.sh`: a new `session-template`, through `setup-session.sh` and `make-template.sh`,
   every night and once at setup;
 - `lab-session`: the host helper that clones and destroys session containers and HAOS VMs;
+- `lab-usb`: the host helper through which `labd` flashes and resets ESP32 devices over USB;
 - `setup-chores.sh`: `lab-chores`, the standing container for `lab gc` and the Soloist canary;
 - `make-haos-template.sh`: a new `haos-template` from the official HAOS image, set up by
   `setup-haos.py`, whenever the bench owner runs it;
@@ -450,9 +452,9 @@ other not to.
   capture bit-exact?
 - **USB re-enumeration.** A board that resets into its bootloader re-enumerates with a new device
   node, which the session's container does not have: it got the node the board had when the session
-  started. How does a session flash such a board? Over the network, `lab flash` answers it for an
-  ESPHome device with OTA, and labd puts its stock firmware back (runbook, Firmware); a board that
-  takes no OTA upload still needs USB.
+  started. How does a session flash such a board? `lab flash` answers it for an ESPHome device:
+  labd flashes it over OTA, or over USB on the host when that fails, where the helper finds the
+  board's node anew each time, and puts its stock firmware back the same way (runbook, Firmware).
 - **Session token.** A session gets the HAOS VMs it leases from the scheduler, through the host's
   helper. Does it still need a Proxmox API token of its own, limited to its pool, for other VMs
   such as MAOS?

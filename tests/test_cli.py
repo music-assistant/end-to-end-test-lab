@@ -78,19 +78,27 @@ def test_power_cycle_of_a_later_socket_skips_the_probe(monkeypatch: pytest.Monke
     assert result.exit_code == 0, result.output
 
 
+def test_power_cycle_of_a_device_without_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device without power sockets, which labd resets over USB, waits only for its probe."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        result = power_cycle(monkeypatch, f"127.0.0.1:{server.getsockname()[1]}", power=())
+    assert result.exit_code == 0, result.output
+    assert result.output == "sonos-2 was reset over USB\n"
+
+
+@pytest.mark.parametrize(("power", "cause"), [(("3",), "its socket went on"), ((), "its reset")])
 def test_power_cycle_fails_when_the_device_does_not_come_back(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, power: tuple[str, ...], cause: str
 ) -> None:
     """A device that does not answer its probe in time after its boot fails the power cycle."""
     monkeypatch.setattr(cli, "BACK_TIMEOUT_S", 0.1)
     monkeypatch.setattr(devices_module, "PROBE_INTERVAL_S", 0.01)
     with socket.create_server(("127.0.0.1", 0)) as server:
         refused = f"127.0.0.1:{server.getsockname()[1]}"
-    result = power_cycle(monkeypatch, refused)
+    result = power_cycle(monkeypatch, refused, power=power)
     assert result.exit_code == 1
     assert (
-        f"Error: sonos-2 did not come back after its socket went on: no answer on {refused}"
-        in result.output
+        f"Error: sonos-2 did not come back after {cause}: no answer on {refused}" in result.output
     )
 
 
