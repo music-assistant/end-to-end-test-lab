@@ -83,12 +83,19 @@ async def library_syncs(ctx: CheckContext) -> None:
 
 @check
 async def ids_match(ctx: CheckContext, server: str) -> None:
-    """Check every MusicBrainz id the library got from the server is of the type it is stored as."""
+    """Check every MusicBrainz id the server reports arrives, stored as the type it is."""
     library = MediaLibrary.load(LIBRARY_FILE)
     positions = _positions(library)
     albums = [item for item in await _browse(ctx, server, "albums") if isinstance(item, Album)]
     tracks = [item for item in await _browse(ctx, server, "tracks") if isinstance(item, Track)]
     expected_albums = {album.title: _album_ids(album) for album in library.albums}
+
+    with ctx.step("listed"):
+        titles, places = {album.name for album in albums}, {_position(track) for track in tracks}
+        assert titles == set(expected_albums), f"albums {_difference(titles, set(expected_albums))}"
+        assert places == set(positions), (
+            f"(album, disc, track) {_difference(places, set(positions))}"
+        )
 
     with ctx.step("server_reports_ids", IDS_ISSUES):
         # tells a server that stopped reporting ids from Music Assistant misreading them
@@ -104,10 +111,10 @@ async def ids_match(ctx: CheckContext, server: str) -> None:
         )
 
     with ctx.step("albums", IDS_ISSUES):
-        _assert_ids(albums, expected_albums, positions)
+        _assert_ids(albums, expected_albums, positions, server, "albums")
 
     with ctx.step("tracks", IDS_ISSUES):
-        _assert_ids(tracks, expected_albums, positions)
+        _assert_ids(tracks, expected_albums, positions, server, "tracks")
 
 
 @check
@@ -241,21 +248,27 @@ def _assert_ids(
     items: Iterable[Album | Track],
     albums: Mapping[str, dict[ExternalID, str]],
     positions: Mapping[tuple[str, int, int], MediaTrack],
+    server: str,
+    listing: str,
 ) -> None:
-    """Fail when an item has an id of another type or item, or none while its file has them."""
+    """Fail when an item has an id of another type or item, or lacks one the server reports."""
     items = list(items)
     wrong = []
     for item in items:
         expected = _expected(item, albums, positions)
-        # a server may report one type only, such as Plex the release track id
-        found = {kind: value for kind, value in item.external_ids if kind in ID_NAMES}
+        found = {(kind, value) for kind, value in item.external_ids if kind in ID_NAMES}
         problems = [
             f"its {ID_NAMES[kind]} is {_id_name(value, expected)} {value}"
-            for kind, value in sorted(found.items())
+            for kind, value in sorted(found)
             if value != expected.get(kind)
         ]
-        if expected and not found:
-            problems.append("it has no MusicBrainz id")
+        # a server may report one type only, such as Plex the release track id
+        reported = _reported(item, server, listing)
+        problems += [
+            f"it lacks its {ID_NAMES[kind]} {value}"
+            for kind, value in expected.items()
+            if (kind, value) not in found and value in reported
+        ]
         if problems:
             wrong.append(f"{item.name}: {', '.join(problems)}")
     assert not wrong, _summary(wrong, len(items))

@@ -128,8 +128,9 @@ def _check(
         raise ValueError("--deep takes player providers only")
     if all_areas and selected != areas.Providers():
         raise ValueError("--all runs every provider, drop --providers")
-    if keep and len(selected.account_sets + selected.media_servers) > 1:
-        raise ValueError("--keep keeps one run, name one music provider")
+    others = gate + bool(selected.passes)
+    if keep and others + len(selected.account_sets + selected.media_servers) > 1:
+        raise ValueError("--keep keeps one run, name one music provider and no areas or devices")
     if keep and len(_by_protocol(selected.passes)) > 1:
         raise ValueError("--keep keeps one run, name one protocol: <id>:<domain>")
     if gate and selected.devices:

@@ -273,3 +273,7 @@ def test_media_server_flags_that_contradict() -> None:
         specs(selected, deep=True)
     with pytest.raises(ValueError, match="--keep"):
         specs(Providers(account_sets=SETS[:1], media_servers=("jellyfin",)), keep=True)
+    with pytest.raises(ValueError, match="--keep"):
+        specs(Providers(media_servers=("jellyfin",)), gate_areas=("library",), keep=True)
+    with pytest.raises(ValueError, match="--keep"):
+        specs(Providers(media_servers=("jellyfin",), passes=SONOS[:1]), keep=True)
