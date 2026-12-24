@@ -1,5 +1,5 @@
 {
-  "source": "The names, dates and ids of the first two albums are MusicBrainz core data (CC0), https://musicbrainz.org/release/<release_id>. The third album is invented. No audio of these releases is used: every file is a generated tone.",
+  "source": "The names, dates and ids of the first two albums are MusicBrainz core data (CC0), https://musicbrainz.org/release/<release_id>. The third album and the audiobook are invented. No audio of these releases is used: every file is a generated tone.",
   "duration_s": 10.0,
   "albums": [
     {
@@ -76,5 +76,15 @@
         {"disc": 1, "number": 3, "title": "Plain Track Three", "artist": "Lab Artist Plain", "tone": "a1t3"}
       ]
     }
-  ]
+  ],
+  "audiobook": {
+    "title": "The Lab Audiobook",
+    "artist": "Lab Author",
+    "date": "2024",
+    "tracks": [
+      {"disc": 1, "number": 1, "title": "Chapter One", "artist": "Lab Author", "tone": "a1t1"},
+      {"disc": 1, "number": 2, "title": "Chapter Two", "artist": "Lab Author", "tone": "a1t2"},
+      {"disc": 1, "number": 3, "title": "Chapter Three", "artist": "Lab Author", "tone": "a1t3"}
+    ]
+  }
 }

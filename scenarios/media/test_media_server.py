@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+from labctl.media_server import MEDIA_SERVERS
 from scenarios.checks.context import CheckContext
-from scenarios.checks.media_server import browses, ids_match, library_syncs, track_plays
+from scenarios.checks.media_server import (
+    audiobook_syncs,
+    browses,
+    ids_match,
+    library_syncs,
+    track_plays,
+)
 from scenarios.conftest import LabRun
 
 pytestmark = [pytest.mark.media, pytest.mark.timeout(180)]
@@ -18,9 +25,9 @@ def server(run: LabRun) -> str:
     return run.media_server
 
 
-async def test_library_syncs(ctx: CheckContext) -> None:
+async def test_library_syncs(server: str, ctx: CheckContext) -> None:
     """The library holds the server's artists, albums and tracks, with their discs and artists."""
-    await library_syncs(ctx)
+    await library_syncs(ctx, server)
 
 
 async def test_ids_match(server: str, ctx: CheckContext) -> None:
@@ -36,3 +43,10 @@ async def test_browses(server: str, ctx: CheckContext) -> None:
 async def test_track_plays(role: str, ctx: CheckContext) -> None:
     """A track of the server is heard on the run's player."""
     await track_plays(ctx, role)
+
+
+async def test_audiobook_syncs(server: str, ctx: CheckContext) -> None:
+    """The library holds the server's audiobook with its chapters."""
+    if "audiobooks" not in MEDIA_SERVERS[server].listings:
+        pytest.skip(f"{server} has no audiobook library")
+    await audiobook_syncs(ctx, server)

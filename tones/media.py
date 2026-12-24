@@ -10,7 +10,13 @@ from mutagen.flac import FLAC
 
 from labctl.analyze import Manifest
 from labctl.config import media_version
-from labctl.media_library import MediaAlbum, MediaLibrary, MediaTrack
+from labctl.media_library import (
+    AUDIOBOOKS_DIR,
+    MUSIC_DIR,
+    MediaAlbum,
+    MediaLibrary,
+    MediaTrack,
+)
 from tones.generate import MANIFEST, encode, publish, synthesize
 
 MEDIA = Path(__file__).with_name("media.json")
@@ -22,13 +28,15 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True, help="library root directory")
     out = parser.parse_args().out
     if generate(out):
-        print(f"generated {len(MediaLibrary.load(MEDIA).tracks)} tracks in {out}")
+        library = MediaLibrary.load(MEDIA)
+        files = len(library.tracks) + len(library.audiobook.tracks)
+        print(f"generated {files} files in {out}")
     else:
         print(f"{out} is up to date")
 
 
 def generate(out: Path) -> bool:
-    """Write every track of the media library under out; return False when out already holds it.
+    """Write every file of the media library under out; return False when out already holds it.
 
     As with the tone library, several callers may generate it side by side.
     """
@@ -36,9 +44,12 @@ def generate(out: Path) -> bool:
     def write(build: Path) -> None:
         manifest = Manifest.load(MANIFEST)
         tones = {tone.id: tone for tone in manifest.tracks}
-        for album in MediaLibrary.load(MEDIA).albums:
+        library = MediaLibrary.load(MEDIA)
+        directories = {album: MUSIC_DIR for album in library.albums}
+        directories[library.audiobook] = AUDIOBOOKS_DIR
+        for album, directory in directories.items():
             for track in album.tracks:
-                dest = build / album.path(track)
+                dest = build / directory / album.path(track)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 tone = dataclasses.replace(tones[track.tone], duration_s=track.duration_s)
                 encode(synthesize(tone, manifest.chirp, tone.rate_hz), tone, dest)

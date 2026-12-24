@@ -686,13 +686,14 @@ def test_media_server(config: LabConfig, monkeypatch: pytest.MonkeyPatch) -> Non
     assert (service["image"], service["pull_policy"]) == ("jellyfin/jellyfin:latest", "daily")
     assert service["ports"] == ["127.0.0.1::8096"]
     assert service["volumes"] == [f"{run.media_library_dir}:/media:ro"]
+    assert service["dns"] == ["127.0.0.1"]
     assert project["services"]["tests"]["environment"]["LAB_MEDIA_SERVER"] == "jellyfin"
 
     runs.write_compose(run, project)
     loaded = runs.load(config, run.id)
     assert loaded.media_server == "jellyfin"
     monkeypatch.setattr(runs, "_compose", lambda run, *args: "127.0.0.1:32768\n")
-    user = runs.media_server(loaded).setup_values()["user"]
+    user = runs.media_server(loaded).setups()[0]["user"]
     assert user["url"] == "http://jellyfin:8096"
     assert user["password"] == service["environment"]["LAB_MEDIA_PASSWORD"]
 
@@ -707,6 +708,21 @@ def test_media_server_image_and_password(config: LabConfig) -> None:
     )
     assert first["image"] == "jf:old"
     assert first["environment"] != second["environment"]
+
+
+def test_plex(config: LabConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plex runs with its own settings: open to the run's network, with internet, no password."""
+    run = runs.create(
+        config, Checkout("dev", "a" * 40, Path("/wt"), "img"), ("sendspin-1",), media_server="plex"
+    )
+    project = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)
+    service = project["services"]["plex"]
+    assert (service["image"], service["hostname"]) == ("plexinc/pms-docker:latest", "plex")
+    assert list(service["environment"]) == ["ALLOWED_NETWORKS"]
+    assert "dns" not in service
+    runs.write_compose(run, project)
+    monkeypatch.setattr(runs, "_compose", lambda run, *args: "127.0.0.1:32768\n")
+    assert len(runs.media_server(runs.load(config, run.id)).setups()) == 2
 
 
 def test_other_runs_have_no_media_server(config: LabConfig) -> None:

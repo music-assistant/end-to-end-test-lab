@@ -22,7 +22,7 @@ from labctl.analyze import SOURCE_TONE_HZ
 from labctl.areas import FRONTEND_AREA
 from labctl.config import PLAYER_KINDS, REPO_ROOT, LabConfig
 from labctl.devices import leased, to_env
-from labctl.media_server import LIBRARY_MOUNT, MEDIA_SERVERS, PASSWORD_ENV, Jellyfin
+from labctl.media_server import LIBRARY_MOUNT, MEDIA_SERVERS, PASSWORD_ENV, MediaServer
 from labctl.refs import Checkout
 
 RUN_META = "run.json"
@@ -604,7 +604,7 @@ def ma_url(run: Run, config: LabConfig) -> str:
     return f"http://{address}:{MA_PORT}"
 
 
-def media_server(run: Run) -> Jellyfin:
+def media_server(run: Run) -> MediaServer:
     """Return the API client of a started media server run's server."""
     if run.media_server is None:
         msg = f"run {run.id} has no media server"
@@ -612,7 +612,7 @@ def media_server(run: Run) -> Jellyfin:
     server = MEDIA_SERVERS[run.media_server]
     service = yaml.safe_load(run.compose_file.read_text())["services"][run.media_server]
     address = _compose(run, "port", run.media_server, str(server.port)).strip()
-    return server(f"http://{address}", service["environment"][PASSWORD_ENV])
+    return server(f"http://{address}", service["environment"].get(PASSWORD_ENV, ""))
 
 
 def image_digest(run: Run, service: str) -> str:
@@ -938,11 +938,8 @@ def _media_service(run: Run, config: LabConfig, domain: str) -> dict[str, Any]:
         "pull_policy": "daily",
         "ports": [f"127.0.0.1::{server.port}"],
         "volumes": [f"{run.media_library_dir}:{LIBRARY_MOUNT}:ro"],
-        "environment": {PASSWORD_ENV: secrets.token_urlsafe(16)},
-        # no internet names: what it reports then comes from the files alone, and its scan does
-        # not wait for the answers of online services
-        "dns": ["127.0.0.1"],
         "stop_grace_period": f"{STOP_TIMEOUT_S}s",
+        **server.service(),
     }
 
 
