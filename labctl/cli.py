@@ -234,8 +234,9 @@ def release(config: LabConfig, run_id: str) -> None:
 def flash_device(config: LabConfig, device: str, image: str, force: bool) -> None:
     """Flash IMAGE, the file or URL of an ESPHome .ota.bin, onto DEVICE of this session over OTA.
 
-    It returns once the device answers on its new build. When the session's lease on the device
-    ends, labd puts its stock firmware back.
+    When the OTA upload fails, labd writes the image over USB, if the device has USB. It returns
+    once the device answers on its new build. When the session's lease on the device ends, labd puts
+    its stock firmware back.
     """
     device = device.removeprefix("device:")
     session = session_lease()
@@ -451,19 +452,26 @@ def hw_status(config: LabConfig) -> None:
 )
 @click.pass_obj
 def hw_power_cycle(config: LabConfig, device: str, sockets: tuple[str, ...]) -> None:
-    """Switch a device of this session off and on again; return once it has booted."""
+    """Switch a device of this session off and on again; return once it has booted.
+
+    A device without power sockets gets its chip reset over USB instead.
+    """
     session = session_lease()
     if session is None:
         raise click.ClickException(f"only a session that holds device:{device} can power-cycle it")
     booting = _run(_client(config).power_cycle(session, device, sockets))
-    click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
-    time.sleep(booting)
     entry = config.devices[device]
+    if entry.power:
+        click.echo(f"{device} is back on, waiting {booting:.0f} s for it to boot")
+        time.sleep(booting)
+    else:
+        click.echo(f"{device} was reset over USB")
     # the probe answers through the first socket, so it says nothing when only others went off
     address = entry.probe if not sockets or entry.power[0] in sockets else ""
     if address and not asyncio.run(wait_answer(address, answering=True, timeout_s=BACK_TIMEOUT_S)):
+        cause = "its socket went on" if entry.power else "its reset"
         msg = (
-            f"{device} did not come back after its socket went on:"
+            f"{device} did not come back after {cause}:"
             f" no answer on {address} within {booting + BACK_TIMEOUT_S:.0f} s"
         )
         raise click.ClickException(msg)

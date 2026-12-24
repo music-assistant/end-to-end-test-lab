@@ -21,11 +21,12 @@ Each request is one JSON object per line with an `op` field; each reply is one l
   again, and replies `{booting_s}` once it is back on. Optional `sockets` cuts only those of the
   device's sockets. A socket it cuts that also feeds a device another lease holds, or a blocked
   device, is refused; a session and its runs share their devices, so a run minds only its sibling
-  runs.
+  runs. A device without power sockets that has USB gets its chip reset instead, and replies
+  `{booting_s: 0}`.
 - `flash {id, device, image}` flashes `image`, a base64 ESP32 app image, onto a device that lease
-  `id` holds and that has pinned stock firmware, and replies `{before, after}`, the builds it ran
-  and runs; `before` is null when the device did not answer. Optional `force` takes an image for
-  another chip, flash size or project than the stock one.
+  `id` holds and that has pinned stock firmware, over OTA, or over USB when that fails, and replies
+  `{before, after}`, the builds it ran and runs; `before` is null when the device did not answer.
+  Optional `force` takes an image for another chip, flash size or project than the stock one.
 - `restore {device}` tries again to bring a blocked device back to its stock firmware, and replies
   once it runs that.
 
@@ -51,6 +52,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from labctl import usb
 from labctl.config import BrokerConfig, PowerConfig, load_config
 from labctl.devices import Device
 from labctl.firmware import MAX_IMAGE_BYTES, Build, Firmware, Pin, load_pins
@@ -204,9 +206,14 @@ class Broker:
     async def _power_cycle(
         self, lease_id: str, device: str, sockets: Iterable[str]
     ) -> dict[str, Any]:
-        """Switch a device the lease holds, or `sockets` of it, off and on; reply its boot time."""
+        """Switch a device the lease holds, or `sockets` of it, off and on; reply its boot time.
+
+        A device without power sockets gets its chip reset over USB instead.
+        """
         name = device_resource(device)
         holder = self._holder(lease_id, name)
+        if not sockets and not self._power.has_sockets(name):
+            return await self._reset(name)
         # names held by leases other than this one, its runs and its session, whose devices a
         # socket may share
         others = {
@@ -226,6 +233,18 @@ class Broker:
         if failed := await self._power.cycle(name, sockets):
             raise ValueError("; ".join(failed))
         return {"booting_s": self._power.booting([name])}
+
+    async def _reset(self, name: str) -> dict[str, Any]:
+        """Reset the chip of a device over USB; reply no boot time, as it has no power socket."""
+        try:
+            await usb.reset(name.removeprefix("device:"))
+        except usb.NoUsbError:
+            msg = f"{name} is not on a power socket and has no USB to reset it over"
+            raise ValueError(msg) from None
+        except usb.UsbError as err:
+            msg = f"resetting {name} over USB failed: {err}"
+            raise ValueError(msg) from err
+        return {"booting_s": 0.0}
 
     async def _flash(self, lease_id: str, device: str, image: str, force: bool) -> dict[str, Any]:
         """Flash a base64 image onto a device the lease holds; reply its builds before and after."""

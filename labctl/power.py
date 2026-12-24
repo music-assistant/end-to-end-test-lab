@@ -125,6 +125,10 @@ class Power:
         ]
         return max([0.0, *(start + self._config.boot_s - now for start in starts)])
 
+    def has_sockets(self, name: str) -> bool:
+        """Return whether the device of a lease name is on a power socket."""
+        return name in self._sockets
+
     def sharing(self, name: str, sockets: Iterable[str] = ()) -> set[str]:
         """Return the other device lease names on the device's power sockets, or on `sockets`.
 

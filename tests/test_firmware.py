@@ -11,10 +11,11 @@ from fake_esphome import (
     flasher,
     make_image,
     make_pin,
+    seal,
     sha,
 )
 
-from labctl import firmware
+from labctl import firmware, usb
 from labctl.firmware import Build, Firmware, load_pins, parse_image, write_pin
 
 
@@ -32,7 +33,7 @@ def test_parse_image_without_one_build_time() -> None:
     assert parse_image(make_image(build="")).build == ""
     two = bytearray(make_image())
     two[2000 : 2000 + len(NEW_BUILD)] = NEW_BUILD.encode()
-    assert parse_image(bytes(two)).build == ""
+    assert parse_image(seal(two)).build == ""
 
 
 @pytest.mark.parametrize(
@@ -48,6 +49,39 @@ def test_parse_image_refuses_anything_else(data: bytes) -> None:
     """Data that is no ESP32 app image is refused."""
     with pytest.raises(ValueError, match="not an ESP32 app image"):
         parse_image(data)
+
+
+def flipped(offset: int) -> bytes:
+    """Return the stock image with one bit flipped in the byte at `offset`."""
+    data = bytearray(make_image())
+    data[offset] ^= 1
+    return bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("data", "damage"),
+    [
+        (make_image()[:3000], "it ends in segment 1 of 2"),
+        (make_image()[:4100], "it ends in segment 2 of 2"),
+        (make_image()[:4111], "it ends before its checksum"),
+        (make_image()[:-1], "it ends before its SHA-256"),
+        (flipped(4050), r"its checksum is 0x\w\w, its segments give 0x\w\w"),
+        # the header is only in the SHA-256
+        (flipped(2), "its SHA-256 does not match"),
+    ],
+)
+def test_parse_image_refuses_a_damaged_image(data: bytes, damage: str) -> None:
+    """An image that is cut short, or whose checksum or SHA-256 does not match, is refused."""
+    with pytest.raises(ValueError, match=f"^the image is damaged: {damage}$"):
+        parse_image(data)
+
+
+def test_parse_image_without_sha256() -> None:
+    """An image whose header appends no SHA-256 needs none, and data after an image is no damage."""
+    data = bytearray(make_image()[:-32])
+    data[23] = 0
+    assert parse_image(bytes(data)) == parse_image(make_image())
+    assert parse_image(make_image() + bytes(4096)) == parse_image(make_image())
 
 
 def test_pin_round_trip(tmp_path: Path) -> None:
@@ -168,6 +202,50 @@ async def test_flash_waits_for_the_image_build(monkeypatch: pytest.MonkeyPatch) 
     assert after.time == NEW_BUILD
 
 
+async def test_flash_over_usb_when_ota_fails() -> None:
+    """A device that refuses the OTA upload gets the image over USB."""
+    device = FakeDevice(takes_ota=False, has_usb=True)
+    _, after = await flasher(device).flash("vpe-1", make_image(NEW_BUILD))
+    assert after.time == NEW_BUILD
+    assert (device.uploads, device.usb_writes) == (1, 1)
+
+
+async def test_flash_without_usb_fails_with_the_ota_failure() -> None:
+    """A device without USB that refuses the OTA upload fails the flash with the OTA failure."""
+    device = FakeDevice(takes_ota=False)
+    with pytest.raises(ValueError) as failure:
+        await flasher(device).flash("vpe-1", make_image(NEW_BUILD))
+    assert str(failure.value) == (
+        "uploading to 10.50.0.86 failed: the device refused the update: the device requires OTA"
+        " encryption"
+    )
+
+
+async def test_flash_fails_when_usb_fails_too() -> None:
+    """A flash that fails over OTA and over USB says why for both."""
+    device = FakeDevice(takes_ota=False)
+
+    async def usb_fails(device_id: str, data: bytes) -> None:
+        raise usb.UsbError("A fatal error occurred: Failed to connect to ESP32-S3")
+
+    flashing = Firmware(
+        lambda: ({"vpe-1": make_pin()}, {"vpe-1": HOST}), device.read, device.upload, usb_fails
+    )
+    flashing.reload()
+    with pytest.raises(
+        ValueError,
+        match="requires OTA encryption; flashing over USB failed: A fatal error occurred",
+    ):
+        await flashing.flash("vpe-1", make_image(NEW_BUILD))
+
+
+async def test_flash_of_the_running_build_skips_usb() -> None:
+    """A device that runs the image's build already gets it over neither route."""
+    device = FakeDevice(takes_ota=False, has_usb=True)
+    await flasher(device).flash("vpe-1", make_image())
+    assert (device.uploads, device.usb_writes) == (0, 0)
+
+
 async def test_restore_of_a_device_on_stock() -> None:
     """A device that runs its stock build only gets checked."""
     device = FakeDevice()
@@ -205,6 +283,14 @@ async def test_restore_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
     failure = await flasher(device).restore("vpe-1", lambda step: None)
     assert failure == "uploading to 10.50.0.86 failed: connection refused"
     assert device.uploads == 3
+
+
+async def test_restore_over_usb() -> None:
+    """A device whose stock firmware takes no OTA upload gets it back over USB."""
+    device = FakeDevice(NEW_BUILD, takes_ota=False, has_usb=True)
+    assert await flasher(device).restore("vpe-1", lambda step: None) is None
+    assert device.usb_writes == 1
+    assert device.build is not None and device.build.time == STOCK_BUILD
 
 
 async def test_restore_of_a_device_without_pin() -> None:
