@@ -41,6 +41,8 @@ from labctl.broker_client import BrokerClient, BrokerError, HeldLease, is_unknow
 from labctl.config import LabConfig, config_path, load_config, session_lease
 from labctl.devices import leased, wait_answer
 from labctl.leases import AUDIO, account_resource, device_resource
+from labctl.media_library import MediaLibrary
+from labctl.media_server import Jellyfin
 from labctl.plan import RunSpec, plan
 from labctl.summary import format_run, format_runs, known_red_lines, probe_lines
 
@@ -408,6 +410,33 @@ def accounts_remove(config: LabConfig, name: str) -> None:
         if name in config.accounts:
             _run(_client(config).reload())
     click.echo(f"removed {name}")
+
+
+@cli.group("media")
+def media_group() -> None:
+    """Ask the media server of a run kept with --keep."""
+
+
+@media_group.command("get")
+@click.argument("run_id")
+@click.argument("path")
+@click.pass_obj
+def media_get(config: LabConfig, run_id: str, path: str) -> None:
+    """Print the media server's own JSON answer to a GET of PATH, such as `/Items?limit=5`.
+
+    It logs in with the run's credentials, which it leaves out of what it prints.
+    """
+    if not path.startswith("/"):
+        raise click.BadParameter("starts with a /", param_hint="PATH")
+    if not (config.runs_dir / run_id / "compose.yml").exists():
+        raise click.ClickException(f"no run {run_id}")
+    kept = runs.load(config, run_id)
+    with _cli_errors():
+        if not runs.is_up(kept):
+            raise RuntimeError(f"run {run_id} is not up, start one with --keep")
+        server = runs.media_server(kept)
+        answer = json.dumps(asyncio.run(server.get(path)), indent=2, ensure_ascii=False)
+    click.echo(server.redact(answer))
 
 
 @cli.group("hw")
@@ -810,6 +839,7 @@ def _create_run(
             spec.purpose,
             spec.protocol,
             runs.recordings(config, spec.devices, inputs),
+            spec.media_server,
         )
     return run, checkout
 
@@ -829,6 +859,7 @@ def _rerun(
         purpose=first.purpose,
         protocol=first.protocol,
         recordings=first.recordings,
+        media_server=first.media_server,
     )
     click.echo(f"run {first.id}: rerunning {len(failed)} failed tests as run {rerun.id}")
     selection = runs.Selection(marker, node_ids=failed)
@@ -865,6 +896,7 @@ def _test(
     on = f", devices {','.join(run.devices)}" if run.devices else ""
     on += f" over {run.protocol}" if run.protocol else ""
     on += f", accounts {account_set}" if account_set else ""
+    on += f", media server {run.media_server}" if run.media_server else ""
     served = checkout.frontend
     ui = f", frontend {served.ref} at {served.sha[:12]} ({served.version})" if served else ""
     click.echo(f"run {run.id}: {checkout.ref} at {checkout.sha[:12]}{ui}, roles {roles}{on}")
@@ -880,6 +912,9 @@ def _test(
             seed.store_pairing(run.data_dir, paired)
         run.tones_dir.symlink_to(seed.ensure_tones(config, run.src_dir))
         tracks = len(Manifest.load(run.src_dir / "tones" / "manifest.json").tracks)
+        if run.media_server is not None:
+            run.media_library_dir.symlink_to(seed.ensure_media(config, run.src_dir))
+            tracks = len(MediaLibrary.load(run.src_dir / "tones" / "media.json").tracks)
     else:
         seed.refresh_default_providers(run.data_dir, checkout.worktree)
         token = accounts.token(config, account_set)
@@ -897,12 +932,18 @@ def _test(
     runs.write_compose(run, project)
     exit_code: int | None = None
     completed = False
+    media: dict[str, str] | None = None
     try:
         _prepare_sets(config, run)
         runs.up(run)
+        server = runs.media_server(run) if run.media_server is not None else None
+        if server is not None and tracks is not None:
+            media = asyncio.run(_prepare_media_server(run, server, tracks))
         devices = {device: config.devices[device] for device in run.devices}
         url = runs.ma_url(run, config)
-        asyncio.run(bootstrap.bootstrap(url, token, run.roles, tracks, devices, run.protocol))
+        asyncio.run(
+            bootstrap.bootstrap(url, token, run.roles, tracks, devices, run.protocol, server)
+        )
         click.echo(f"run {run.id}: bootstrapped after {time.monotonic() - started:.0f} s")
         exit_code = runs.run_tests(run)
         completed = True
@@ -921,7 +962,7 @@ def _test(
             runs.teardown(run)
             failure = _uncouple_sets(config, run)
         summary = runs.write_summary(
-            run, checkout, base_digest, time.monotonic() - started, exit_code
+            run, checkout, base_digest, time.monotonic() - started, exit_code, media
         )
         # an interrupted pytest leaves no testcase for the test it stopped
         if not keep and exit_code in (0, 1):
@@ -940,6 +981,21 @@ def _test(
             # the run's own error goes up, so this one is only reported
             click.echo(f"run {run.id}: {failure}", err=True)
     return exit_code
+
+
+async def _prepare_media_server(
+    run: runs.Run, server: Jellyfin, track_count: int
+) -> dict[str, str]:
+    """Set up a run's media server and save its listings; return its `media_server` summary."""
+    await server.prepare(track_count)
+    run.media_dir.mkdir()
+    for name, path in server.listings.items():
+        listing = json.dumps(await server.get(path), indent=2, ensure_ascii=False)
+        (run.media_dir / f"{name}.json").write_text(listing + "\n")
+    version = await server.version()
+    click.echo(f"run {run.id}: {server.domain} {version} scanned {track_count} tracks")
+    image = runs.image_digest(run, server.domain)
+    return {"domain": server.domain, "version": version, "image": image}
 
 
 def _soloist_canary(config: LabConfig, test: bool) -> None:

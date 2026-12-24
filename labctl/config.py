@@ -16,6 +16,8 @@ from labctl.devices import Device
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "config" / "lab.toml"
 TONE_SOURCES = ("tones/generate.py", "tones/manifest.json")
+# the media library is made of tones, so it follows their sources too
+MEDIA_SOURCES = (*TONE_SOURCES, "tones/media.py", "tones/media.json", "labctl/media_library.py")
 # virtual player kinds a run starts as `<kind>-<n>` roles
 PLAYER_KINDS = ("sendspin", "airplay", "dlna", "slim", "snap", "mpd", "cast")
 # the frontend `lab run --frontend` builds, unless [refs] frontend_upstream names another
@@ -128,6 +130,10 @@ class LabConfig:
         # one directory per version, so runs of an older checkout keep the library they expect
         return self.root / "music" / tones_version(src)
 
+    def media_dir(self, src: Path) -> Path:
+        """Media library, for the media servers, of the lab tree at `src`."""
+        return self.root / "music" / f"media-{media_version(src)}"
+
     @property
     def cache_dir(self) -> Path:
         """Shared caches: uv wheels, cliairplay binaries, frontend builds."""
@@ -203,8 +209,12 @@ def load_config(path: Path | None = None) -> LabConfig:
 
 def tones_version(root: Path = REPO_ROOT) -> str:
     """Return the hash of the tone generator and manifest under `root` that names their library."""
-    digest = hashlib.sha256(b"".join((root / source).read_bytes() for source in TONE_SOURCES))
-    return digest.hexdigest()[:16]
+    return _sources_version(root, TONE_SOURCES)
+
+
+def media_version(root: Path = REPO_ROOT) -> str:
+    """Return the hash of the media library's sources under `root` that names the library."""
+    return _sources_version(root, MEDIA_SOURCES)
 
 
 def register_account(config_file: Path, name: str, data_dir: Path) -> None:
@@ -408,3 +418,9 @@ def _files(raw: dict[str, dict[str, Any]], key: str) -> dict[str, Path]:
             msg = f"{key} of device {device_id!r} must be an absolute path"
             raise ValueError(msg)
     return {device_id: Path(entry[key]) for device_id, entry in raw.items() if key in entry}
+
+
+def _sources_version(root: Path, sources: tuple[str, ...]) -> str:
+    """Return the hash of the content of `sources` under `root`."""
+    digest = hashlib.sha256(b"".join((root / source).read_bytes() for source in sources))
+    return digest.hexdigest()[:16]

@@ -1,0 +1,80 @@
+{
+  "source": "The names, dates and ids of the first two albums are MusicBrainz core data (CC0), https://musicbrainz.org/release/<release_id>. The third album is invented. No audio of these releases is used: every file is a generated tone.",
+  "duration_s": 10.0,
+  "albums": [
+    {
+      "title": "J.S. Bach: Goldberg Variations, BWV 988 (The Open Goldberg Variations)",
+      "artist": "Johann Sebastian Bach; Kimiko Ishizaka",
+      "date": "2012-05-28",
+      "release_id": "d86d3987-6d1d-42cb-9c1c-bbc0ac51f7db",
+      "release_group_id": "5e46eac5-79a0-4150-82f7-00d37379573a",
+      "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c", "24039c0a-2382-47b0-b234-5712fe3a7515"],
+      "tracks": [
+        {"disc": 1, "number": 1, "title": "Aria", "artist": "Johann Sebastian Bach", "tone": "a1t4", "recording_id": "5ce6aad3-8a43-40b7-8af3-21cafd69fb7a", "track_id": "9f09a422-2b34-38a8-ae66-b76822fbbb89", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 2, "title": "Variatio 1. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t1", "recording_id": "59abec89-6a51-4a40-bcf0-bcc4e4eb62c1", "track_id": "d2c81d12-02d3-3159-961c-204080d02f7e", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 3, "title": "Variatio 2. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t2", "recording_id": "ce856c49-91c4-4439-9a08-7d5dfeeaee7e", "track_id": "84bef647-bdcb-3830-b1b2-c9b4d5814f18", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 4, "title": "Variatio 3. a 1 Clav. Canone all'Unisuono", "artist": "Johann Sebastian Bach", "tone": "a2t3", "recording_id": "f73ca384-e2af-4e5c-80ed-f3ebdb1434dc", "track_id": "0e9cc66f-c48b-3a49-8d96-1a9f5e650509", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 5, "title": "Variatio 4. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t4", "recording_id": "e758f48f-e4cc-4955-aedf-7c51c220be2a", "track_id": "02be636f-2992-3822-8f3d-65dfaa1d6f67", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 6, "title": "Variatio 5. a 1 ô vero 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a3t1", "recording_id": "63332d6d-c2d5-42b9-8d7b-be4483c205d6", "track_id": "f29d9391-c15a-3cde-b459-87e231b2da47", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 7, "title": "Variatio 6. a 1 Clav. Canone alla Seconda", "artist": "Johann Sebastian Bach", "tone": "a3t2", "recording_id": "df6e6b07-bede-456c-92cf-854af354cbc3", "track_id": "d683e189-8c10-3dc4-89fd-7289754056f7", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 8, "title": "Variatio 7. a 1 ô vero 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a3t3", "recording_id": "267b6689-07ea-445e-b4bd-d24021bea5e3", "track_id": "3b3c3d53-3b5c-33d9-acac-36eb37a9424b", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 9, "title": "Variatio 8. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a4t1", "recording_id": "fc8eae2a-538e-46c3-9291-f1909eb4115d", "track_id": "8bbc7f40-1c30-3392-986f-07ce5315e895", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 10, "title": "Variatio 9. a 1 Clav. Canone alla Terza", "artist": "Johann Sebastian Bach", "tone": "a5t1", "recording_id": "bb667ee0-b099-44c3-b08c-92d5ca2c5e9b", "track_id": "69062889-3af6-3952-bcbd-97b8e604498f", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 11, "title": "Variatio 10. a 1 Clav. Fughetta", "artist": "Johann Sebastian Bach", "tone": "a5t2", "recording_id": "d8d0378e-fbe7-4566-a3f1-6fb09be9b8bf", "track_id": "2634bd91-f25b-3274-b1cc-bb113c1f3bad", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 12, "title": "Variatio 11. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a5t3", "recording_id": "576aeace-91c6-4785-a8fa-784d8dc2a181", "track_id": "17ce5ab0-3c34-34e6-94d4-c689fe00ca80", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 13, "title": "Variatio 12. Canone alla Quarta", "artist": "Johann Sebastian Bach", "tone": "a5t4", "recording_id": "753a2415-3afb-42eb-ad56-963c1ad9e171", "track_id": "7861242b-aa74-3c18-9cc4-bb13583e5788", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 14, "title": "Variatio 13. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a1t1", "recording_id": "c5ad3084-ce70-4ccf-9938-5559c28fa096", "track_id": "8d6bb43d-74f7-3a83-95bd-bd315a093497", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 15, "title": "Variatio 14. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a1t2", "recording_id": "d3481fb8-255d-42fd-b506-5ae6d0b95f07", "track_id": "d9686063-b5a3-377c-a193-190d9aae6752", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 1, "number": 16, "title": "Variatio 15. a 1 Clav. Canone alla Quinta", "artist": "Johann Sebastian Bach", "tone": "a1t3", "recording_id": "e8a6f2ed-ef51-435b-bd64-a6def012e728", "track_id": "c8fda4db-6fa2-3a0a-9798-49d2d6f3213a", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 1, "title": "Variatio 16. Ouverture. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a1t4", "recording_id": "ac25c33f-ec0d-417a-a529-a5a778dacc27", "track_id": "e3770b11-f950-3786-8a0e-5a31a200838a", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 2, "title": "Variatio 17. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t1", "recording_id": "8dc58849-2d42-4995-b0c3-45677b66654c", "track_id": "c368a101-18b3-33fe-b4ec-31796f7adbf2", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 3, "title": "Variatio 18. Canone alla Sesta. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t2", "recording_id": "31017537-e38c-41af-b9de-a6ec7f86957f", "track_id": "865c88db-21ac-328f-b43a-ef86f9c68fb1", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 4, "title": "Variatio 19. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t3", "recording_id": "0fc091ab-3807-48fe-ac68-d387b9681c76", "track_id": "36de9e78-17bf-3c6f-983c-bda6cbff641e", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 5, "title": "Variatio 20. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a2t4", "recording_id": "d50ffac8-0c85-4c4f-b068-06ed64829c2e", "track_id": "52671ec1-de16-32fc-a3a4-7577d3745cf1", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 6, "title": "Variatio 21. Canone alla Settima", "artist": "Johann Sebastian Bach", "tone": "a3t1", "recording_id": "097c42d8-cb3e-4262-a26d-1a11d2e0fbb0", "track_id": "05508d3e-6957-3e61-9bda-bc1fe2e61b5f", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 7, "title": "Variatio 22. a 1 Clav. alla breve", "artist": "Johann Sebastian Bach", "tone": "a3t2", "recording_id": "2a8718d6-7600-4d34-9368-975c5708373d", "track_id": "7dd0dc8e-230b-3507-9fbe-51fcb25b80b9", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 8, "title": "Variatio 23. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a3t3", "recording_id": "985ff4df-e9ce-4ada-a75f-d8dc0b1e3d5a", "track_id": "67509bab-d953-3969-84d9-be11fa4f67a5", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 9, "title": "Variatio 24. Canone all'Ottava. a 1 Clav.", "artist": "Johann Sebastian Bach", "tone": "a4t1", "recording_id": "2d0311e4-12ff-48de-b98a-4306943d020b", "track_id": "f3c2d42c-89e4-34c3-870d-a3aa17aa650f", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 10, "title": "Variatio 25. a 2 Clav. adagio", "artist": "Johann Sebastian Bach", "tone": "a5t1", "recording_id": "1a6dee30-96fc-4ff4-83e6-255b4de25da3", "track_id": "f078e8a3-d589-3715-9aff-d10d88ac89a3", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 11, "title": "Variatio 26. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a5t2", "recording_id": "56bed673-5c4f-41de-bcc8-e5f14ccc8674", "track_id": "cc0b6e37-8e4c-3cf6-b968-3b39f8d9cc35", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 12, "title": "Variatio 27. Canone alla Nona. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a5t3", "recording_id": "8b158d53-5013-457d-8273-c96de78875aa", "track_id": "89ec7e74-2ca5-3edc-8569-34293abaebcc", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 13, "title": "Variatio 28. a 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a5t4", "recording_id": "417441e2-1770-48c1-8d81-84b21c77b2da", "track_id": "63073d14-7056-3f5e-b620-f52c3807c1c8", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 14, "title": "Variatio 29. a 1 ô vero 2 Clav.", "artist": "Johann Sebastian Bach", "tone": "a1t1", "recording_id": "00540156-922a-436a-8d74-7575d23565fc", "track_id": "2338d84f-72ec-33b6-89f2-ad32d8bcea40", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 15, "title": "Variatio 30. a 1 Clav. Quodlibet", "artist": "Johann Sebastian Bach", "tone": "a1t2", "recording_id": "ee4ae21c-1c53-4de1-bfad-06a4e8972fe7", "track_id": "5e28de1a-9747-3778-b0eb-956b5e576f97", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]},
+        {"disc": 2, "number": 16, "title": "Aria da Capo è Fine", "artist": "Johann Sebastian Bach", "tone": "a1t3", "recording_id": "50e8d3d4-a1ae-4c4e-bab5-55d00d8bcc25", "track_id": "ef15f43a-8f19-3cae-a0bc-87a24ee9e619", "artist_ids": ["24f1766e-9635-4d58-a4d4-9413f9f98a4c"]}
+      ]
+    },
+    {
+      "title": "netBloc, Volume 29: Fantastic! Incredible! Stupendous!",
+      "artist": "Various Artists",
+      "date": "2010-07-06",
+      "release_id": "978f0d48-81b1-49d2-889d-b516da8d895d",
+      "release_group_id": "edf73b0a-eb91-4fa4-972d-5ff43825da90",
+      "artist_ids": ["89ad4ac3-39f7-470e-963a-56509c546377"],
+      "tracks": [
+        {"disc": 1, "number": 1, "title": "The Commonfield", "artist": "Emerald Park", "tone": "a1t4", "recording_id": "86187638-02c8-40c1-9eab-0d3cb6cbac1b", "track_id": "be6eba72-8344-3947-829b-dcb87d0ff3ad", "artist_ids": ["70723102-0e1d-4a1a-bdd7-0bf8199cae44"]},
+        {"disc": 1, "number": 2, "title": "Jazz Police", "artist": "Rare & Cheese", "tone": "a2t1", "recording_id": "baf0458d-7871-4673-a9b9-e215bca3451a", "track_id": "5644c012-c240-34f5-8d89-894ba2196cb3", "artist_ids": ["1910cdf1-2fdc-44e6-94a7-0b147f0cbb8c", "889725d9-8618-4549-9c0c-695e31a3c5af"]},
+        {"disc": 1, "number": 3, "title": "A Void (edit)", "artist": "Mach FoX", "tone": "a2t2", "recording_id": "d7cfb789-1498-48e4-957a-de2fa3f8504e", "track_id": "add251b2-a3ff-3d70-9208-cad05698e896", "artist_ids": ["08da2fde-a2a8-4291-ab21-21cf64e6476a"]},
+        {"disc": 1, "number": 4, "title": "Teknical Development", "artist": "Anitek", "tone": "a2t3", "recording_id": "c937730e-f02a-4f7c-94b7-9fbfa93bf3b6", "track_id": "ce1c62f8-6a32-3b3e-ac7d-cd2d21befb2b", "artist_ids": ["a1630b32-a887-46fb-9c4c-6aae56d492a4"]},
+        {"disc": 1, "number": 5, "title": "Pinpointing the Problem", "artist": "Henrik José", "tone": "a2t4", "recording_id": "60febe3e-3d71-4bfd-bfda-7c9f495270d2", "track_id": "a2b002b5-769e-3b51-a1a7-0c7d9a546bd6", "artist_ids": ["2478953b-2359-4a0e-ab12-98de9b9b5fcc"]},
+        {"disc": 1, "number": 6, "title": "Ninety Days", "artist": "Robin Grey", "tone": "a3t1", "recording_id": "b7977c44-a13a-4f88-922d-c0a00d69c30c", "track_id": "2099e50f-dc10-3cc6-b81a-025302b7a161", "artist_ids": ["b1dd203a-b075-4f40-a9b3-2aad0d93fa73"]},
+        {"disc": 1, "number": 7, "title": "Spiral", "artist": "Allison Crowe", "tone": "a3t2", "recording_id": "43339c92-68d6-41d8-9874-4b6c068fe11b", "track_id": "4e902366-5417-3b40-bee1-fb011ffaa402", "artist_ids": ["989a13f6-b58c-4559-b09e-76ae0adb94ed"]},
+        {"disc": 1, "number": 8, "title": "I Saw You", "artist": "Crookram", "tone": "a3t3", "recording_id": "0d9df4e2-c647-46ad-a2ea-c1cf4ab0dc0f", "track_id": "60909cf2-97db-3010-ab8a-2a983c71c2f4", "artist_ids": ["089ae8ed-1a6d-4087-878d-f95918101b0b"]},
+        {"disc": 1, "number": 9, "title": "And the Pond Life Flourished", "artist": "Heifervescent", "tone": "a4t1", "recording_id": "eccb9e36-60b5-4a8f-8621-0fa53c5992af", "track_id": "29036ce1-b928-344f-be93-ca4b19d0509a", "artist_ids": ["1a5d1d9e-5c3c-49b8-928b-db776bf5bfb0"]},
+        {"disc": 1, "number": 10, "title": "Bury the Doubt", "artist": "Christophe Marc", "tone": "a5t1", "recording_id": "4a109c26-2b55-4300-a6ab-e16a122fce6d", "track_id": "4a4310ea-ed09-3119-9cf0-92ea498b2605", "artist_ids": ["9ba7b3a9-621c-41ff-8a33-8b34f10ae4e1"]},
+        {"disc": 1, "number": 11, "title": "A Farewell to Trends", "artist": "dustmotes", "tone": "a5t2", "recording_id": "ed33cc24-0492-4719-94e6-85e46c14d88a", "track_id": "4729c9b8-4fee-31e8-b25f-db787d8629c2", "artist_ids": ["e9a3af8d-426e-4557-b6b1-a2f85250e6f1"]},
+        {"disc": 1, "number": 12, "title": "This Is Madness (Just Plain Black) (feat. Black Liquid)", "artist": "Just Plain Ant", "tone": "a5t3", "recording_id": "d064982a-091f-410b-8e55-8e6364211e84", "track_id": "f9e8c186-3343-3e0f-a941-8e8a6fd54eb3", "artist_ids": ["98a5fcde-e095-4945-b917-be79ca899eed"]}
+      ]
+    },
+    {
+      "title": "Plain Album",
+      "artist": "Lab Artist Plain",
+      "date": "2024",
+      "tracks": [
+        {"disc": 1, "number": 1, "title": "Plain Track One", "artist": "Lab Artist Plain", "tone": "a1t1", "duration_s": 30.0},
+        {"disc": 1, "number": 2, "title": "Plain Track Two", "artist": "Lab Artist Plain", "tone": "a1t2"},
+        {"disc": 1, "number": 3, "title": "Plain Track Three", "artist": "Lab Artist Plain", "tone": "a1t3"}
+      ]
+    }
+  ]
+}

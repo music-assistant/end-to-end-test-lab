@@ -9,6 +9,7 @@ import pytest
 
 from labctl import bootstrap
 from labctl.devices import DEVICE_VOLUME, Device
+from labctl.media_server import Jellyfin
 
 ROLE_ID = "slim1"
 HOMEPOD_ID = "pl5c611c209561"
@@ -353,3 +354,32 @@ async def test_disable_other_players() -> None:
         ("dl2", {"enabled": False}),
         ("so1", {"enabled": False}),
     ]
+
+
+MEDIA_VALUES = Jellyfin("http://127.0.0.1:1", "secret-password").setup_values()
+AUTH_METHOD = {"type": "form", "flow_id": "f1", "step_id": "auth_method", "errors": {}}
+USER = {"type": "form", "flow_id": "f1", "step_id": "user", "errors": {}}
+
+
+async def test_media_server_added_through_its_flow() -> None:
+    """The provider's own setup flow gets the server's address and login."""
+    server = FlowServer([AUTH_METHOD, USER, {**FINISH, "result": {"instance_id": "jellyfin--1"}}])
+    media = Jellyfin("http://127.0.0.1:1", "secret-password")
+    assert await bootstrap._add_media_server(cast(Any, server), media) == "jellyfin--1"
+    assert server.commands == [
+        ("config/providers/setup", {"provider_domain": "jellyfin"}),
+        ("config/flows/submit", {"flow_id": "f1", "values": MEDIA_VALUES["auth_method"]}),
+        ("config/flows/submit", {"flow_id": "f1", "values": MEDIA_VALUES["user"]}),
+    ]
+
+
+async def test_refused_login_does_not_name_the_password() -> None:
+    """A login the provider refuses fails with its error, without the values the step repeats."""
+    entries = [{"key": "password", "value": "secret-password"}]
+    refused = {**USER, "errors": {"base": "login_failed"}, "entries": entries}
+    server = FlowServer([AUTH_METHOD, USER, refused])
+    media = Jellyfin("http://127.0.0.1:1", "secret-password")
+    with pytest.raises(RuntimeError, match="login_failed") as failure:
+        await bootstrap._add_media_server(cast(Any, server), media)
+    assert "secret-password" not in str(failure.value)
+    assert server.commands[-1] == ("config/flows/abort", {"flow_id": "f1"})

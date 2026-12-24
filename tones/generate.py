@@ -6,6 +6,7 @@ import argparse
 import secrets
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -38,19 +39,31 @@ def generate(out: Path) -> bool:
     The library appears at out complete or not at all, so several callers may generate one
     version side by side: the first to finish publishes it and the others keep that library.
     """
-    version = tones_version(MANIFEST.parents[1])
+
+    def write(build: Path) -> None:
+        manifest = Manifest.load(MANIFEST)
+        for track in manifest.tracks:
+            dest = build / track.path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
+
+    return publish(out, tones_version(MANIFEST.parents[1]), write)
+
+
+def publish(out: Path, version: str, write: Callable[[Path], None]) -> bool:
+    """Make `out` the library `version` that `write` writes into the directory it is given.
+
+    Returns False when out already holds this version. The library appears at out complete or not
+    at all; raises FileExistsError when out holds another library.
+    """
     if _holds(out, version):
         return False
-    manifest = Manifest.load(MANIFEST)
     # built aside and renamed, so a run never mounts a half-written library; under a random
     # name, since runs in other containers on the same volume can have the same pid
     build = out.with_name(f".{out.name}.build-{secrets.token_hex(3)}")
     build.mkdir(parents=True)
     try:
-        for track in manifest.tracks:
-            dest = build / track.path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
+        write(build)
         (build / VERSION_FILE).write_text(version + "\n")
         try:
             build.rename(out)

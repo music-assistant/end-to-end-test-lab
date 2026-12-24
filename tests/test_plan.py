@@ -244,3 +244,36 @@ def test_refused(kwargs: dict[str, object], error: str) -> None:
     """Contradicting flags are refused before anything is leased."""
     with pytest.raises(ValueError, match=error):
         specs(**kwargs)  # type: ignore[arg-type]
+
+
+def test_media_server() -> None:
+    """A media server gets a run of its own on one player, rerun once like a gate."""
+    selected = Providers(media_servers=("jellyfin",))
+    run = RunSpec(
+        "media",
+        "media dev jellyfin",
+        ("sendspin-1",),
+        "media",
+        media_server="jellyfin",
+        rerun=True,
+    )
+    assert specs(selected) == (run,)
+    # listed players are its stage, next to areas it is a second run
+    staged = specs(Providers(kinds=("airplay",), media_servers=("jellyfin",)))
+    assert [(s.mode, s.roles) for s in staged] == [("media", ("airplay-1",))]
+    assert [s.mode for s in specs(selected, gate_areas=("library",))] == ["gate", "media"]
+
+
+def test_media_server_flags_that_contradict() -> None:
+    """A media server is no part of --all and --deep, and --keep keeps one run."""
+    selected = Providers(media_servers=("jellyfin",))
+    with pytest.raises(ValueError, match="--all"):
+        specs(selected, all_areas=True)
+    with pytest.raises(ValueError, match="--deep"):
+        specs(selected, deep=True)
+    with pytest.raises(ValueError, match="--keep"):
+        specs(Providers(account_sets=SETS[:1], media_servers=("jellyfin",)), keep=True)
+    with pytest.raises(ValueError, match="--keep"):
+        specs(Providers(media_servers=("jellyfin",)), gate_areas=("library",), keep=True)
+    with pytest.raises(ValueError, match="--keep"):
+        specs(Providers(media_servers=("jellyfin",), passes=SONOS[:1]), keep=True)

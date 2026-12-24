@@ -10,6 +10,7 @@ import aiohttp
 from music_assistant_client import MusicAssistantClient
 
 from labctl.devices import DEVICE_VOLUME, Device, matches
+from labctl.media_server import Jellyfin
 from labctl.protocols import (
     linked_domains,
     output_option,
@@ -77,17 +78,22 @@ async def bootstrap(
     track_count: int | None,
     devices: dict[str, Device],
     protocol: str | None = None,
+    media_server: Jellyfin | None = None,
 ) -> None:
     """Add player providers, wait for every role and device; `track_count` also adds the tones.
 
-    `protocol` pins the output of every device that plays over that provider domain to it.
+    `protocol` pins the output of every device that plays over that provider domain to it. With
+    `media_server`, the library's `track_count` tracks come from that server instead of the tones.
     """
     await wait_running(url)
     async with MusicAssistantClient(url, None, token=token) as client:
         # providers first, so discovery runs while the library syncs
         await _add_player_providers(client, roles, devices)
         if track_count is not None:
-            instance_id = await add_music_folder(client, MUSIC_PATH)
+            if media_server is None:
+                instance_id = await add_music_folder(client, MUSIC_PATH)
+            else:
+                instance_id = await _add_media_server(client, media_server)
             await client.send_command("music/sync", providers=[instance_id])
             await _wait_track_count(client, track_count)
         await _name_mpd_players(client, roles)
@@ -258,18 +264,47 @@ async def _approve_sources(client: MusicAssistantClient, roles: tuple[str, ...])
 async def _run_source_setup(client: MusicAssistantClient, player_id: str) -> None:
     """Answer a source's setup flow with SOURCE_SETUP_VALUES; abort and raise on anything else."""
     step = await client.send_command("config/players/setup", player_id=player_id)
+    await _answer_flow(client, step, SOURCE_SETUP_VALUES, f"source {player_id}")
+
+
+async def _add_media_server(client: MusicAssistantClient, server: Jellyfin) -> str:
+    """Set up the provider of a media server through its setup flow; return its instance id."""
+    step = await client.send_command("config/providers/setup", provider_domain=server.domain)
+    step = await _answer_flow(client, step, server.setup_values(), server.domain)
+    instance_id: str = step["result"]["instance_id"]
+    return instance_id
+
+
+async def _answer_flow(
+    client: MusicAssistantClient,
+    step: dict[str, Any],
+    values: dict[str, dict[str, Any]],
+    subject: str,
+) -> dict[str, Any]:
+    """Answer a setup flow from `step` on with `values` by step id; return its finish step.
+
+    Aborts the flow and raises on a step without values or with rejected ones.
+    """
     while step["type"] == "form":
-        values = SOURCE_SETUP_VALUES.get(step["step_id"])
-        if values is None or step.get("errors"):
+        answer = values.get(step["step_id"])
+        if answer is None or step.get("errors"):
             await client.send_command("config/flows/abort", flow_id=step["flow_id"])
-            msg = f"source {player_id} setup stopped at an unexpected step: {step}"
+            # without the step's entries, which repeat the submitted values, passwords included
+            msg = f"{subject} setup stopped at an unexpected step: {_describe_step(step)}"
             raise RuntimeError(msg)
         step = await client.send_command(
-            "config/flows/submit", flow_id=step["flow_id"], values=values
+            "config/flows/submit", flow_id=step["flow_id"], values=answer
         )
     if step["type"] != "finish":
-        msg = f"source {player_id} setup did not finish: {step}"
+        msg = f"{subject} setup did not finish: {_describe_step(step)}"
         raise RuntimeError(msg)
+    return step
+
+
+def _describe_step(step: dict[str, Any]) -> str:
+    """Return the type and id of a setup flow's step, with its errors or reason."""
+    problem = step.get("errors") or step.get("reason") or "no error"
+    return f"{step['type']} {step.get('step_id')}, {problem}"
 
 
 async def _wait_track_count(client: MusicAssistantClient, expected: int) -> None:

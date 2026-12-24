@@ -22,6 +22,7 @@ from labctl.analyze import SOURCE_TONE_HZ
 from labctl.areas import FRONTEND_AREA
 from labctl.config import PLAYER_KINDS, REPO_ROOT, LabConfig
 from labctl.devices import leased, to_env
+from labctl.media_server import LIBRARY_MOUNT, MEDIA_SERVERS, PASSWORD_ENV, Jellyfin
 from labctl.refs import Checkout
 
 RUN_META = "run.json"
@@ -73,6 +74,8 @@ RUN_SRC = (
     "tones/__init__.py",
     "tones/generate.py",
     "tones/manifest.json",
+    "tones/media.py",
+    "tones/media.json",
     "images/players/mpd.conf",
     "images/shairport/shairport-sync.conf",
 )
@@ -126,6 +129,8 @@ class Run:
     protocol: str | None = None
     # what the run records of the bench, next to its players' captures
     recordings: tuple[Recording, ...] = ()
+    # provider domain of the media server the run starts next to Music Assistant
+    media_server: str | None = None
 
     @property
     def hardware(self) -> bool:
@@ -169,6 +174,16 @@ class Run:
         return self.dir / "tones"
 
     @property
+    def media_library_dir(self) -> Path:
+        """In a media server run: link to the media library its server scans."""
+        return self.dir / "media-library"
+
+    @property
+    def media_dir(self) -> Path:
+        """In a media server run: what the server itself reports, one JSON file per listing."""
+        return self.dir / "media"
+
+    @property
     def frontend_dir(self) -> Path:
         """With --frontend: the run's own copy of the build it serves, hard links into the cache."""
         return self.dir / "frontend"
@@ -208,12 +223,23 @@ def create(
     purpose: str = "",
     protocol: str | None = None,
     recordings: tuple[Recording, ...] = (),
+    media_server: str | None = None,
 ) -> Run:
     """Create the run directory and record the sha so gc keeps its worktree."""
     run_id = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
     run_dir = config.runs_dir / run_id
     run = Run(
-        run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol, recordings
+        run_id,
+        run_dir,
+        roles,
+        account_data,
+        areas,
+        deep,
+        devices,
+        purpose,
+        protocol,
+        recordings,
+        media_server,
     )
     run.captures_dir.mkdir(parents=True)
     meta = {
@@ -226,6 +252,7 @@ def create(
         "devices": list(devices),
         "protocol": protocol,
         "recordings": [asdict(recording) for recording in recordings],
+        "media_server": media_server,
     }
     (run.dir / RUN_META).write_text(json.dumps(meta) + "\n")
     if account_data is None:
@@ -263,8 +290,8 @@ def load(config: LabConfig, run_id: str) -> Run:
     volumes = [v for v in services["ma"]["volumes"] if isinstance(v, str)]
     [data] = [v.removesuffix(":/data") for v in volumes if v.endswith(":/data")]
     account_data = None if Path(data) == run_dir / "data" else Path(data)
-    # run.json of runs older than gate areas, devices, purposes, protocols or recordings lacks
-    # those keys
+    # run.json of runs older than gate areas, devices, purposes, protocols, recordings or media
+    # servers lacks those keys
     meta = json.loads((run_dir / RUN_META).read_text())
     areas = tuple(meta.get("areas", ()))
     devices = tuple(meta.get("devices", ()))
@@ -272,7 +299,17 @@ def load(config: LabConfig, run_id: str) -> Run:
     purpose, protocol = meta.get("purpose", ""), meta.get("protocol")
     recordings = tuple(Recording(**recording) for recording in meta.get("recordings", ()))
     return Run(
-        run_id, run_dir, roles, account_data, areas, deep, devices, purpose, protocol, recordings
+        run_id,
+        run_dir,
+        roles,
+        account_data,
+        areas,
+        deep,
+        devices,
+        purpose,
+        protocol,
+        recordings,
+        meta.get("media_server"),
     )
 
 
@@ -394,6 +431,8 @@ def render_compose(
         services[POTOKEN_SERVICE] = potoken_service(config)
     else:
         services[RADIO_SERVICE] = _radio_service(run)
+    if run.media_server is not None:
+        services[run.media_server] = _media_service(run, config, run.media_server)
     for recorder, recordings in _recorders(run.recordings).items():
         services[recorder] = _recorder_service(run, recordings)
     volumes: dict[str, Any] = {}
@@ -434,6 +473,7 @@ def render_compose(
             "LAB_MEMBERS": to_env({member: config.devices[member] for member in members}),
             "LAB_PROTOCOL": run.protocol or "",
             "LAB_RECORDINGS": ",".join(recording.name for recording in run.recordings),
+            "LAB_MEDIA_SERVER": run.media_server or "",
         },
         # scenarios from the lab repo at run creation, so their edits need no image rebuild
         "volumes": [
@@ -564,6 +604,24 @@ def ma_url(run: Run, config: LabConfig) -> str:
     return f"http://{address}:{MA_PORT}"
 
 
+def media_server(run: Run) -> Jellyfin:
+    """Return the API client of a started media server run's server."""
+    if run.media_server is None:
+        msg = f"run {run.id} has no media server"
+        raise RuntimeError(msg)
+    server = MEDIA_SERVERS[run.media_server]
+    service = yaml.safe_load(run.compose_file.read_text())["services"][run.media_server]
+    address = _compose(run, "port", run.media_server, str(server.port)).strip()
+    return server(f"http://{address}", service["environment"][PASSWORD_ENV])
+
+
+def image_digest(run: Run, service: str) -> str:
+    """Return the repo digest of the image a run's service runs."""
+    container = _compose(run, "ps", "-q", service).strip()
+    image = _docker("inspect", "-f", "{{.Image}}", container).strip()
+    return _docker("image", "inspect", "-f", "{{index .RepoDigests 0}}", image).strip()
+
+
 def is_up(run: Run) -> bool:
     """Return whether the run's compose project still has containers."""
     return bool(_compose(run, "ps", "-a", "-q").strip())
@@ -620,6 +678,9 @@ def teardown(run: Run) -> None:
         status = _compose(run, "ps", "-a", "--format", "{{.Name}} {{.Status}}", *players)
         logs = _compose(run, "logs", "--no-color", "-t", *players)
         (run.dir / "players.log").write_text(status + logs)
+    if run.media_server is not None:
+        log = _compose(run, "logs", "--no-color", "--no-log-prefix", run.media_server)
+        (run.dir / f"{run.media_server}.log").write_text(log)
     _compose(run, "down", "-v", "--remove-orphans")
     chown_to_me(run.dir)
     if run.account_data is not None:
@@ -723,9 +784,17 @@ def record_rerun(run: Run, rerun_id: str, reruns: list[dict[str, str]]) -> None:
 
 
 def write_summary(
-    run: Run, checkout: Checkout, digest: str, duration_s: float, exit_code: int | None
+    run: Run,
+    checkout: Checkout,
+    digest: str,
+    duration_s: float,
+    exit_code: int | None,
+    media_server: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Write and return summary.json; `exit_code` is None when the run failed before pytest."""
+    """Write and return summary.json; `exit_code` is None when the run failed before pytest.
+
+    `media_server` names the media server the run tested, with its version and image.
+    """
     junit = run.dir / "junit.xml"
     summary = {
         "run_id": run.id,
@@ -738,6 +807,7 @@ def write_summary(
         "areas": list(run.areas),
         "deep": run.deep,
         "protocol": run.protocol,
+        "media_server": media_server,
         "duration_s": round(duration_s, 1),
         "exit_code": exit_code,
         "junit": junit_totals(junit) if junit.exists() else None,
@@ -855,6 +925,23 @@ def _radio_service(run: Run) -> dict[str, Any]:
             "start_period": "60s",
             "start_interval": "500ms",
         },
+        "stop_grace_period": f"{STOP_TIMEOUT_S}s",
+    }
+
+
+def _media_service(run: Run, config: LabConfig, domain: str) -> dict[str, Any]:
+    """Media server that finds the media library read-only, empty until labctl sets it up."""
+    server = MEDIA_SERVERS[domain]
+    return {
+        "image": config.images.get(domain, server.image),
+        # the standing session keeps its images for weeks, and a stable tag moves
+        "pull_policy": "daily",
+        "ports": [f"127.0.0.1::{server.port}"],
+        "volumes": [f"{run.media_library_dir}:{LIBRARY_MOUNT}:ro"],
+        "environment": {PASSWORD_ENV: secrets.token_urlsafe(16)},
+        # no internet names: what it reports then comes from the files alone, and its scan does
+        # not wait for the answers of online services
+        "dns": ["127.0.0.1"],
         "stop_grace_period": f"{STOP_TIMEOUT_S}s",
     }
 

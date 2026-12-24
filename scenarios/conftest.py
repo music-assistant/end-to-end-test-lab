@@ -62,6 +62,8 @@ class LabRun:
     # the captures of what the run records of the bench: a device's `capture` under its id, a
     # microphone or line input under its lease name with `-` for `:`
     recordings: tuple[str, ...] = ()
+    # provider domain of the run's media server
+    media_server: str | None = None
 
     def heard_on(self, device: str) -> str | None:
         """Return the recording that hears a leased device: its own capture, else its `input`'s.
@@ -301,7 +303,8 @@ def record_area(
 ) -> None:
     """Record the area of every `area_<name>` and `provider_<domain>` marker.
 
-    A `provider_<domain>` marker records the domain; a music test records its account set area.
+    A `provider_<domain>` marker records the domain; a music test records its account set area, a
+    media test its media server.
     """
     areas = [
         marker.name.removeprefix("area_").removeprefix("provider_")
@@ -310,6 +313,8 @@ def record_area(
     ]
     if not areas and (account_set := os.environ.get("LAB_ACCOUNT_SET")):
         areas = [account_set_area(account_set)]
+    if not areas and (media_server := os.environ.get("LAB_MEDIA_SERVER")):
+        areas = [media_server]
     for area in areas:
         record_property("area", area)
 
@@ -337,6 +342,7 @@ def lab_run() -> LabRun:
         broker_socket=Path(socket) if (socket := os.environ.get("LAB_BROKER_SOCKET")) else None,
         broker_lease=os.environ.get("LAB_BROKER_LEASE"),
         recordings=tuple(name for name in os.environ.get("LAB_RECORDINGS", "").split(",") if name),
+        media_server=os.environ.get("LAB_MEDIA_SERVER") or None,
     )
 
 

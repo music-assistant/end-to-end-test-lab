@@ -9,6 +9,7 @@ with virtual players only, so no lab player can reach a real speaker.
 lab run --ref pr/7244 --areas queue        # PR gate: core plus the queue area
 lab run --ref pr/7244 --providers airplay  # core plus the AirPlay journey
 lab run --ref pr/7244 --providers spotify  # music scenarios on the Spotify account set
+lab run --ref pr/7244 --providers jellyfin # a Jellyfin server with a small tagged library
 lab run --ref pr/7244 --providers devices  # real speakers on the bench
 lab run --ref dev                          # smoke test on one player of each kind
 lab runs                                   # recent runs with their purpose and exit code
@@ -27,8 +28,8 @@ nightly, agents that gate PRs, and anyone reproducing a player bug against virtu
 | `images/players/` | one image with every virtual player (gmediarender, squeezelite, snapclient, mpd, aiosendspin client) and the Sendspin audio source, plus the MPD config |
 | `images/browser/` | the tests image of runs with the frontend area: the players image plus Playwright and Chromium |
 | `images/shairport/` | config mounted into the official shairport-sync image for the AirPlay role |
-| `tones/` | tone library generator and manifest |
-| `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `bench/`, `frontend/` (browser tests, opt-in); markers `gate`, `deep`, `smoke`, `music`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |
+| `tones/` | tone library generator and manifest, and the media library: the same tones tagged like real releases, for the media servers |
+| `scenarios/` | pytest scenarios: `checks/` (one body per check), `gate/` (per-area journeys), `deep/` (one check per test), `smoke/`, `music/`, `media/`, `bench/`, `frontend/` (browser tests, opt-in); markers `gate`, `deep`, `smoke`, `music`, `media`, `bench`, `area_*`, `provider_*`, `roles`, `devices` |
 | `tests/` | unit tests for the lab code itself (synthetic data only) |
 | `config/` | `lab.example.toml` (tracked) and `lab.toml` (untracked, house-specific) |
 | `deploy/` | VM bootstrap, systemd units and timers, docker daemon config |
