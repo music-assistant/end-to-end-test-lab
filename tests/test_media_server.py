@@ -25,6 +25,7 @@ class FakeJellyfin:
         self._tracks = tracks
         self._health_polls = 0
         self._scan_polls = 0
+        self._scanned = False
 
     async def handle(self, request: web.Request) -> web.Response:
         """Answer a request the way Jellyfin does in the state it is in."""
@@ -47,16 +48,23 @@ class FakeJellyfin:
         return web.Response(status=204)
 
     def _library_answer(self, request: web.Request) -> web.Response:
-        """Answer a request about the library; every track shows up before the scan ends."""
+        """Answer a request about the library.
+
+        Only a scan asked for on its own finds the tracks: one asked for along with the library is
+        dropped while the scan of the setup runs. The tracks show up before the scan ends.
+        """
         if request.path == "/Library/VirtualFolders":
             self.library = dict(request.query)
+            return web.Response(status=204)
+        if request.path == "/Library/Refresh":
+            self._scanned = bool(self.library)
             return web.Response(status=204)
         if request.path == "/ScheduledTasks":
             self._scan_polls += 1
             state = "Running" if self._scan_polls < 3 else "Idle"
             return web.json_response([{"Key": "RefreshLibrary", "State": state}])
         if request.path == "/Items":
-            items = [{"Id": f"t{n}"} for n in range(self._tracks)]
+            items = [{"Id": f"t{n}"} for n in range(self._tracks if self._scanned else 0)]
             return web.json_response({"Items": items, "TotalRecordCount": len(items)})
         return web.Response(status=404)
 
@@ -87,12 +95,13 @@ async def test_prepare(fake: FakeJellyfin, url: str) -> None:
     """The first-run wizard is completed before the library is added, then the scan is awaited."""
     server = Jellyfin(url, PASSWORD)
     await server.prepare(3)
-    assert fake.requests[:5] == [
+    assert fake.requests[:6] == [
         "GET /Startup/User",
         "POST /Startup/User",
         "POST /Startup/Complete",
         "POST /Users/AuthenticateByName",
         "POST /Library/VirtualFolders",
+        "POST /Library/Refresh",
     ]
     assert fake.library["paths"] == media_server.LIBRARY_MOUNT
     # the first two polls saw every track, but a scan that still ran

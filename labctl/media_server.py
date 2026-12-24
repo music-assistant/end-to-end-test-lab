@@ -69,14 +69,12 @@ class Jellyfin:
         await self._request(
             "POST",
             "/Library/VirtualFolders",
-            params={
-                "name": "Music",
-                "collectionType": "music",
-                "paths": LIBRARY_MOUNT,
-                "refreshLibrary": "true",
-            },
+            params={"name": "Music", "collectionType": "music", "paths": LIBRARY_MOUNT},
             json={},
         )
+        # completing the setup starts a scan, and while one runs Jellyfin drops the scan
+        # `refreshLibrary` asks for; this request replaces the running one
+        await self._request("POST", "/Library/Refresh")
         await self._wait_scanned(track_count)
 
     async def version(self) -> str:
