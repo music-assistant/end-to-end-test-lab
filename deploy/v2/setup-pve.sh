@@ -2,6 +2,9 @@
 # Prepare a fresh Proxmox VE 9 host for lab v2: no-subscription repos, the shared lab volume and
 # a Debian template. The host's network is set up beforehand, and its bench config BENCH names the
 # bridge on the lab network and the lab's addresses (see docs/lab-v2.md).
+# LAB_CACHE_GB adds the sessions' build cache, a volume of that many GB; running this again on a set
+# up host adds it there. Sessions mount it with this version's lab-session helper, which
+# setup-lab-control.sh installs.
 set -euo pipefail
 
 BENCH=/etc/lab/bench.env
@@ -28,6 +31,22 @@ apt-get update -q >/dev/null
 # shared lab volume for lab-control and the sessions, owned by `lab` (uid 1000) as unprivileged
 # containers map it
 install -d -o 101000 -g 101000 /srv/lab
+
+# the build cache lab-session gives every session, a thin volume in local-lvm (pve/data) so builds
+# cannot fill the root filesystem that holds /srv/lab
+if [ -n "${LAB_CACHE_GB:-}" ]; then
+  if ! lvs pve/lab-cache >/dev/null 2>&1; then
+    lvcreate -q -V "${LAB_CACHE_GB}G" -T pve/data -n lab-cache
+    mkfs.ext4 -q -L lab-cache /dev/pve/lab-cache
+  fi
+  grep -q ' /srv/lab-cache ' /etc/fstab \
+    || echo '/dev/pve/lab-cache /srv/lab-cache ext4 defaults,nofail 0 2' >> /etc/fstab
+  systemctl daemon-reload
+  # the mount point stays root's, so a volume that did not mount is no cache a session can fill
+  install -d /srv/lab-cache
+  mountpoint -q /srv/lab-cache || mount /srv/lab-cache
+  chown 101000:101000 /srv/lab-cache
+fi
 
 # Debian 13 container template
 pveam update >/dev/null

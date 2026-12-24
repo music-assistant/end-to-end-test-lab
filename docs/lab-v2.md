@@ -108,6 +108,11 @@ stay out of it: each session runs its own Docker daemon, and daemons cannot shar
 the template brings the images pre-pulled. Everything else goes with the container. A session works
 in its own checkout of the lab repo, in `/opt/lab`.
 
+A bench can also have a build cache, `/srv/lab-cache` on the host, which every session mounts at that
+same path: toolchains and builds that would take long to fetch again, such as ESPHome's for firmware
+builds ([runbook](runbook.md#firmware)). It is a volume of its own, so a build that fills it cannot
+fill the root filesystem `/srv/lab` sits on.
+
 A new `session-template` is built every night, with OS updates and pre-pulled images. New sessions
 start from the newest version. On LVM-thin a linked clone does not depend on its template, so the
 older version goes right away and running sessions keep their containers.
@@ -140,8 +145,8 @@ the session, and the container gone at its end.
 
 `deploy/v2/` holds the scripts that set up a bench:
 
-- `setup-pve.sh`: a check of the host against its bench config, then repos, the shared volume and
-  the Debian template;
+- `setup-pve.sh`: a check of the host against its bench config, then repos, the shared volume, with
+  `LAB_CACHE_GB` the build cache, and the Debian template;
 - `setup-lab-control.sh`: `lab-control` with `labd`, the scheduler, the SSH CA, the jump host, the
   tunnel connector and `lab-esphome`, which keeps the bench's ESPHome devices connected; on the
   host, the `lab-session` helper and the nightly timers of the session and HAOS templates;
@@ -241,8 +246,8 @@ The lab hands out sessions, and the requester's agent does the work.
    pushes that to the client. The certificate opens only this session's container, through
    `lab-control` as the jump host.
    - The container comes from the host's `lab-session` helper: a linked clone of the newest
-     `session-template`, with its own address, the shared volume, and the session's lease id
-     (`LAB_SESSION`). It is ready in about 10 seconds.
+     `session-template`, with its own address, the shared volume, the build cache if the bench has
+     one, and the session's lease id (`LAB_SESSION`). It is ready in about 10 seconds.
    - The helper runs as root on the host, as the only command the scheduler's SSH key may run.
      Proxmox lets only root give a container the shared volume, and it does not clone that mount.
    - Before the container, the helper clones a HAOS VM for each `haos:<n>` the session holds.

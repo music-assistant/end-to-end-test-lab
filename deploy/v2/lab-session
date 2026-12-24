@@ -5,7 +5,8 @@
 # Usage: lab-session create <n> <lease> [name ...] | destroy <n> | haos create <n> <lease> |
 #   haos destroy <n> | list
 # Session n is container 200+n, a linked clone of the newest session template, on the lab network
-# that the bench config BENCH describes, at the n-th address from LAB_SESSION_START.
+# that the bench config BENCH describes, at the n-th address from LAB_SESSION_START, with the shared
+# volume /srv/lab and, on a bench that has one, the build cache BUILD_CACHE, each at its host path.
 # `create` gives the container the hardware the bench owner maps each resource name (`audio`,
 # `device:<id>`) to in DEVICES, one `<name> <path>` per line and as many lines as the name has
 # hardware: a sound card's /dev/snd/by-id or /dev/snd/by-path link brings all of that card's device
@@ -28,6 +29,8 @@ MAX_SESSIONS=16
 MAX_HAOS=16
 BENCH=/etc/lab/bench.env
 DEVICES=/etc/lab/devices
+# toolchains and builds that outlive a session, such as ESPHome's; setup-pve.sh makes it
+BUILD_CACHE=/srv/lab-cache
 QEMU_CONFS=/etc/pve/qemu-server
 # the VM ids of HAOS templates, below the session templates' container ids from 1000
 HAOS_TEMPLATE_FIRST=900
@@ -229,6 +232,13 @@ device_node() {
   node=$(readlink -e "$1") && [ -c "$node" ] && echo "$node"
 }
 
+# Set `mounts` to the `pct set` options of a session's volumes: the shared volume, and the build
+# cache when the bench has one, each at its host path.
+session_mounts() {
+  mounts=(--mp0 "/srv/lab,mp=/srv/lab")
+  [ ! -d "$BUILD_CACHE" ] || mounts+=(--mp1 "$BUILD_CACHE,mp=$BUILD_CACHE")
+}
+
 # the tests source this file for its functions
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
@@ -268,9 +278,10 @@ case "$cmd" in
     trap 'pct stop "$ctid" >/dev/null 2>&1; pct destroy "$ctid" --purge >/dev/null 2>&1' ERR
     passthrough=()
     for i in "${!devices[@]}"; do passthrough+=("--dev$i" "${devices[$i]}"); done
+    session_mounts
     # a template cannot carry the shared volume: Proxmox does not clone bind mounts
-    pct set "$ctid" --net0 "$net" "${passthrough[@]}" \
-      --mp0 /srv/lab,mp=/srv/lab --tags lab-v2,session-clone --onboot 0 >/dev/null
+    pct set "$ctid" --net0 "$net" "${passthrough[@]}" "${mounts[@]}" \
+      --tags lab-v2,session-clone --onboot 0 >/dev/null
     pct start "$ctid" >/dev/null
     # once the boot is done (sshd starting meanwhile fails on host keys being swapped): the
     # session's lease for labd, its address for account set logins, the network of its device runs
