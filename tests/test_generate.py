@@ -1,15 +1,19 @@
 """Tone library generator: one complete library per version, published in one step."""
 
+import struct
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
 import pytest
+from mutagen.flac import FLAC
 
 from labctl.analyze import Manifest, Track
-from labctl.config import tones_version
+from labctl.config import media_version, tones_version
+from labctl.media_library import MediaLibrary
 from tones import generate as tones
+from tones import media
 
 MANIFEST = Manifest.load(tones.MANIFEST)
 
@@ -91,3 +95,43 @@ def test_other_library_is_left_alone(tmp_path: Path, encoded: dict[str, int]) ->
         tones.generate(out)
     assert [path.name for path in out.iterdir()] == [tones.VERSION_FILE]
     assert [path.name for path in tmp_path.iterdir()] == [out.name]
+
+
+def test_media_library_carries_its_tags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every media track is written once, tagged with its disc and its own MusicBrainz ids."""
+
+    def encode(signal: npt.NDArray[np.float64], track: Track, dest: Path) -> None:
+        # the smallest FLAC mutagen opens: only a stream info block
+        info = struct.pack(">HH", 4096, 4096) + bytes(6)
+        info += ((48000 << 44) | (1 << 41) | (15 << 36) | len(signal)).to_bytes(8) + bytes(16)
+        dest.write_bytes(b"fLaC" + b"\x80" + len(info).to_bytes(3) + info)
+
+    monkeypatch.setattr(media, "encode", encode)
+    out = tmp_path / "media"
+    assert media.generate(out)
+    assert not media.generate(out)
+    library = MediaLibrary.load(media.MEDIA)
+    paths = [album.path(track) for album in library.albums for track in album.tracks]
+    assert len(set(paths)) == len(library.tracks)
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*.flac")} == set(paths)
+    assert (out / tones.VERSION_FILE).read_text() == f"{media_version()}\n"
+
+    goldberg, netbloc, plain = library.albums
+    tags = FLAC(out / goldberg.path(goldberg.tracks[16]))
+    assert (tags["discnumber"], tags["tracknumber"], tags["disctotal"]) == (["2"], ["1"], ["2"])
+    assert tags["musicbrainz_trackid"] == [goldberg.tracks[16].recording_id]
+    assert tags["musicbrainz_releasetrackid"] == [goldberg.tracks[16].track_id]
+    # a track credited to two artists keeps both ids
+    assert len(FLAC(out / netbloc.path(netbloc.tracks[1]))["musicbrainz_artistid"]) == 2
+    without_ids = FLAC(out / plain.path(plain.tracks[0]))
+    assert not [key for key in without_ids if key.startswith("musicbrainz")]
+
+
+def test_media_library_can_tell_its_ids_apart() -> None:
+    """No recording id is also a release track id, so a check sees which of the two it got."""
+    library = MediaLibrary.load(media.MEDIA)
+    recordings = {track.recording_id for track in library.tracks if track.recording_id}
+    releases = {track.track_id for track in library.tracks if track.track_id}
+    assert len(recordings) == len(releases) == 44
+    assert not recordings & releases
+    assert {track.tone for track in library.tracks} <= {tone.id for tone in MANIFEST.tracks}
