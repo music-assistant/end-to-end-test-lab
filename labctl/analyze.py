@@ -333,10 +333,14 @@ class Capture:
 
         None when no such window was captured.
         """
+        levels = self.levels(t0, t1, kind)
+        return float(np.median(levels)) if levels else None
+
+    def levels(self, t0: float, t1: float, kind: str | None = None) -> list[float]:
+        """Return the level in dBFS of each window inside [t0, t1], only `kind` if given."""
         first = max(math.ceil((t0 - self.start) * self.rate / WINDOW), 0)
         last = math.floor((t1 - self.start) * self.rate / WINDOW)
-        levels = [w.level for w in self._windows(WINDOW, first, last) if kind in (None, w.kind)]
-        return float(np.median(levels)) if levels else None
+        return [w.level for w in self._windows(WINDOW, first, last) if kind in (None, w.kind)]
 
     def _time(self, sample: int) -> float:
         """Wall-clock time of a sample index."""

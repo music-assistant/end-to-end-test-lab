@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
 from music_assistant_models.enums import PlayerType
 
-from labctl.analyze import SILENCE_DB, WINDOW
+from labctl.analyze import SILENCE_DB
 from scenarios.checks.context import check
 from scenarios.checks.queue import HEARD_TIMEOUT_S, POLL_S, describe, play, stop
 from scenarios.helpers import until
@@ -75,7 +75,7 @@ async def multi_channel_set_plays(ctx: CheckContext) -> None:
             assert tones is not None, f"{SURROUND_TONE} is no surround track"
             levels = {
                 f"{role} {side}": {
-                    channel: tone_level(ctx.capture(role, t0, output), freq_hz, t0, t1)
+                    channel: tone_levels(ctx.capture(role, t0, output), freq_hz, t0, t1)
                     for channel, freq_hz in tones.items()
                 }
                 for role in SPEAKERS
@@ -98,9 +98,9 @@ async def multi_channel_set_plays(ctx: CheckContext) -> None:
             for output in range(2):
                 _assert_tone(ctx, FRONT, output, STEREO_TONE, t0, t1)
                 for role in SPEAKERS.keys() - {FRONT}:
-                    level = ctx.capture(role, t0, output).level(t0, t1)
-                    assert level is not None and level < SILENCE_DB, (
-                        f"{role} plays stereo music at {level} dBFS on output {output}"
+                    sound = off_silence(ctx.capture(role, t0, output), t0, t1)
+                    assert sound is None, (
+                        f"{role} should be silent on output {output} in stereo music, heard {sound}"
                     )
     finally:
         await stop(ctx, set_id)
@@ -123,24 +123,29 @@ async def multi_channel_set_plays(ctx: CheckContext) -> None:
         await asyncio.gather(*(stop(ctx, alone[role]) for role in ALONE_TONES))
 
 
-def tone_level(capture: Capture, freq_hz: float, t0: float, t1: float) -> float:
-    """Return the median level in dBFS of a frequency over [t0, t1], also of one not played."""
-    levels = [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
-    assert levels, f"{capture.role} has no capture over {t1 - t0:.1f} s"
-    return float(np.median(levels))
+def tone_levels(capture: Capture, freq_hz: float, t0: float, t1: float) -> list[float]:
+    """Return the level in dBFS of a frequency in each window of [t0, t1], also of one not played.
+
+    Fails when the capture ends in the span.
+    """
+    assert capture.end >= t1, f"{capture.role} is captured for {capture.end - t0:.1f} s only"
+    return [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
 
 
-def misplaced(levels: Mapping[str, Mapping[str, float]], expected: Mapping[str, str]) -> list[str]:
+def misplaced(
+    levels: Mapping[str, Mapping[str, Sequence[float]]], expected: Mapping[str, str]
+) -> list[str]:
     """Return what is wrong per output: its own channel's tone not at its level, or another's heard.
 
-    `levels` holds the level in dBFS of every channel's tone by output, `expected` the channel an
-    output plays.
+    One window is enough for either. `levels` holds the levels in dBFS of every channel's tone, a
+    window each, by output, `expected` the channel an output plays.
     """
     wrong: list[str] = []
     for output, channel in expected.items():
-        others = [c for c, db in levels[output].items() if c != channel and db > SILENCE_DB]
+        others = [c for c, dbs in levels[output].items() if c != channel and max(dbs) > SILENCE_DB]
         level = TONE_DB + (LFE_GAIN_DB if channel == "lfe" else 0.0)
-        if abs(levels[output][channel] - level) > TONE_TOLERANCE_DB or others:
+        steady = all(abs(db - level) <= TONE_TOLERANCE_DB for db in levels[output][channel])
+        if not steady or others:
             heard = _describe(levels[output])
             wrong.append(f"{output} should play only {channel} at {level:.1f}: {heard}")
     return wrong
@@ -158,18 +163,36 @@ def off_tone(capture: Capture, tone_id: str, t0: float, t1: float) -> str | None
         if seg.t1 > t0 and seg.t0 < t1
     ]
     levels = [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
-    # the last window of a capture that ends in the span is not whole
-    reached = bool(heard) and heard[-1].t1 >= t1 - WINDOW / capture.rate
     steady = all(abs(level - TONE_DB) <= TONE_TOLERANCE_DB for level in levels)
-    if [seg.kind for seg in heard] == [tone_id] and reached and steady:
+    if [seg.kind for seg in heard] == [tone_id] and capture.end >= t1 and steady:
         return None
     at = f", {tone_id} at {min(levels):.1f} to {max(levels):.1f} dBFS" if levels else ""
     return f"{describe(heard, t0) or 'nothing'} of {t1 - t0:.1f} s{at}"
 
 
-def _describe(levels: Mapping[str, float]) -> str:
-    """Levels as `front_left -12.0, front_right -140.2`, in dBFS."""
-    return ", ".join(f"{channel} {level:.1f}" for channel, level in levels.items())
+def off_silence(capture: Capture, t0: float, t1: float) -> str | None:
+    """Return what a capture holds over [t0, t1] when not every window of it is silent."""
+    if capture.end < t1:
+        return f"a capture of {capture.end - t0:.1f} s only"
+    levels = capture.levels(t0, t1)
+    loud = sum(level > SILENCE_DB for level in levels)
+    if not loud:
+        return None
+    return f"sound in {loud} of {len(levels)} windows, up to {max(levels):.1f} dBFS"
+
+
+def _describe(levels: Mapping[str, Sequence[float]]) -> str:
+    """Median levels as `front_left -12.0, front_right -140.2`, in dBFS.
+
+    A tone that is heard and not steady has its range too: `lfe -8.0 (-200.0 to -8.0)`.
+    """
+    described: list[str] = []
+    for channel, dbs in levels.items():
+        low, high = min(dbs), max(dbs)
+        moves = high > SILENCE_DB and high - low > TONE_TOLERANCE_DB
+        spread = f" ({low:.1f} to {high:.1f})" if moves else ""
+        described.append(f"{channel} {np.median(dbs):.1f}{spread}")
+    return ", ".join(described)
 
 
 def _assert_tone(
