@@ -1,8 +1,8 @@
 [Unit]
-Description=Twice daily check for a new Soloist build
+Description=Daily check for a new Soloist build
 
 [Timer]
-OnCalendar=*-*-* 07,19:00:00
+OnCalendar=*-*-* 07:00:00
 Persistent=true
 
 [Install]
