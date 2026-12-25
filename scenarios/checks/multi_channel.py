@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 from music_assistant_models.enums import PlayerType
 
-from labctl.analyze import SILENCE_DB
+from labctl.analyze import SILENCE_DB, WINDOW
 from scenarios.checks.context import check
-from scenarios.checks.queue import HEARD_TIMEOUT_S, POLL_S, play, stop
+from scenarios.checks.queue import HEARD_TIMEOUT_S, POLL_S, describe, play, stop
 from scenarios.helpers import until
 
 if TYPE_CHECKING:
@@ -146,6 +146,27 @@ def misplaced(levels: Mapping[str, Mapping[str, float]], expected: Mapping[str, 
     return wrong
 
 
+def off_tone(capture: Capture, tone_id: str, t0: float, t1: float) -> str | None:
+    """Return what a capture holds over [t0, t1] when that is not the tone at its level throughout.
+
+    None when every window of the span holds only the tone, at its level.
+    """
+    freq_hz = next(tone.freq_hz for tone in capture.manifest.tracks if tone.id == tone_id)
+    heard = [
+        seg._replace(t0=max(seg.t0, t0), t1=min(seg.t1, t1))
+        for seg in capture.timeline()
+        if seg.t1 > t0 and seg.t0 < t1
+    ]
+    levels = [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
+    # the last window of a capture that ends in the span is not whole
+    reached = bool(heard) and heard[-1].t1 >= t1 - WINDOW / capture.rate
+    steady = all(abs(level - TONE_DB) <= TONE_TOLERANCE_DB for level in levels)
+    if [seg.kind for seg in heard] == [tone_id] and reached and steady:
+        return None
+    at = f", {tone_id} at {min(levels):.1f} to {max(levels):.1f} dBFS" if levels else ""
+    return f"{describe(heard, t0) or 'nothing'} of {t1 - t0:.1f} s{at}"
+
+
 def _describe(levels: Mapping[str, float]) -> str:
     """Levels as `front_left -12.0, front_right -140.2`, in dBFS."""
     return ", ".join(f"{channel} {level:.1f}" for channel, level in levels.items())
@@ -154,11 +175,9 @@ def _describe(levels: Mapping[str, float]) -> str:
 def _assert_tone(
     ctx: CheckContext, role: str, output: int, tone_id: str, t0: float, t1: float
 ) -> None:
-    """Fail unless an output of a speaker plays the tone at its own level over [t0, t1]."""
-    level = ctx.capture(role, t0, output).level(t0, t1, tone_id)
-    assert level is not None and abs(level - TONE_DB) <= TONE_TOLERANCE_DB, (
-        f"{role} plays {tone_id} at {level} dBFS on output {output}"
-    )
+    """Fail unless an output of a speaker plays the tone at its level over all of [t0, t1]."""
+    heard = off_tone(ctx.capture(role, t0, output), tone_id, t0, t1)
+    assert heard is None, f"{role} should play {tone_id} on output {output}, heard {heard}"
 
 
 async def _listen(ctx: CheckContext, role: str, started: float) -> tuple[float, float]:
