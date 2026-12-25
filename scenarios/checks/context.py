@@ -19,8 +19,13 @@ if TYPE_CHECKING:
 class CaptureLoader(Protocol):
     """Loads a role's capture as written so far, from the test's start or from `since`."""
 
-    def __call__(self, role: str, since: float | None = None) -> Capture:
-        """Return the capture; pass `since` when polling, so each read stays short."""
+    def __call__(
+        self, role: str, since: float | None = None, channel: int | None = None
+    ) -> Capture:
+        """Return the capture; pass `since` when polling, so each read stays short.
+
+        `channel` (0 is left) picks one channel of it, else it is the mix of all of them.
+        """
         ...
 
 

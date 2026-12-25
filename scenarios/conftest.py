@@ -265,13 +265,13 @@ def capture(
     started = time.time()
     recorded: set[str] = set()
 
-    def load(role: str, since: float | None = None) -> Capture:
+    def load(role: str, since: float | None = None, channel: int | None = None) -> Capture:
         # lab run keeps the captures of the roles a failed test used
         if role not in recorded:
             recorded.add(role)
             record_property("role", role)
         start = started if since is None else since
-        return Capture.load(run.captures_dir, role, tones, since=start)
+        return Capture.load(run.captures_dir, role, tones, since=start, channel=channel)
 
     return load
 

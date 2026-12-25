@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,7 @@ def generate(out: Path) -> bool:
         for track in manifest.tracks:
             dest = build / track.path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            encode(synthesize(track, manifest.chirp, track.rate_hz), track, dest)
+            encode(synthesize_channels(track, manifest.chirp, track.rate_hz), track, dest)
 
     return publish(out, tones_version(MANIFEST.parents[1]), write)
 
@@ -88,9 +89,22 @@ def synthesize(track: Track, chirp: Chirp, rate: int = RATE) -> npt.NDArray[np.f
     return result
 
 
+def synthesize_channels(track: Track, chirp: Chirp, rate: int = RATE) -> npt.NDArray[np.float64]:
+    """Return the track as `encode` takes it: mono, or a surround track's frames by channel."""
+    if track.channel_freqs_hz is None:
+        return synthesize(track, chirp, rate)
+    tones = [replace(track, freq_hz=freq) for freq in track.channel_freqs_hz.values()]
+    return np.stack([synthesize(tone, chirp, rate) for tone in tones], axis=1)
+
+
 def encode(signal: npt.NDArray[np.float64], track: Track, dest: Path) -> None:
-    """Encode a mono signal as tagged stereo FLAC through the ffmpeg CLI."""
-    pcm = np.repeat(np.round(signal * 32767).astype("<i2"), 2).tobytes()
+    """Encode a signal as tagged FLAC through the ffmpeg CLI.
+
+    A mono signal goes on both channels of a stereo file; frames by channel keep their channels,
+    six of them as 5.1.
+    """
+    frames = np.repeat(signal[:, np.newaxis], 2, axis=1) if signal.ndim == 1 else signal
+    pcm = np.round(frames * 32767).astype("<i2").tobytes()
     tags = {
         "title": track.title,
         "artist": track.artist,
@@ -100,7 +114,8 @@ def encode(signal: npt.NDArray[np.float64], track: Track, dest: Path) -> None:
         "date": track.date,
     }
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-    cmd += ["-f", "s16le", "-ar", str(track.rate_hz), "-ac", "2", "-i", "pipe:0"]
+    cmd += ["-f", "s16le", "-ar", str(track.rate_hz), "-ac", str(frames.shape[1])]
+    cmd += ["-i", "pipe:0"]
     for key, value in tags.items():
         cmd += ["-metadata", f"{key}={value}"]
     cmd += ["-c:a", "flac", str(dest)]

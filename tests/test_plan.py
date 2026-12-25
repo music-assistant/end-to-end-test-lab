@@ -88,7 +88,7 @@ def test_all() -> None:
     """Everything marked gate but the opt-in areas, on every area's roles plus one of each kind."""
     [spec] = specs(all_areas=True, keep=True)
     assert (spec.purpose, spec.rerun) == ("all dev keep", True)
-    assert spec.marker == "gate and not (area_frontend)"
+    assert spec.marker == "gate and not (area_frontend or area_multi_channel)"
     assert spec.areas == ("core", "queue", "streams", "players", "bridge", "library", "tags")
     assert set(spec.roles) >= set(ALL_KINDS)
 
@@ -195,7 +195,7 @@ def test_keep_one_protocol() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 11)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 12)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )

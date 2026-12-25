@@ -69,6 +69,16 @@ def test_load_since_matches_full_load(tmp_path: Path) -> None:
     assert [s.kind for s in tail.timeline()] == ["a1t2", "silence"]
 
 
+def test_one_channel_of_a_capture(tmp_path: Path) -> None:
+    """A capture holds the mix of its channels, or the one channel it is loaded for."""
+    _write(tmp_path, "p", [(0.0, np.stack([_tone("a1t1", 3.0), _tone("a1t2", 3.0)], axis=1))], 3.0)
+    kinds = [
+        max(Capture.load(tmp_path, "p", MANIFEST, channel=c).timeline(), key=lambda s: s.duration)
+        for c in (None, 0, 1)
+    ]
+    assert [segment.kind for segment in kinds] == ["mixed", "a1t1", "a1t2"]
+
+
 def test_first_sound_skips_written_silence(tmp_path: Path) -> None:
     """Silence an idle player writes is not sound; the first sound after `since` is."""
     _write(tmp_path, "p", [(0.0, np.zeros(48000)), (1.0, _tone("a1t1", 2.0))], total_s=4.0)
@@ -342,12 +352,16 @@ def _write(
     total_s: float,
     rate: int = 48000,
 ) -> None:
-    """Write the pacer's three capture files, stamping 50 ms writes at each piece's offset."""
+    """Write the pacer's three capture files, stamping 50 ms writes at each piece's offset.
+
+    A mono piece goes on both channels, frames by channel keep theirs.
+    """
     chunk = rate // 20
     pcm = bytearray()
     stamps = []
     for start_s, signal in pieces:
-        frames = np.repeat(np.round(signal * 32767).astype("<i2"), 2).tobytes()
+        stereo = signal if signal.ndim == 2 else np.repeat(signal[:, np.newaxis], 2, axis=1)
+        frames = np.round(stereo * 32767).astype("<i2").tobytes()
         for i in range(0, len(frames), chunk * 4):
             data = frames[i : i + chunk * 4]
             wall_ns = BASE_NS + round((start_s + i / 4 / rate) * 1e9)
