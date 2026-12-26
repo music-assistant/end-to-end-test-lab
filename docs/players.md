@@ -40,6 +40,13 @@ builtin `sendspin`, nothing to set up; the client is auto-trusted through unpair
 player has no volume control, so bootstrap skips it. The provider allows legacy clients by
 default, which leaves the player without enqueue: its only playback method is the flow stream.
 
+The client takes 48 kHz 16-bit stereo and the capture keeps the two channels apart:
+`Capture.load(..., channel=0)` reads the left one, without `channel` it reads the mix. As a speaker of
+a multi-channel player it can so hold two channels, which the server sends in the order they
+are listed when the set is made, the first on the left. The
+`multi_channel` area plays `a6t1` on such a player, a 5.1 file with a tone of its own per channel
+(`channel_freqs_hz` in `tones/manifest.json`).
+
 ## airplay
 
 Image `mikebrady/shairport-sync:latest` (5.6.2, AirPlay 2 build, `[images] shairport` in

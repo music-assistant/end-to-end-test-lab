@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -72,6 +73,9 @@ class Track:
     duration_s: float
     # sample rate of the generated file; players and captures still run at 48 kHz
     rate_hz: int = 48000
+    # the tone of every channel of a surround track, in the order of the file, by the server's
+    # channel name; `freq_hz` is the first channel's. None for a tone on both stereo channels
+    channel_freqs_hz: Mapping[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,10 @@ def chirp_template(chirp: Chirp, rate: int) -> npt.NDArray[np.float64]:
 
 @dataclass
 class Capture:
-    """Mono audio of one player on a wall-clock time axis, with unwritten time as silence."""
+    """Audio of one player on a wall-clock time axis, with unwritten time as silence.
+
+    Mono: the mix of the player's channels, or the one channel it was loaded for.
+    """
 
     role: str
     rate: int
@@ -159,12 +166,18 @@ class Capture:
 
     @classmethod
     def load(
-        cls, captures_dir: Path, role: str, manifest: Manifest, since: float | None = None
+        cls,
+        captures_dir: Path,
+        role: str,
+        manifest: Manifest,
+        since: float | None = None,
+        channel: int | None = None,
     ) -> Capture:
         """Load `<role>.pcm/.stamps/.json`, reading only what the pacer has written so far.
 
         With `since` (wall-clock seconds) only the audio from about then on is loaded, which
         keeps a read cheap late in a long run; windows classify exactly as in a full load.
+        With `channel` (0 is left) the capture holds that channel, else the mix of all of them.
         """
         meta = json.loads((captures_dir / f"{role}.json").read_text())
         rate = int(meta["sample_rate"])
@@ -193,7 +206,8 @@ class Capture:
             fh.seek(read_from * frame_bytes)
             raw = fh.read((frames_total - read_from) * frame_bytes)
         frames = np.frombuffer(raw, dtype="<i2").reshape(-1, channels)
-        mono = (frames.mean(axis=1) / 32768.0).astype(np.float32)
+        picked = frames.mean(axis=1) if channel is None else frames[:, channel]
+        mono = (picked / 32768.0).astype(np.float32)
 
         ended_ns = meta.get("ended_wall_ns")
         stop_ns = time.time_ns() if ended_ns is None else int(ended_ns)
@@ -305,7 +319,9 @@ class Capture:
         # the bins either side catch a frequency a sample clock moved off its bin
         level = spectrum[:, k - 1 : k + 2].max(axis=1)
         width = round(NARROWBAND_HZ / bin_hz)
-        around = np.r_[k - width : k - MAIN_LOBE_BINS, k + MAIN_LOBE_BINS + 1 : k + width + 1]
+        around = np.r_[
+            max(k - width, 0) : max(k - MAIN_LOBE_BINS, 0), k + MAIN_LOBE_BINS + 1 : k + width + 1
+        ]
         floor = np.median(spectrum[:, around], axis=1)
         return [
             Narrowband(self._time(i * WINDOW), _db(float(level[i])), _db(float(floor[i])))
@@ -317,10 +333,14 @@ class Capture:
 
         None when no such window was captured.
         """
+        levels = self.levels(t0, t1, kind)
+        return float(np.median(levels)) if levels else None
+
+    def levels(self, t0: float, t1: float, kind: str | None = None) -> list[float]:
+        """Return the level in dBFS of each window inside [t0, t1], only `kind` if given."""
         first = max(math.ceil((t0 - self.start) * self.rate / WINDOW), 0)
         last = math.floor((t1 - self.start) * self.rate / WINDOW)
-        levels = [w.level for w in self._windows(WINDOW, first, last) if kind in (None, w.kind)]
-        return float(np.median(levels)) if levels else None
+        return [w.level for w in self._windows(WINDOW, first, last) if kind in (None, w.kind)]
 
     def _time(self, sample: int) -> float:
         """Wall-clock time of a sample index."""

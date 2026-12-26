@@ -183,6 +183,25 @@
       "path": "Lab Artist Five/Tone Album Five/04 - Tone A5T4.flac",
       "freq_hz": 2214.84375,
       "duration_s": 10.0
+    },
+    {
+      "id": "a6t1",
+      "artist": "Lab Artist Six",
+      "album": "Tone Album Six",
+      "title": "Tone A6T1",
+      "track": 1,
+      "date": "2024",
+      "path": "Lab Artist Six/Tone Album Six/01 - Tone A6T1.flac",
+      "freq_hz": 2320.3125,
+      "duration_s": 25.0,
+      "channel_freqs_hz": {
+        "front_left": 2320.3125,
+        "front_right": 2414.0625,
+        "front_center": 2507.8125,
+        "lfe": 46.875,
+        "side_left": 2601.5625,
+        "side_right": 2695.3125
+      }
     }
   ]
 }

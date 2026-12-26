@@ -44,6 +44,17 @@ def test_library_holds_every_track_and_its_version(tmp_path: Path, encoded: dict
     assert [path.name for path in tmp_path.iterdir()] == [out.name]
 
 
+def test_surround_track_has_a_tone_per_channel() -> None:
+    """Every channel of a surround track holds its own tone; other tracks are mono signals."""
+    surround = next(track for track in MANIFEST.tracks if track.channel_freqs_hz)
+    assert surround.channel_freqs_hz is not None
+    signal = tones.synthesize_channels(surround, MANIFEST.chirp)
+    # the last second before the closing marker, so a bin is 1 Hz wide
+    spectrum = np.abs(np.fft.rfft(signal[-2 * tones.RATE : -tones.RATE], axis=0))
+    assert spectrum.argmax(axis=0) == pytest.approx([*surround.channel_freqs_hz.values()], abs=1.0)
+    assert tones.synthesize_channels(MANIFEST.tracks[0], MANIFEST.chirp).ndim == 1
+
+
 def test_published_version_is_kept(tmp_path: Path, encoded: dict[str, int]) -> None:
     """A library that already holds this version is not generated again."""
     out = tmp_path / "library"

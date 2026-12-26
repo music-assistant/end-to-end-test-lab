@@ -47,7 +47,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
   - a media server: `jellyfin` or `plex`, see [Media servers](#media-servers).
   - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one, over every protocol the device speaks; `<id>:<domain>` (`wiim-1:airplay`) or `devices:<domain>` takes one protocol. See Hardware.
-- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `frontend`, see [Frontend area](#frontend-area)).
+- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `multi_channel` and `frontend`, see [Frontend area](#frontend-area)).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
 - `--on-demand` adds the on-demand bench scenarios to the device runs. They do what a run must not do unasked, such as cutting a device's power, so other runs leave them out; pick them with `-k`. See Apple setups.
@@ -57,11 +57,11 @@ The flags pick what runs:
 
 - `--areas <a>,<b>`: a gate with `-m "gate and (area_core or area_<a> ...)"`, `core` always included. The roles are the union of the areas' roles, or the listed player providers plus `slim-1` for `core`, so `core` never skips. Listed player providers also add their journeys, `or provider_<domain>`, since most areas run on fixed roles and would leave the listed players idle. A narrowed `players`, `bridge` or `frontend` gate still boots that area's roles: the `players` and `bridge` journeys run on `slim-1` with the others as partners, and the browser switches between the frontend area's two players.
 - Player providers without `--areas`, `--all` or `--deep`: a gate over `core` and each provider's journey, `-m "gate and (area_core or provider_<domain> ...)"`, on the listed players plus `slim-1` for `core`.
-- `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend)"`: every other area and every journey, on those areas' roles plus one player of each kind.
+- `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend or area_multi_channel)"`: every other area and every journey, on those areas' roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
 - Media servers: one run per server (`-m media`) under its own lease, on the first listed player provider or `sendspin-1`, rerun once like a gate, see [Media servers](#media-servers).
 - Devices: one bench run per protocol, see Hardware.
-- `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim, snap and sendspin, and `cast-1` for the live source release) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
+- `--deep`: the daily deep run: one run with `-m deep` on every deep role (`DEEP_ROLES`, two of slim and snap, three of sendspin, and `cast-1` for the live source release) or the listed player providers, then one music run per frozen account set in name order, each on `sendspin-1` under its own lease. A music run that collects nothing (5) counts as 0.
 - Nothing of the above: a smoke run, `-m smoke`, no rerun.
 
 With a music provider in the list the players are only its stage: `--providers squeezelite,spotify` runs Spotify on `slim-1`, no squeezelite gate. `--areas`, `--all` and `--deep` exclude each other, `--deep` refuses `--keep`, `--deep` and `--all` take no music providers, media servers or devices, `--areas` takes no devices, devices go only with `sendspin` players, `--keep` with devices takes one protocol, and `--on-demand` needs devices. `--frontend` goes with every mode, and every run of the command serves the same build. Several runs exit with the worst exit code; each prints its own id.
@@ -178,7 +178,7 @@ Each run, a gate's rerun too, gets its own copy of the build in its run dir, `fr
 
 ### Frontend area
 
-`--areas frontend` runs browser tests of the frontend the run's server serves: Playwright drives a headless Chromium in the tests container. The area is opt-in: `--all` and `--deep` leave it out (`--all` collects `-m "gate and not (area_frontend)"`) until it has run green often enough to join the nightly runs. As in every gate, `core` runs too and a failed test is rerun once.
+`--areas frontend` runs browser tests of the frontend the run's server serves: Playwright drives a headless Chromium in the tests container. The area is opt-in: `--all` and `--deep` leave it out (`--all` collects `-m "gate and not (area_frontend or area_multi_channel)"`) until it has run green often enough to join the nightly runs. As in every gate, `core` runs too and a failed test is rerun once.
 
 ```
 lab run --ref dev --frontend main --areas frontend            # the frontend's main branch

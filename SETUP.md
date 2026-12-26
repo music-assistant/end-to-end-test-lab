@@ -257,7 +257,7 @@ missing or out of date, so building it here only spares the first such run the w
 run in step 8 clones the bare mirror of music-assistant/server (about 700 MB), creates the `dev`
 worktree, downloads the cliairplay binary the ref pins and pulls the base image. The lab server
 image `lab/ma:<tag>` is built by every run. The first run without an account set generates the
-tone library (16 FLAC tracks, a few seconds) into `/srv/lab/music/<version>`, where the version
+tone library (17 FLAC tracks, a few seconds) into `/srv/lab/music/<version>`, where the version
 hashes `tones/generate.py` and `tones/manifest.json`: a change to either makes a new directory,
 and runs of an older checkout keep mounting theirs.
 

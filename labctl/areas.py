@@ -17,6 +17,8 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "streams": ("slim-1", "sendspin-1", "cast-1"),
     "players": ("slim-1", "slim-2"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
+    # the speakers of a 5.1 set: the front pair, the center with the subwoofer, the surround pair
+    "multi_channel": ("sendspin-1", "sendspin-2", "sendspin-3"),
     "library": ("slim-1",),
     # no player: the tag test set only reads files
     "tags": (),
@@ -25,13 +27,14 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
 }
 # browser tests of the frontend the run's server serves, in the browser image
 FRONTEND_AREA = "frontend"
-# areas a gate runs only when --areas names them, never with --all or --deep: new areas stay out
-# of the runs everyone starts until they have proven steady
-OPT_IN_AREAS = (FRONTEND_AREA,)
+# areas a gate runs only when --areas names them, never with --all: new areas stay out of the
+# gates everyone starts until they have proven steady
+OPT_IN_AREAS = (FRONTEND_AREA, "multi_channel")
 # areas whose tests need every role of the area: the players and bridge journeys run on core's role
-# with the area's other roles as partners, and the browser selects one player after the other and
-# groups the Sendspin ones; a gate narrowed by --providers boots these areas whole
-JOURNEY_AREAS = ("players", "bridge", FRONTEND_AREA)
+# with the area's other roles as partners, a multi-channel player is made of all its speakers, and
+# the browser selects one player after the other and groups the Sendspin ones; a gate narrowed by
+# --providers boots these areas whole
+JOURNEY_AREAS = ("players", "bridge", "multi_channel", FRONTEND_AREA)
 # MA provider domain per virtual player kind; --providers takes the domain or the kind
 PLAYER_DOMAINS = {
     "sendspin": "sendspin",
@@ -59,11 +62,12 @@ SOURCE_AREAS = ("streams",)
 # device runs over these protocols boot it too: their speakers take a live source in FLAC only
 # as a live HLS stream
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
-# every role a deep run boots: the deep matrices want two of slim, snap and sendspin, and
-# `source_released` wants cast-1
+# every role a deep run boots: the deep matrices want two of slim, snap and sendspin, the
+# multi-channel player a third sendspin, and `source_released` wants cast-1
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
+    "sendspin-3",
     "airplay-1",
     "dlna-1",
     "slim-1",

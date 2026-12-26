@@ -21,6 +21,9 @@ green about 20 times. Run it for a frontend PR, `lab run --ref dev --frontend pr
 frontend`, and next to the rows' runs for a server PR that changes what the UI shows or sends,
 `lab run --ref pr/<n> --areas frontend`, which tests the frontend the PR's server pins.
 
+The `multi_channel` area is opt-in too until it has proven steady: `--all` leaves it out. The rows
+below do map to it.
+
 The live source device run is a short one on one device that speaks `chromecast`:
 `lab run --ref pr/<n> --providers <device>:chromecast -k source_released`. It checks that a stop
 releases a live source that goes out as live HLS, and that selecting it again plays
@@ -41,16 +44,17 @@ a real Cast or Sonos speaker stays the reference for that route.
 | `providers/sync_group/**`, `providers/universal_group/**`, `controllers/config/players.py` | `players` |
 | `providers/squeezelite/sendspin_bridge.py`, `providers/squeezelite/bridge_*.py` | `--providers squeezelite`, `bridge`, `players`, plus the device run |
 | `providers/snapcast/ma_stream.py` | `--providers snapcast`, `streams`, plus the device run |
-| `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams`, plus the device run |
+| `providers/sendspin/playback.py`, `providers/sendspin/sources.py` | `--providers sendspin`, `streams`, `multi_channel`, plus the device run |
 | `providers/airplay/stream.py` | `--providers airplay`, plus the device run |
 | `controllers/config/queues.py`, `controllers/player_queues/**` | `queue` |
 | `controllers/players/playback.py` | `players`, `streams`, plus the live source device run |
 | `controllers/streams/controller.py`, `controllers/streams/live_sources.py`, `controllers/streams/live_hls_stream.py`, `controllers/streams/hls_stream.py`, `controllers/streams/kept_streams.py`, `controllers/streams/delivery.py` | `streams`, plus the live source device run |
 | `controllers/streams/**`, `helpers/mp3.py`, `helpers/buffered_generator.py`, `helpers/named_pipe.py`, `providers/smart_fades/**`, `providers/loudness_analysis/**` | `streams` |
+| `controllers/players/multi_channel.py` | `players`, `multi_channel` |
 | `controllers/players/**`, `helpers/player.py`, `helpers/virtual_player.py`, `helpers/wake_on_lan.py` | `players` |
 | `helpers/tags.py`, `helpers/lyrics.py`, `providers/filesystem_local/**` | `library`, `tags` |
 | `controllers/music/**`, `controllers/metadata/**`, `controllers/config/filesystem_consolidation.py`, `helpers/mount.py`, `helpers/images.py`, `helpers/compare.py`, `helpers/external_ids.py`, `helpers/track_filter.py`, `helpers/podcast_parsers.py`, `providers/filesystem_cloud/**`, `providers/filesystem_google_drive/**`, `providers/filesystem_onedrive/**`, `providers/filesystem_yandex_disk/**`, `providers/builtin/**`, `providers/music247e/**`, `providers/sonic_analysis/**`, `providers/acoustid_lookup/**`, `providers/<name>/**` of type `metadata` or `audio_analysis` | `library` |
-| `providers/sendspin/**` | `--providers sendspin`, plus the device run |
+| `providers/sendspin/**` | `--providers sendspin`, `multi_channel`, plus the device run |
 | `providers/airplay/**` | `--providers airplay`, plus the device run |
 | `providers/dlna/**` | `--providers dlna`, plus the device run |
 | `providers/squeezelite/**` | `--providers squeezelite`, plus the device run |
@@ -74,7 +78,7 @@ lab run --ref pr/<n> --providers <player domain>   # core plus that provider's j
 lab run --ref pr/<n> --providers <music domain>    # music run on its frozen account set
 lab run --ref pr/<n> --providers jellyfin  # media run on a Jellyfin server of its own
 lab run --ref pr/<n> --providers plex      # media run on a Plex server of its own
-lab run --ref pr/<n> --all                 # every area and journey on every player kind, not frontend
+lab run --ref pr/<n> --all                 # every area and journey on every player kind, not the opt-in ones
 lab run --ref dev --frontend pr/<n> --areas frontend   # a frontend PR in a browser, opt-in
 lab summary <run id>                       # failures per area with checkpoint and issues
 lab runs --ref pr/<n>                      # the PR's runs: purpose, exit code, rerun
@@ -96,6 +100,8 @@ Examples:
 - `controllers/players/announcements.py` changed: `lab run --ref pr/<n> --areas players,streams`
 - `providers/wiim/player.py` changed: `lab run --ref pr/<n> --providers devices:wiim`; when no
   device speaks `wiim`, the PR says the lab has no coverage for it
+- `providers/sendspin/multi_channel.py` changed: `lab run --ref pr/<n> --providers sendspin`,
+  `lab run --ref pr/<n> --areas multi_channel` and the device run
 - `controllers/streams/live_hls_stream.py` changed: `lab run --ref pr/<n> --areas streams` and
   `lab run --ref pr/<n> --providers <device>:chromecast -k source_released` with one device that
   speaks `chromecast`
@@ -112,6 +118,7 @@ Every run stores Autoplay off, so a queue ends after the last item a check put i
 - `streams`: `flow_continuous`, `flow_next_skips_one`, `crossfade_overlap`, `seek_resumes`, `elapsed_tracks_pause`, `stop_after_end_position`, `short_file_plays` on slim and sendspin; `flow_crossfade_overlap`, `radio_start_latency`, `radio_icy_plays`, `radio_hls_plays`, `radio_403_rejected` and `source_plays` (with the Sendspin audio source `source-1`) on slim only; `source_released` (`source-1` as live HLS) on `cast-1`. Sendspin plays every queue as one flow stream, so its `crossfade_overlap` already is the flow crossfade.
 - `players`: group, announce, volume and pause checks on `slim-1` and `slim-2`.
 - `bridge`: `bridge_output_listed`, `mixed_group_plays_in_sync`, `bridge_member_joins_and_leaves`, `mixed_group_stops_and_ends` on `slim-1` grouped with `sendspin-1`, and `squeezelite_group_plays_over_sendspin` on `slim-1` with `slim-2`.
+- `multi_channel` (opt-in): `multi_channel_set_plays` combines `sendspin-1` (front left and right), `sendspin-2` (center and subwoofer) and `sendspin-3` (surround pair) into a 5.1 player. A 5.1 file with a tone per channel plays each tone at its level (the LFE 4 dB louder, as the server plays it on a subwoofer) on its own output of its own speaker and no other tone there; stereo music plays on the front pair only; with the set removed the speakers are players again and each plays a track of its own.
 - `library`: `scan_matches_manifest`, `rows_survive_restart`.
 - `tags`: `files_read_as_tagged`, without a player: a Local files source of its own reads files the check generates with the tag shapes users have (formats, ID3 versions, multi-value tags, Unicode, CUE sheets, untagged files and support cases), one step per case in `scenarios/checks/tag_set.py`, then follows a retag and a delete. On a stable ref the cases whose fix is newer than that release fail.
 - `frontend` (opt-in): `test_ui_smoke` in a headless Chromium on the frontend the run's server serves: logged in as `lab` without a login form, a secure context, every player of the run listed on Discover (the audio source is none), the player bar's selector switches to the other player and the bar follows, and no uncaught page error. Then the group flows: unticking the selected leader in the player bar's group panel moves the selection to a member at once and takes the leader out of its group, in a stopped group (frontend#3663) and in a playing group of two and of three, where no dialog asks first and the selection ends on the member the server gave the queue, which plays it on (frontend#3666); the playing flows report how long the move or join offer flashed, and never fail on it. On `slim-1` and `sendspin-1` to `sendspin-3`. A failed test keeps its trace, screenshot, video and console log, see [Frontend area](runbook.md#frontend-area).

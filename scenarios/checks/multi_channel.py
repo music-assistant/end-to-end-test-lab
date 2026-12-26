@@ -1,0 +1,232 @@
+"""Multi-channel check: Sendspin speakers combined into one 5.1 player, each on its own channels."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
+
+import numpy as np
+from music_assistant_models.enums import PlayerType
+
+from labctl.analyze import SILENCE_DB
+from scenarios.checks.context import check
+from scenarios.checks.queue import HEARD_TIMEOUT_S, POLL_S, describe, play, stop
+from scenarios.helpers import until
+
+if TYPE_CHECKING:
+    from labctl.analyze import Capture
+    from scenarios.checks.context import CheckContext
+
+SET_ISSUES = ("backlog#566",)
+
+PROVIDER = "sendspin"
+SET_NAME = "Lab 5.1"
+LAYOUT = "5.1"
+# the channels of each speaker by the output it plays them on, left first; the server sends a
+# speaker its channels in the order they are listed when the set is made
+SPEAKERS = {
+    "sendspin-1": ("front_left", "front_right"),
+    "sendspin-2": ("front_center", "lfe"),
+    "sendspin-3": ("side_left", "side_right"),
+}
+FRONT = "sendspin-1"
+# a tone of its own per channel. The subwoofer also gets the bass of the other speakers below its
+# crossover (80 Hz), so only the LFE has a tone below that and the others lie far above it
+SURROUND_TONE = "a6t1"
+STEREO_TONE = "a1t1"
+# per speaker the tone it plays alone once the set is taken apart
+ALONE_TONES = {"sendspin-1": "a1t2", "sendspin-2": "a1t3", "sendspin-3": "a2t1"}
+# the library's tones are at -12 dBFS
+TONE_DB = -12.0
+TONE_TOLERANCE_DB = 1.0
+# the server plays the LFE of surround music this much louder on the subwoofer of a set
+# (SUBWOOFER_LFE_GAIN, 1.58)
+LFE_GAIN_DB = 4.0
+PLAYER_TIMEOUT_S = 15.0
+# past the chirp at the start of a track, which holds every frequency from 500 Hz up
+CHIRP_S = 0.5
+LISTEN_S = 3.0
+CAPTURE_SETTLE_S = 0.5
+
+
+@check
+async def multi_channel_set_plays(ctx: CheckContext) -> None:
+    """Check three speakers make a 5.1 player, play their own channels and come apart again."""
+    members = {ctx.player_id(role): list(channels) for role, channels in SPEAKERS.items()}
+    with ctx.step("combines", SET_ISSUES):
+        layouts = await ctx.client.send_command("players/multi_channel_layouts", provider=PROVIDER)
+        assert LAYOUT in layouts, f"layouts offered: {sorted(layouts)}"
+        created = await ctx.client.send_command(
+            "players/create_multi_channel_player", provider=PROVIDER, name=SET_NAME, members=members
+        )
+    set_id = created["player_id"]
+    try:
+        with ctx.step("set_replaces_speakers", SET_ISSUES):
+            await _until_players(ctx, {SET_NAME})
+            player = ctx.client.players.get(set_id)
+            assert player is not None and player.type == PlayerType.MULTI_CHANNEL, f"{player}"
+
+        started = await play(ctx, set_id, (SURROUND_TONE,), SET_ISSUES)
+        with ctx.step("channels_on_their_speakers", SET_ISSUES):
+            t0, t1 = await _listen(ctx, FRONT, started)
+            tones = next(t for t in ctx.tones.tracks if t.id == SURROUND_TONE).channel_freqs_hz
+            assert tones is not None, f"{SURROUND_TONE} is no surround track"
+            levels = {
+                f"{role} {side}": {
+                    channel: tone_levels(ctx.capture(role, t0, output), freq_hz, t0, t1)
+                    for channel, freq_hz in tones.items()
+                }
+                for role in SPEAKERS
+                for output, side in enumerate(("left", "right"))
+            }
+            for name, heard in levels.items():
+                ctx.record_property(f"levels_db {name}", _describe(heard))
+            expected = {
+                f"{role} {side}": channel
+                for role, channels in SPEAKERS.items()
+                for side, channel in zip(("left", "right"), channels, strict=True)
+            }
+            wrong = misplaced(levels, expected)
+            assert not wrong, "; ".join(wrong)
+        await stop(ctx, set_id)
+
+        started = await play(ctx, set_id, (STEREO_TONE,), SET_ISSUES)
+        with ctx.step("stereo_on_front_pair", SET_ISSUES):
+            t0, t1 = await _listen(ctx, FRONT, started)
+            for output in range(2):
+                _assert_tone(ctx, FRONT, output, STEREO_TONE, t0, t1)
+                for role in SPEAKERS.keys() - {FRONT}:
+                    sound = off_silence(ctx.capture(role, t0, output), t0, t1)
+                    assert sound is None, (
+                        f"{role} should be silent on output {output} in stereo music, heard {sound}"
+                    )
+    finally:
+        await stop(ctx, set_id)
+        await ctx.client.send_command("players/remove", player_id=set_id)
+
+    with ctx.step("comes_apart", SET_ISSUES):
+        await _until_players(ctx, {f"lab-{role}" for role in SPEAKERS})
+        assert ctx.client.players.get(set_id) is None, f"{SET_NAME} is still a player"
+    alone = {p.name.removeprefix("lab-"): p.player_id for p in ctx.client.players}
+    try:
+        for role, tone_id in ALONE_TONES.items():
+            started = await play(ctx, alone[role], (tone_id,), SET_ISSUES)
+        with ctx.step("speakers_play_alone", SET_ISSUES):
+            # the last one started
+            t0, t1 = await _listen(ctx, role, started)
+            for role, tone_id in ALONE_TONES.items():
+                for output in range(2):
+                    _assert_tone(ctx, role, output, tone_id, t0, t1)
+    finally:
+        await asyncio.gather(*(stop(ctx, alone[role]) for role in ALONE_TONES))
+
+
+def tone_levels(capture: Capture, freq_hz: float, t0: float, t1: float) -> list[float]:
+    """Return the level in dBFS of a frequency in each window of [t0, t1], also of one not played.
+
+    Fails when the capture ends in the span.
+    """
+    assert capture.end >= t1, f"{capture.role} is captured for {capture.end - t0:.1f} s only"
+    return [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
+
+
+def misplaced(
+    levels: Mapping[str, Mapping[str, Sequence[float]]], expected: Mapping[str, str]
+) -> list[str]:
+    """Return what is wrong per output: its own channel's tone not at its level, or another's heard.
+
+    One window is enough for either. `levels` holds the levels in dBFS of every channel's tone, a
+    window each, by output, `expected` the channel an output plays.
+    """
+    wrong: list[str] = []
+    for output, channel in expected.items():
+        others = [c for c, dbs in levels[output].items() if c != channel and max(dbs) > SILENCE_DB]
+        level = TONE_DB + (LFE_GAIN_DB if channel == "lfe" else 0.0)
+        steady = all(abs(db - level) <= TONE_TOLERANCE_DB for db in levels[output][channel])
+        if not steady or others:
+            heard = _describe(levels[output])
+            wrong.append(f"{output} should play only {channel} at {level:.1f}: {heard}")
+    return wrong
+
+
+def off_tone(capture: Capture, tone_id: str, t0: float, t1: float) -> str | None:
+    """Return what a capture holds over [t0, t1] when that is not the tone at its level throughout.
+
+    None when every window of the span holds only the tone, at its level.
+    """
+    freq_hz = next(tone.freq_hz for tone in capture.manifest.tracks if tone.id == tone_id)
+    heard = [
+        seg._replace(t0=max(seg.t0, t0), t1=min(seg.t1, t1))
+        for seg in capture.timeline()
+        if seg.t1 > t0 and seg.t0 < t1
+    ]
+    levels = [window.level for window in capture.narrowband(freq_hz) if t0 <= window.t0 < t1]
+    steady = all(abs(level - TONE_DB) <= TONE_TOLERANCE_DB for level in levels)
+    if [seg.kind for seg in heard] == [tone_id] and capture.end >= t1 and steady:
+        return None
+    at = f", {tone_id} at {min(levels):.1f} to {max(levels):.1f} dBFS" if levels else ""
+    return f"{describe(heard, t0) or 'nothing'} of {t1 - t0:.1f} s{at}"
+
+
+def off_silence(capture: Capture, t0: float, t1: float) -> str | None:
+    """Return what a capture holds over [t0, t1] when not every window of it is silent."""
+    if capture.end < t1:
+        return f"a capture of {capture.end - t0:.1f} s only"
+    levels = capture.levels(t0, t1)
+    loud = sum(level > SILENCE_DB for level in levels)
+    if not loud:
+        return None
+    return f"sound in {loud} of {len(levels)} windows, up to {max(levels):.1f} dBFS"
+
+
+def _describe(levels: Mapping[str, Sequence[float]]) -> str:
+    """Median levels as `front_left -12.0, front_right -140.2`, in dBFS.
+
+    A tone that is heard and not steady has its range too: `lfe -8.0 (-200.0 to -8.0)`.
+    """
+    described: list[str] = []
+    for channel, dbs in levels.items():
+        low, high = min(dbs), max(dbs)
+        moves = high > SILENCE_DB and high - low > TONE_TOLERANCE_DB
+        spread = f" ({low:.1f} to {high:.1f})" if moves else ""
+        described.append(f"{channel} {np.median(dbs):.1f}{spread}")
+    return ", ".join(described)
+
+
+def _assert_tone(
+    ctx: CheckContext, role: str, output: int, tone_id: str, t0: float, t1: float
+) -> None:
+    """Fail unless an output of a speaker plays the tone at its level over all of [t0, t1]."""
+    heard = off_tone(ctx.capture(role, t0, output), tone_id, t0, t1)
+    assert heard is None, f"{role} should play {tone_id} on output {output}, heard {heard}"
+
+
+async def _listen(ctx: CheckContext, role: str, started: float) -> tuple[float, float]:
+    """Wait until a speaker's music started at `started` is captured; return the span to measure."""
+    first: list[float] = []
+
+    def sounds() -> bool:
+        sound = ctx.capture(role, started).first_sound(started)
+        first[:] = [] if sound is None else [sound]
+        return bool(first)
+
+    sounds.__name__ = f"sound on {role}"
+    await until(sounds, HEARD_TIMEOUT_S, POLL_S)
+    t0 = first[0] + CHIRP_S
+    t1 = t0 + LISTEN_S
+    await asyncio.sleep(max(t1 + CAPTURE_SETTLE_S - time.time(), 0.0))
+    return t0, t1
+
+
+async def _until_players(ctx: CheckContext, names: set[str]) -> None:
+    """Wait until, of the set and its speakers, exactly the players `names` are there."""
+    every = {SET_NAME, *(f"lab-{role}" for role in SPEAKERS)}
+
+    def players_there() -> bool:
+        there = {p.name for p in ctx.client.players if p.available}
+        return there & every == names
+
+    players_there.__name__ = f"only {', '.join(sorted(names))} there"
+    await until(players_there, PLAYER_TIMEOUT_S, POLL_S)
