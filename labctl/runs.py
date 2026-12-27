@@ -281,6 +281,12 @@ def hold_id(run: Run) -> str | None:
     return hold
 
 
+def uses_worktree(run_dir: Path) -> bool:
+    """Return whether the run in `run_dir` may still mount its worktree: it is not torn down."""
+    # teardown writes ma.log once the containers stopped; a kept run gets it from `lab release`
+    return not (run_dir / "ma.log").exists()
+
+
 def load(config: LabConfig, run_id: str) -> Run:
     """Return an existing run: roles and data dir from its compose file, the rest from run.json."""
     run_dir = config.runs_dir / run_id

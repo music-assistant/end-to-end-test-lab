@@ -282,7 +282,7 @@ def logs(config: LabConfig, run_id: str) -> None:
 )
 @click.pass_obj
 def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
-    """Delete old runs, runs that take room the disk needs, and the worktrees none uses."""
+    """Delete old runs, the worktrees no run uses, then runs that take room the disk needs."""
     cutoff = time.time() - days * 86400
     run_dirs = list(config.runs_dir.iterdir()) if config.runs_dir.exists() else []
     for run_dir in run_dirs:
@@ -291,22 +291,25 @@ def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
             runs.chown_to_me(run_dir)
             shutil.rmtree(run_dir)
             click.echo(f"removed run {run_dir.name}")
-    if min_free_gb > 0:
-        for run_id in runs.prune_for_space(config, int(min_free_gb * 1_000_000_000)):
-            click.echo(f"removed run {run_id} to free disk space")
-    if not config.refs_dir.exists():
-        return
-    # under the refs lock, a checkout's run.json exists before its worktree is visible here
-    with refs.locked(config):
-        # login instances of account sets mount a worktree as well
-        metas = [
-            *config.runs_dir.glob(f"*/{runs.RUN_META}"),
-            *config.accounts_dir.glob(f"*/{runs.RUN_META}"),
-        ]
-        keep = {json.loads(meta.read_text())["sha"] for meta in metas}
-        removed = refs.remove_worktrees(config.mirror, config.refs_dir, keep)
-    for path in removed:
-        click.echo(f"removed worktree {path.name}")
+    try:
+        if config.refs_dir.exists():
+            # under the refs lock, a checkout's run.json exists before its worktree is visible here
+            with refs.locked(config):
+                run_metas = config.runs_dir.glob(f"*/{runs.RUN_META}")
+                # login instances of account sets mount a worktree as well
+                metas = [
+                    *(meta for meta in run_metas if runs.uses_worktree(meta.parent)),
+                    *config.accounts_dir.glob(f"*/{runs.RUN_META}"),
+                ]
+                keep = {json.loads(meta.read_text())["sha"] for meta in metas}
+                removed = refs.remove_worktrees(config.mirror, config.refs_dir, keep)
+            for path in removed:
+                click.echo(f"removed worktree {path.name}")
+    finally:
+        # a failing worktree sweep must not keep the disk from getting room
+        if min_free_gb > 0:
+            for run_id in runs.prune_for_space(config, int(min_free_gb * 1_000_000_000)):
+                click.echo(f"removed run {run_id} to free disk space")
 
 
 # the lab-soloist-canary timer runs it, not people
@@ -850,17 +853,20 @@ def _rerun(
     """Rerun a gate run's failed tests in a fresh run; record the outcome in the first summary."""
     started = time.monotonic()
     failed = runs.failed_node_ids(first.dir / "junit.xml")
-    rerun = runs.create(
-        config,
-        checkout,
-        first.roles,
-        areas=first.areas,
-        devices=first.devices,
-        purpose=first.purpose,
-        protocol=first.protocol,
-        recordings=first.recordings,
-        media_server=first.media_server,
-    )
+    # the first run's summary lets gc remove the worktree, so the rerun claims it again
+    with refs.locked(config):
+        refs.ensure_worktree(config.mirror, config.refs_dir, checkout.sha)
+        rerun = runs.create(
+            config,
+            checkout,
+            first.roles,
+            areas=first.areas,
+            devices=first.devices,
+            purpose=first.purpose,
+            protocol=first.protocol,
+            recordings=first.recordings,
+            media_server=first.media_server,
+        )
     click.echo(f"run {first.id}: rerunning {len(failed)} failed tests as run {rerun.id}")
     selection = runs.Selection(marker, node_ids=failed)
     exit_code = _test(config, lease, rerun, checkout, None, selection, False, started)
