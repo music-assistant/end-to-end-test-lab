@@ -962,6 +962,29 @@ def test_gc_keeps_the_worktrees_of_runs_not_torn_down_and_login_instances(
     )
 
 
+def test_gc_removes_unused_worktrees_before_it_prunes_runs_for_space(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`gc` frees the worktrees of torn down runs before it deletes runs to free disk space."""
+    config, (sha,) = lab_with_worktrees(tmp_path, 1)
+    run_dir = config.runs_dir / "torn-down"
+    run_dir.mkdir(parents=True)
+    (run_dir / runs.RUN_META).write_text(json.dumps({"sha": sha}))
+    (run_dir / "ma.log").write_text("")
+    worktree_at_prune: list[bool] = []
+
+    def prune_for_space(config: LabConfig, free: int) -> list[str]:
+        worktree_at_prune.append((config.refs_dir / sha).exists())
+        return []
+
+    monkeypatch.setattr(runs, "prune_for_space", prune_for_space)
+
+    result = CliRunner().invoke(cli.gc, ["--days", "14", "--min-free-gb", "10"], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert worktree_at_prune == [False]
+
+
 def test_rerun_claims_its_worktree_again_under_the_refs_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

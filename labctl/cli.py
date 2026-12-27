@@ -282,7 +282,7 @@ def logs(config: LabConfig, run_id: str) -> None:
 )
 @click.pass_obj
 def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
-    """Delete old runs, runs that take room the disk needs, and the worktrees none uses."""
+    """Delete old runs, the worktrees no run uses, then runs that take room the disk needs."""
     cutoff = time.time() - days * 86400
     run_dirs = list(config.runs_dir.iterdir()) if config.runs_dir.exists() else []
     for run_dir in run_dirs:
@@ -291,23 +291,22 @@ def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
             runs.chown_to_me(run_dir)
             shutil.rmtree(run_dir)
             click.echo(f"removed run {run_dir.name}")
+    if config.refs_dir.exists():
+        # under the refs lock, a checkout's run.json exists before its worktree is visible here
+        with refs.locked(config):
+            run_metas = config.runs_dir.glob(f"*/{runs.RUN_META}")
+            # login instances of account sets mount a worktree as well
+            metas = [
+                *(meta for meta in run_metas if runs.uses_worktree(meta.parent)),
+                *config.accounts_dir.glob(f"*/{runs.RUN_META}"),
+            ]
+            keep = {json.loads(meta.read_text())["sha"] for meta in metas}
+            removed = refs.remove_worktrees(config.mirror, config.refs_dir, keep)
+        for path in removed:
+            click.echo(f"removed worktree {path.name}")
     if min_free_gb > 0:
         for run_id in runs.prune_for_space(config, int(min_free_gb * 1_000_000_000)):
             click.echo(f"removed run {run_id} to free disk space")
-    if not config.refs_dir.exists():
-        return
-    # under the refs lock, a checkout's run.json exists before its worktree is visible here
-    with refs.locked(config):
-        run_metas = config.runs_dir.glob(f"*/{runs.RUN_META}")
-        # login instances of account sets mount a worktree as well
-        metas = [
-            *(meta for meta in run_metas if runs.uses_worktree(meta.parent)),
-            *config.accounts_dir.glob(f"*/{runs.RUN_META}"),
-        ]
-        keep = {json.loads(meta.read_text())["sha"] for meta in metas}
-        removed = refs.remove_worktrees(config.mirror, config.refs_dir, keep)
-    for path in removed:
-        click.echo(f"removed worktree {path.name}")
 
 
 # the lab-soloist-canary timer runs it, not people
