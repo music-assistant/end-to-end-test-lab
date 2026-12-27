@@ -985,6 +985,29 @@ def test_gc_removes_unused_worktrees_before_it_prunes_runs_for_space(
     assert worktree_at_prune == [False]
 
 
+def test_gc_prunes_runs_for_space_when_the_worktree_sweep_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failing worktree sweep still lets `gc` delete runs to free disk space, then fails."""
+    config, _ = lab_with_worktrees(tmp_path, 1)
+    pruned: list[int] = []
+
+    def remove_worktrees(*args: Any) -> list[Path]:
+        raise subprocess.CalledProcessError(1, "git worktree remove")
+
+    def prune_for_space(config: LabConfig, free: int) -> list[str]:
+        pruned.append(free)
+        return []
+
+    monkeypatch.setattr(refs, "remove_worktrees", remove_worktrees)
+    monkeypatch.setattr(runs, "prune_for_space", prune_for_space)
+
+    result = CliRunner().invoke(cli.gc, ["--days", "14", "--min-free-gb", "10"], obj=config)
+
+    assert isinstance(result.exception, subprocess.CalledProcessError)
+    assert pruned == [10_000_000_000]
+
+
 def test_rerun_claims_its_worktree_again_under_the_refs_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
