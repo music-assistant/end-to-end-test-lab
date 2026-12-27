@@ -298,9 +298,10 @@ def gc(config: LabConfig, days: int, min_free_gb: float) -> None:
         return
     # under the refs lock, a checkout's run.json exists before its worktree is visible here
     with refs.locked(config):
+        run_metas = config.runs_dir.glob(f"*/{runs.RUN_META}")
         # login instances of account sets mount a worktree as well
         metas = [
-            *config.runs_dir.glob(f"*/{runs.RUN_META}"),
+            *(meta for meta in run_metas if runs.uses_worktree(meta.parent)),
             *config.accounts_dir.glob(f"*/{runs.RUN_META}"),
         ]
         keep = {json.loads(meta.read_text())["sha"] for meta in metas}
@@ -850,17 +851,20 @@ def _rerun(
     """Rerun a gate run's failed tests in a fresh run; record the outcome in the first summary."""
     started = time.monotonic()
     failed = runs.failed_node_ids(first.dir / "junit.xml")
-    rerun = runs.create(
-        config,
-        checkout,
-        first.roles,
-        areas=first.areas,
-        devices=first.devices,
-        purpose=first.purpose,
-        protocol=first.protocol,
-        recordings=first.recordings,
-        media_server=first.media_server,
-    )
+    # the first run's summary lets gc remove the worktree, so the rerun claims it again
+    with refs.locked(config):
+        refs.ensure_worktree(config.mirror, config.refs_dir, checkout.sha)
+        rerun = runs.create(
+            config,
+            checkout,
+            first.roles,
+            areas=first.areas,
+            devices=first.devices,
+            purpose=first.purpose,
+            protocol=first.protocol,
+            recordings=first.recordings,
+            media_server=first.media_server,
+        )
     click.echo(f"run {first.id}: rerunning {len(failed)} failed tests as run {rerun.id}")
     selection = runs.Selection(marker, node_ids=failed)
     exit_code = _test(config, lease, rerun, checkout, None, selection, False, started)

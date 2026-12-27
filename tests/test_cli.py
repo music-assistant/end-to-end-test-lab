@@ -1,8 +1,10 @@
 """The lab command line."""
 
 import contextlib
+import fcntl
 import json
 import socket
+import subprocess
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -905,3 +907,83 @@ def test_media_get(
     else:
         assert result.exit_code != 0
         assert message in result.output
+
+
+def lab_with_worktrees(tmp_path: Path, count: int) -> tuple[LabConfig, list[str]]:
+    """Return a lab in `tmp_path` whose mirror has `count` commits, each with its worktree."""
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git = ["git", "-C", str(upstream), "-c", "user.name=lab", "-c", "user.email=lab@test"]
+    subprocess.run([*git, "init", "-q", "-b", "dev"], check=True)
+    shas = []
+    for number in range(count):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", str(number)], check=True)
+        shas.append(subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip())
+    config = replace(
+        load_config(REPO_ROOT / "config" / "lab.example.toml"),
+        root=tmp_path / "lab",
+        mirror=tmp_path / "server.git",
+    )
+    refs.sync_mirror(str(upstream), config.mirror)
+    for sha in shas:
+        refs.ensure_worktree(config.mirror, config.refs_dir, sha)
+    return config, shas
+
+
+def test_gc_keeps_the_worktrees_of_runs_not_torn_down_and_login_instances(
+    tmp_path: Path,
+) -> None:
+    """`gc` removes a worktree once every run of its sha is torn down, kept runs included."""
+    config, shas = lab_with_worktrees(tmp_path, 6)
+    for run_id, meta, files in [
+        ("torn-down", {"sha": shas[0]}, ["summary.json", "ma.log"]),
+        ("running", {"sha": shas[1]}, []),
+        ("torn-down-on-a-running-sha", {"sha": shas[1]}, ["summary.json", "ma.log"]),
+        ("kept", {"sha": shas[2], "hold": "hold-1"}, ["summary.json"]),
+        ("released", {"sha": shas[5], "hold": "hold-2"}, ["summary.json", "ma.log"]),
+    ]:
+        run_dir = config.runs_dir / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / runs.RUN_META).write_text(json.dumps(meta))
+        for name in files:
+            (run_dir / name).write_text("{}")
+    login = config.accounts_dir / "set-a"
+    login.mkdir(parents=True)
+    (login / runs.RUN_META).write_text(json.dumps({"sha": shas[3]}))
+
+    result = CliRunner().invoke(cli.gc, ["--days", "14"], obj=config)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in config.refs_dir.iterdir() if path.is_dir()) == sorted(
+        shas[1:4]
+    )
+    assert sorted(result.output.splitlines()) == sorted(
+        f"removed worktree {sha}" for sha in (shas[0], shas[4], shas[5])
+    )
+
+
+def test_rerun_claims_its_worktree_again_under_the_refs_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gate's rerun recreates the worktree gc removed after the first run, under the refs lock."""
+    config, (sha,) = lab_with_worktrees(tmp_path, 1)
+    checkout = refs.Checkout("dev", sha, config.refs_dir / sha, "base")
+    first = runs.create(config, checkout, ())
+    failure = '<testcase classname="scenarios.test_core" name="test_play"><failure/></testcase>'
+    (first.dir / "junit.xml").write_text(f"<testsuite>{failure}</testsuite>")
+    (first.dir / "summary.json").write_text("{}")
+    refs.remove_worktrees(config.mirror, config.refs_dir, set())
+    create = runs.create
+    claimed: list[bool] = []
+
+    def create_locked(*args: Any, **kwargs: Any) -> runs.Run:
+        with (config.refs_dir / ".lock").open("a") as lock, pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        claimed.append(checkout.worktree.is_dir())
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "create", create_locked)
+    monkeypatch.setattr(cli, "_test", lambda *args: 0)
+
+    assert cli._rerun(config, HeldLease("lease-1"), first, checkout, "gate") == 0
+    assert claimed == [True]
