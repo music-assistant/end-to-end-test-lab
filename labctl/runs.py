@@ -230,7 +230,10 @@ def create(
     recordings: tuple[Recording, ...] = (),
     media_server: str | None = None,
 ) -> Run:
-    """Create the run directory and record the sha so gc keeps its worktree."""
+    """Create the run directory and record the sha so gc keeps its worktree.
+
+    A run on an account set first hands the set's data back to the invoking user.
+    """
     run_id = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
     run_dir = config.runs_dir / run_id
     run = Run(
@@ -264,6 +267,9 @@ def create(
         run.data_dir.mkdir()
         run.music_extra_dir.mkdir()
         run.tags_dir.mkdir()
+    else:
+        # a kept run stopped without teardown leaves files its server wrote as root in the set
+        chown_to_me(account_data)
     for name in RUN_SRC:
         source, target = REPO_ROOT / name, run.src_dir / name
         if source.is_dir():

@@ -303,6 +303,23 @@ def test_run_json_round_trip(config: LabConfig) -> None:
     assert (loaded.areas, loaded.deep, loaded.purpose) == (("queue",), True, "gate dev queue")
 
 
+def test_account_run_owns_its_set(
+    config: LabConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run on an account set hands the set's data to the invoking user when it is created.
+
+    A run without an account set has no set to hand back.
+    """
+    owned: list[Path] = []
+    monkeypatch.setattr(runs, "chown_to_me", owned.append)
+    checkout = Checkout("dev", "a" * 40, Path("/wt"), "img")
+    golden = tmp_path / "accounts" / "spotify-a" / "data"
+    runs.create(config, checkout, ("slim-1",))
+    assert owned == []
+    runs.create(config, checkout, ("sendspin-1",), golden)
+    assert owned == [golden]
+
+
 def test_frontend_build_is_served(config: LabConfig) -> None:
     """A run on a frontend ref mounts its copy of the build where the entrypoint looks for it.
 
