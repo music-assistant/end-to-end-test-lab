@@ -30,6 +30,8 @@ MA_PORT = 8095
 PLAYERS_IMAGE = "lab/players:latest"
 # the tests image of a run with the frontend area: the players image plus Playwright and Chromium
 BROWSER_IMAGE = "lab/browser:latest"
+# the player on a virtual 5.1 sound card, with the sound server that makes the card
+SURROUND_IMAGE = "lab/surround-player:latest"
 POTOKEN_SERVICE = "potoken"
 RADIO_SERVICE = "radio"
 RADIO_PORT = 8000
@@ -39,8 +41,10 @@ TESTS_TIMEOUT_S = 2 * 3600
 # how long a run stays untouched by prune_for_space after its last change
 PRUNE_MIN_AGE_S = 3600
 CLIAIRPLAY_DIR = "music_assistant/providers/airplay/bin"
-# every non-Sendspin player writes 48 kHz 16-bit stereo into this FIFO; its pacer reads it
+# every player but the Sendspin clients writes 48 kHz 16-bit PCM into this FIFO, in stereo unless
+# its kind is in FIFO_CHANNELS; its pacer reads it
 FIFO = "/fifo/pcm"
+FIFO_CHANNELS = {"surround": 6}
 PCM_BYTES_PER_SECOND = 48000 * 2 * 2
 # players that write as fast as the FIFO drains; their pacer drains it at the PCM rate
 UNPACED_KINDS = ("slim", "mpd", "cast")
@@ -49,6 +53,7 @@ DEVICE_CAPTURE_CHANNELS = 2
 # the sound cards of the hardware the session holds
 SOUND_DEVICES = "/dev/snd"
 MPD_PORT = 6600
+SENDSPIN_PORT = 8927
 APP_VARS_PATH = "/secrets/app_vars.json"
 # where scenarios see the server's data dir
 TESTS_DATA_DIR = "/data"
@@ -379,6 +384,15 @@ def build_browser_image() -> str:
     """
     _docker("build", "-q", "-t", BROWSER_IMAGE, str(REPO_ROOT / "images/browser"))
     return BROWSER_IMAGE
+
+
+def build_surround_image() -> str:
+    """Build the image of the player on a virtual 5.1 sound card; return its tag.
+
+    Docker's layer cache makes this a no-op unless `images/surround-player` or its base changed.
+    """
+    _docker("build", "-q", "-t", SURROUND_IMAGE, str(REPO_ROOT / "images/surround-player"))
+    return SURROUND_IMAGE
 
 
 def prepare_worktree(worktree: Path, cliairplay: Path) -> None:
@@ -869,6 +883,8 @@ def _pacer_service(run: Run, role: str, fifo_volume: str) -> dict[str, Any]:
     command = ["lab-pacer", "--role", role, "--dir", "/captures", "--input", FIFO]
     if role_kind(role) in UNPACED_KINDS:
         command += ["--bytes-per-second", str(PCM_BYTES_PER_SECOND)]
+    if channels := FIFO_CHANNELS.get(role_kind(role)):
+        command += ["--channels", str(channels)]
     return {
         "image": PLAYERS_IMAGE,
         "command": command,
@@ -1026,6 +1042,21 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
                 ],
                 "working_dir": TESTS_SRC_DIR,
                 "volumes": [f"{run.src_dir}:{TESTS_SRC_DIR}:ro"],
+            }
+        case "surround":
+            # the image's entrypoint starts the sound card, records it into the FIFO and runs the
+            # player command after it
+            url = f"ws://{service_host(run, 'ma')}:{SENDSPIN_PORT}/sendspin"
+            return {
+                "image": SURROUND_IMAGE,
+                "command": [
+                    FIFO,
+                    *("sendspin", "daemon", "--url", url, "--name", name),
+                    # the card has no volume control, so the player scales the samples itself
+                    *("--audio-device", "pipewire", "--hardware-volume", "false"),
+                    # logs how far the player is from its play-at time and what it does about it
+                    *("--log-level", "DEBUG"),
+                ],
             }
     msg = f"no player service for role {role!r}"
     raise ValueError(msg)

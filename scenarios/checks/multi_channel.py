@@ -1,4 +1,4 @@
-"""Multi-channel checks: Sendspin speakers combined into one player, alone and in a group."""
+"""Multi-channel checks: Sendspin speakers combined into one player, and one with a 5.1 card."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from music_assistant_models.enums import PlayerType
 
 from labctl.analyze import SILENCE_DB
+from labctl.protocols import PROTOCOL_KEY_SPLITTER
 from scenarios.checks.context import check
 from scenarios.checks.players import GROUP_SETTLE_S, GROUP_TIMEOUT_S
 from scenarios.checks.queue import HEARD_TIMEOUT_S, POLL_S, describe, play, stop
@@ -77,6 +78,20 @@ RELOAD_TIMEOUT_S = 30.0
 CHIRP_S = 0.5
 LISTEN_S = 3.0
 CAPTURE_SETTLE_S = 0.5
+
+# the channel each output of a 5.1 sound card plays, in the order of its recording; the surround
+# pair of 5.1 is the card's rear pair
+CARD_CHANNELS = ("front_left", "front_right", "front_center", "lfe", "side_left", "side_right")
+# a player that is getting in sync repeats or skips samples. That moves a tone off the analyzer's
+# frequency, which reads up to 1.4 dB less between two of its frequencies, and puts the other
+# channels' frequencies around it, up to -37.2 dBFS. Of the channels that the server mixes into
+# others the loudest is at -23.7 dBFS or more, and one that it turns down for that loses 4.65 dB
+# or more
+CARD_HEARD_ABOVE_DB = -30.0
+CARD_TONE_TOLERANCE_DB = 2.0
+# the setting of a player's protocol for the channels it is sent, and its default
+OUTPUT_CHANNELS = "output_channels"
+STEREO_OUTPUT = "stereo"
 
 
 @check
@@ -194,6 +209,59 @@ async def multi_channel_set_as_loud_alone(ctx: CheckContext) -> None:
         assert not wrong, f"over {LEVEL_TOLERANCE_DB} dB apart: {'; '.join(wrong)}"
 
 
+@check
+async def surround_card_plays(ctx: CheckContext, role: str) -> None:
+    """Check a player set to 5.1 plays every channel of a file on its own output of its card.
+
+    Stereo music plays on the front left and right only.
+    """
+    player_id = ctx.player_id(role)
+    with ctx.step("offers_5_1"):
+        key, setting = await _output_channels(ctx, player_id)
+        offered = [option["value"] for option in setting["options"]]
+        ctx.record_property("output_channels_offered", ", ".join(offered))
+        assert LAYOUT in offered, f"output channels offered: {offered}"
+    try:
+        with ctx.step("set_to_5_1"):
+            await _save_output_channels(ctx, player_id, key, LAYOUT)
+
+        started = await play(ctx, player_id, (SURROUND_TONE,), ())
+        with ctx.step("channels_on_their_outputs"):
+            t0, t1 = await _listen(ctx, role, started)
+            levels = {
+                f"{role} output {output}": {
+                    channel: tone_levels(ctx.capture(role, t0, output), freq_hz, t0, t1)
+                    for channel, freq_hz in _surround_tones(ctx).items()
+                }
+                for output in range(len(CARD_CHANNELS))
+            }
+            for name, heard in levels.items():
+                ctx.record_property(f"levels_db {name}", _describe(heard))
+            expected = dict(zip(levels, CARD_CHANNELS, strict=True))
+            wrong = misplaced(
+                levels,
+                expected,
+                lfe_gain_db=0.0,
+                heard_above_db=CARD_HEARD_ABOVE_DB,
+                tolerance_db=CARD_TONE_TOLERANCE_DB,
+            )
+            assert not wrong, "; ".join(wrong)
+        await stop(ctx, player_id)
+
+        started = await play(ctx, player_id, (STEREO_TONE,), ())
+        with ctx.step("stereo_on_front_pair"):
+            t0, t1 = await _listen(ctx, role, started)
+            for output, channel in enumerate(CARD_CHANNELS):
+                if channel in SPEAKERS[FRONT]:
+                    _assert_tone(ctx, role, output, STEREO_TONE, t0, t1)
+                    continue
+                sound = off_silence(ctx.capture(role, t0, output), t0, t1)
+                assert sound is None, f"{channel} should be silent in stereo music, heard {sound}"
+    finally:
+        await stop(ctx, player_id)
+        await _save_output_channels(ctx, player_id, key, STEREO_OUTPUT)
+
+
 def as_loud(on_set: Sequence[float], on_stereo: Sequence[float]) -> bool:
     """Whether a tone is heard throughout on both players, at the same level.
 
@@ -223,18 +291,26 @@ def tone_levels(capture: Capture, freq_hz: float, t0: float, t1: float) -> list[
 
 
 def misplaced(
-    levels: Mapping[str, Mapping[str, Sequence[float]]], expected: Mapping[str, str]
+    levels: Mapping[str, Mapping[str, Sequence[float]]],
+    expected: Mapping[str, str],
+    lfe_gain_db: float = LFE_GAIN_DB,
+    heard_above_db: float = SILENCE_DB,
+    tolerance_db: float = TONE_TOLERANCE_DB,
 ) -> list[str]:
     """Return what is wrong per output: its own channel's tone not at its level, or another's heard.
 
     One window is enough for either. `levels` holds the levels in dBFS of every channel's tone, a
-    window each, by output, `expected` the channel an output plays.
+    window each, by output, `expected` the channel an output plays. The LFE should be `lfe_gain_db`
+    louder than the other channels. An output's own tone may be `tolerance_db` off its level, and
+    another channel's tone counts as heard above `heard_above_db` dBFS.
     """
     wrong: list[str] = []
     for output, channel in expected.items():
-        others = [c for c, dbs in levels[output].items() if c != channel and max(dbs) > SILENCE_DB]
-        level = TONE_DB + (LFE_GAIN_DB if channel == "lfe" else 0.0)
-        steady = all(abs(db - level) <= TONE_TOLERANCE_DB for db in levels[output][channel])
+        others = [
+            c for c, dbs in levels[output].items() if c != channel and max(dbs) > heard_above_db
+        ]
+        level = TONE_DB + (lfe_gain_db if channel == "lfe" else 0.0)
+        steady = all(abs(db - level) <= tolerance_db for db in levels[output][channel])
         if not steady or others:
             heard = _describe(levels[output])
             wrong.append(f"{output} should play only {channel} at {level:.1f}: {heard}")
@@ -496,6 +572,30 @@ async def _listen(ctx: CheckContext, role: str, started: float) -> tuple[float, 
     t1 = t0 + LISTEN_S
     await asyncio.sleep(max(t1 + CAPTURE_SETTLE_S - time.time(), 0.0))
     return t0, t1
+
+
+async def _output_channels(ctx: CheckContext, player_id: str) -> tuple[str, dict[str, Any]]:
+    """Return the key and the config entry of a player's output channels setting."""
+    config = await ctx.client.send_command("config/players/get", player_id=player_id)
+    [found] = [
+        (key, entry)
+        for key, entry in config["values"].items()
+        if key.rsplit(PROTOCOL_KEY_SPLITTER, 1)[-1] == OUTPUT_CHANNELS
+    ]
+    return found
+
+
+async def _save_output_channels(ctx: CheckContext, player_id: str, key: str, value: str) -> None:
+    """Save a player's output channels setting and wait until the player is there with it."""
+    await ctx.client.send_command("config/players/save", player_id=player_id, values={key: value})
+    _, stored = await _output_channels(ctx, player_id)
+    assert stored["value"] == value, f"{key} is {stored['value']} after saving {value}"
+
+    def available() -> bool:
+        player = ctx.client.players.get(player_id)
+        return player is not None and player.available
+
+    await until(available, PLAYER_TIMEOUT_S, POLL_S)
 
 
 async def _until_players(ctx: CheckContext, names: set[str]) -> None:

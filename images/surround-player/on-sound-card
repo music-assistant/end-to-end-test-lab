@@ -1,0 +1,27 @@
+#!/bin/sh
+# Usage: on-sound-card <fifo> <player command...>
+# Start the virtual 5.1 sound card (sound-card.conf), write what it plays into <fifo> as 48 kHz
+# 16-bit PCM of six channels (front left and right, center, LFE, rear left and right), and run the
+# player, which finds the card as the ALSA device `pipewire`.
+set -eu
+fifo="$1"; shift
+
+has_node() { pw-cli info "$1" >/dev/null 2>&1; }
+until_node() {
+  for _ in $(seq 100); do
+    if has_node "$1"; then return; fi
+    sleep 0.1
+  done
+  echo "on-sound-card: no $1 after 10 s" >&2
+  exit 1
+}
+
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+pipewire &
+until_node sound-card
+# only connects players and the recorder to the card: a container has no devices to look for
+wireplumber --profile policy &
+pw-record --target sound-card -P '{ stream.capture.sink = true, node.name = recorder }' \
+  --latency 20ms --raw --rate 48000 --format s16 --channels 6 --channel-map FL,FR,FC,LFE,RL,RR - >"$fifo" &
+until_node recorder
+exec "$@"

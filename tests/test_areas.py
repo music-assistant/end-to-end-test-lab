@@ -37,6 +37,7 @@ def test_opt_in_areas() -> None:
     assert areas.gate_roles(("multi_channel",)) == (
         *areas.gate_roles(("frontend",)),
         "sendspin-4",
+        "surround-1",
     )
 
 

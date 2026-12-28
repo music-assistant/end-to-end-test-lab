@@ -10,6 +10,9 @@ from labctl.media_server import MEDIA_SERVERS
 
 # the gate always runs this area, whatever --areas names
 CORE_AREA = "core"
+# a Sendspin player for desktops on a virtual 5.1 sound card, in an image of its own; no player
+# kind, so only the runs that test 5.1 on it boot it
+SURROUND_ROLE = "surround-1"
 # gate roles per area; a run started with --areas boots the union of the selected areas' roles
 AREA_ROLES: dict[str, tuple[str, ...]] = {
     CORE_AREA: ("slim-1",),
@@ -17,9 +20,9 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "streams": ("slim-1", "sendspin-1", "cast-1"),
     "players": ("slim-1", "slim-2"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
-    # the speakers of a 5.1 set (the front pair, the center with the subwoofer, the surround pair)
-    # and a stereo speaker to group it with
-    "multi_channel": ("sendspin-1", "sendspin-2", "sendspin-3", "sendspin-4"),
+    # the speakers of a 5.1 set (the front pair, the center with the subwoofer, the surround pair),
+    # a stereo speaker to group it with and one player for 5.1 by itself
+    "multi_channel": ("sendspin-1", "sendspin-2", "sendspin-3", "sendspin-4", SURROUND_ROLE),
     "library": ("slim-1",),
     # no player: the tag test set only reads files
     "tags": (),
@@ -64,8 +67,8 @@ SOURCE_AREAS = ("streams",)
 # as a live HLS stream
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin, the
-# multi-channel player a third sendspin and a fourth to group it with, and `source_released`
-# wants cast-1
+# multi-channel player a third sendspin and a fourth to group it with, 5.1 on one player the
+# player on a 5.1 sound card, and `source_released` wants cast-1
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
@@ -79,6 +82,7 @@ DEEP_ROLES = (
     "snap-2",
     "mpd-1",
     "cast-1",
+    SURROUND_ROLE,
     SOURCE_ROLE,
 )
 # --providers word for every registered bench device
