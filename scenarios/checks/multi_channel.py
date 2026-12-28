@@ -36,6 +36,8 @@ SPEAKERS = {
     "sendspin-3": ("side_left", "side_right"),
 }
 FRONT = "sendspin-1"
+# the speaker of the surround pair, which every set in LEVEL_SETS has
+SURROUND = "sendspin-3"
 # a speaker outside the set, which plays stereo in a group with it
 STEREO = "sendspin-4"
 # the sets that are compared with the stereo speaker. A smaller set mixes the channels it has no
@@ -62,6 +64,8 @@ LEVEL_TOLERANCE_DB = 0.1
 STREAMS_DOMAIN = "streams"
 # the server's default for tracks, which the lab's seed turns off
 NORMALIZATION_ON = {"volume_normalization_tracks": "fallback_dynamic"}
+# the mode the server reports for a track it plays by its measured loudness
+MEASURED = "measurement_only"
 # while on, as by default, a Sendspin group plays its queue as one stream, which is stereo for all
 # as soon as one member is; without it a set gets the channels of the file in any group
 LEGACY_CLIENTS = "allow_legacy_clients"
@@ -146,8 +150,6 @@ async def multi_channel_set_as_loud(ctx: CheckContext) -> None:
 
     Volume normalization is on. The fronts of the set and the speaker play the same two tones.
     """
-    tones = next(t for t in ctx.tones.tracks if t.id == SURROUND_TONE).channel_freqs_hz
-    assert tones is not None, f"{SURROUND_TONE} is no surround track"
     wrong: list[str] = []
     async with _normalized_by_item(ctx):
         for layout, speakers in LEVEL_SETS.items():
@@ -155,21 +157,39 @@ async def multi_channel_set_as_loud(ctx: CheckContext) -> None:
                 started = await play(ctx, set_id, (SURROUND_TONE,), LEVEL_ISSUES)
                 with ctx.step("both_play", LEVEL_ISSUES):
                     t0, t1 = await _listen(ctx, FRONT, started)
-                    levels = {
-                        channel: tuple(
-                            tone_levels(ctx.capture(role, t0, output), tones[channel], t0, t1)
-                            for role in (FRONT, STEREO)
-                        )
-                        for output, channel in enumerate(SPEAKERS[FRONT])
-                    }
+                    on_set = _front_levels(ctx, FRONT, t0, t1)
+                    on_stereo = _front_levels(ctx, STEREO, t0, t1)
                 with ctx.step("normalized_by_item", LEVEL_ISSUES):
-                    await _assert_normalized_by_item(ctx, set_id)
-                for channel, (on_set, on_stereo) in levels.items():
-                    name = f"{layout} {channel}"
-                    ctx.record_property(f"levels_db {name}", describe_levels(on_set, on_stereo))
-                    if not as_loud(on_set, on_stereo):
-                        wrong.append(f"{name}: {describe_levels(on_set, on_stereo)}")
+                    await _normalization(ctx, set_id, as_one_stream=False)
+                wrong += _apart(ctx, layout, on_set, on_stereo)
     # judged last, so a failure names every set and channel that is off
+    with ctx.step("as_loud_as_stereo", LEVEL_ISSUES):
+        assert not wrong, f"over {LEVEL_TOLERANCE_DB} dB apart: {'; '.join(wrong)}"
+
+
+@check
+async def multi_channel_set_as_loud_alone(ctx: CheckContext) -> None:
+    """Check a surround track is as loud on a set by itself as on a stereo speaker by itself.
+
+    Volume normalization is on, and the players play one continuous stream, as they do by default.
+    """
+    stereo_id = ctx.player_id(STEREO)
+    wrong: list[str] = []
+    async with _normalized(ctx):
+        # the first play of a track is on an estimate of its loudness, which the plays after it
+        # are not, so it can not be compared with them
+        for _ in range(2):
+            on_stereo, mode = await _play_alone(ctx, stereo_id, STEREO)
+            if mode == MEASURED:
+                break
+        with ctx.step("loudness_measured", LEVEL_ISSUES):
+            assert mode == MEASURED, f"the second play of the track is normalized by {mode}"
+        for layout, speakers in LEVEL_SETS.items():
+            async with _combined_set(ctx, layout, speakers) as set_id:
+                on_set, mode = await _play_alone(ctx, set_id, FRONT, surround=True)
+                with ctx.step("loudness_measured", LEVEL_ISSUES):
+                    assert mode == MEASURED, f"the {layout} set is normalized by {mode}"
+                wrong += _apart(ctx, layout, on_set, on_stereo)
     with ctx.step("as_loud_as_stereo", LEVEL_ISSUES):
         assert not wrong, f"over {LEVEL_TOLERANCE_DB} dB apart: {'; '.join(wrong)}"
 
@@ -298,43 +318,124 @@ async def _combine(
 
 
 @asynccontextmanager
-async def _grouped_set(
+async def _combined_set(
     ctx: CheckContext, layout: str, speakers: Mapping[str, Sequence[str]]
 ) -> AsyncIterator[str]:
-    """Yield the player id of a set that leads a group with the stereo speaker."""
+    """Yield the player id of a set, which must have stopped playing when it is taken apart."""
     set_id = await _combine(ctx, layout, speakers, LEVEL_ISSUES)
-    stereo_id = ctx.player_id(STEREO)
     others = {f"lab-{role}" for role in SPEAKERS.keys() - speakers.keys()}
-
-    def grouped() -> bool:
-        stereo = ctx.client.players.get(stereo_id)
-        return stereo is not None and stereo.synced_to == set_id
-
     try:
-        with ctx.step("groups", LEVEL_ISSUES):
+        with ctx.step("set_replaces_speakers", LEVEL_ISSUES):
             await _until_players(ctx, {SET_NAME, *others})
-            await ctx.client.players.group(stereo_id, set_id)
-            await until(grouped, GROUP_TIMEOUT_S, POLL_S)
-        await asyncio.sleep(GROUP_SETTLE_S)
         yield set_id
     finally:
-        await stop(ctx, set_id)
-        await ctx.client.players.ungroup(stereo_id)
         await ctx.client.send_command("players/remove", player_id=set_id)
         await _until_players(ctx, {f"lab-{role}" for role in SPEAKERS})
 
 
 @asynccontextmanager
-async def _normalized_by_item(ctx: CheckContext) -> AsyncIterator[None]:
-    """Normalize the volume of tracks and have Sendspin groups play a queue item by item."""
+async def _grouped_set(
+    ctx: CheckContext, layout: str, speakers: Mapping[str, Sequence[str]]
+) -> AsyncIterator[str]:
+    """Yield the player id of a set that leads a group with the stereo speaker."""
+    stereo_id = ctx.player_id(STEREO)
+    async with _combined_set(ctx, layout, speakers) as set_id:
+
+        def grouped() -> bool:
+            stereo = ctx.client.players.get(stereo_id)
+            return stereo is not None and stereo.synced_to == set_id
+
+        try:
+            with ctx.step("groups", LEVEL_ISSUES):
+                await ctx.client.players.group(stereo_id, set_id)
+                await until(grouped, GROUP_TIMEOUT_S, POLL_S)
+            await asyncio.sleep(GROUP_SETTLE_S)
+            yield set_id
+        finally:
+            await stop(ctx, set_id)
+            await ctx.client.players.ungroup(stereo_id)
+
+
+async def _play_alone(
+    ctx: CheckContext, player_id: str, role: str, *, surround: bool = False
+) -> tuple[dict[str, list[float]], str]:
+    """Play the surround track on a player by itself, as one stream, and stop it again.
+
+    Return the levels of the front tones on speaker `role` and the normalization mode. With
+    `surround`, fail unless the surround speaker plays its own channel.
+    """
+    try:
+        started = await play(ctx, player_id, (SURROUND_TONE,), LEVEL_ISSUES)
+        with ctx.step("plays", LEVEL_ISSUES):
+            t0, t1 = await _listen(ctx, role, started)
+            levels = _front_levels(ctx, role, t0, t1)
+        with ctx.step("normalized_as_one_stream", LEVEL_ISSUES):
+            mode = await _normalization(ctx, player_id, as_one_stream=True)
+        if surround:
+            with ctx.step("surround_plays", LEVEL_ISSUES):
+                # a stereo stream leaves the surround speakers silent
+                channel = SPEAKERS[SURROUND][0]
+                freq_hz = _surround_tones(ctx)[channel]
+                heard = tone_levels(ctx.capture(SURROUND, t0, 0), freq_hz, t0, t1)
+                assert min(heard) > SILENCE_DB, f"{channel} at {min(heard):.1f} dBFS on {SURROUND}"
+    finally:
+        await stop(ctx, player_id)
+    return levels, mode
+
+
+def _surround_tones(ctx: CheckContext) -> Mapping[str, float]:
+    """Return the frequency of each channel's tone in the surround track."""
+    tones = next(t for t in ctx.tones.tracks if t.id == SURROUND_TONE).channel_freqs_hz
+    assert tones is not None, f"{SURROUND_TONE} is no surround track"
+    return tones
+
+
+def _front_levels(ctx: CheckContext, role: str, t0: float, t1: float) -> dict[str, list[float]]:
+    """Return the levels over [t0, t1] of the front tones, each on its own output of a speaker."""
+    tones = _surround_tones(ctx)
+    return {
+        channel: tone_levels(ctx.capture(role, t0, output), tones[channel], t0, t1)
+        for output, channel in enumerate(SPEAKERS[FRONT])
+    }
+
+
+def _apart(
+    ctx: CheckContext,
+    layout: str,
+    on_set: Mapping[str, Sequence[float]],
+    on_stereo: Mapping[str, Sequence[float]],
+) -> list[str]:
+    """Record the levels of the front channels; return those the players are not as loud on."""
+    wrong: list[str] = []
+    for channel in on_set:
+        name = f"{layout} {channel}"
+        levels = describe_levels(on_set[channel], on_stereo[channel])
+        ctx.record_property(f"levels_db {name}", levels)
+        if not as_loud(on_set[channel], on_stereo[channel]):
+            wrong.append(f"{name}: {levels}")
+    return wrong
+
+
+@asynccontextmanager
+async def _normalized(ctx: CheckContext) -> AsyncIterator[None]:
+    """Normalize the volume of tracks."""
     previous = await save_core_settings(ctx, STREAMS_DOMAIN, NORMALIZATION_ON)
     try:
-        with ctx.step("settings_apply", LEVEL_ISSUES):
-            await _allow_legacy_clients(ctx, False)
         yield
     finally:
-        await _allow_legacy_clients(ctx, True)
         await save_core_settings(ctx, STREAMS_DOMAIN, previous)
+
+
+@asynccontextmanager
+async def _normalized_by_item(ctx: CheckContext) -> AsyncIterator[None]:
+    """Normalize the volume of tracks and have Sendspin groups play a queue item by item."""
+    async with _normalized(ctx):
+        try:
+            with ctx.step("settings_apply", LEVEL_ISSUES):
+                await _allow_legacy_clients(ctx, False)
+            yield
+        finally:
+            await _allow_legacy_clients(ctx, True)
 
 
 async def _allow_legacy_clients(ctx: CheckContext, allowed: bool) -> None:
@@ -364,14 +465,20 @@ async def _allow_legacy_clients(ctx: CheckContext, allowed: bool) -> None:
         await asyncio.sleep(POLL_S)
 
 
-async def _assert_normalized_by_item(ctx: CheckContext, queue_id: str) -> None:
-    """Fail unless the queue plays its item by itself, with its volume normalized."""
+async def _normalization(ctx: CheckContext, queue_id: str, *, as_one_stream: bool) -> str:
+    """Return the normalization mode of what a queue plays.
+
+    Fail unless it normalizes the volume and plays its items as one stream, or one by one.
+    """
     queue = await ctx.client.send_command("player_queues/get", queue_id=queue_id)
-    assert not queue["flow_mode"], "the queue plays as one stream, which is stereo in this group"
+    assert queue["flow_mode"] == as_one_stream, (
+        f"the queue plays {'as one stream' if queue['flow_mode'] else 'item by item'}"
+    )
     details = queue["current_item"]["streamdetails"]
-    mode = details["volume_normalization_mode"]
+    mode: str = details["volume_normalization_mode"]
     ctx.record_property("normalization", f"{mode} {details['volume_normalization_gain_correct']}")
-    assert mode in ("dynamic", "measurement_only"), f"volume normalization is {mode}"
+    assert mode in ("dynamic", MEASURED), f"volume normalization is {mode}"
+    return mode
 
 
 async def _listen(ctx: CheckContext, role: str, started: float) -> tuple[float, float]:

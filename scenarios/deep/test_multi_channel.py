@@ -9,6 +9,7 @@ from scenarios.checks.multi_channel import (
     SPEAKERS,
     STEREO,
     multi_channel_set_as_loud,
+    multi_channel_set_as_loud_alone,
     multi_channel_set_plays,
 )
 from scenarios.conftest import LabRun
@@ -28,6 +29,13 @@ async def test_multi_channel_level(role: str, run: LabRun, ctx: CheckContext) ->
     """A surround track is as loud on a set as on a stereo speaker in one group."""
     _skip_without(run, *SPEAKERS, STEREO)
     await multi_channel_set_as_loud(ctx)
+
+
+@pytest.mark.roles("sendspin-1")
+async def test_multi_channel_level_alone(role: str, run: LabRun, ctx: CheckContext) -> None:
+    """A surround track is as loud on a set as on a stereo speaker, each by itself."""
+    _skip_without(run, *SPEAKERS, STEREO)
+    await multi_channel_set_as_loud_alone(ctx)
 
 
 def _skip_without(run: LabRun, *speakers: str) -> None:
