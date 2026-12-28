@@ -34,7 +34,10 @@ def test_opt_in_areas() -> None:
     assert areas.all_areas() == ("core", "queue", "streams", "players", "bridge", "library", "tags")
     assert areas.all_expression() == "gate and not (area_frontend or area_multi_channel)"
     assert areas.gate_roles(("frontend",)) == ("slim-1", "sendspin-1", "sendspin-2", "sendspin-3")
-    assert areas.gate_roles(("multi_channel",)) == areas.gate_roles(("frontend",))
+    assert areas.gate_roles(("multi_channel",)) == (
+        *areas.gate_roles(("frontend",)),
+        "sendspin-4",
+    )
 
 
 def test_all_roles() -> None:

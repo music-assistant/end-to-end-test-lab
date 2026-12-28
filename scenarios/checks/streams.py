@@ -611,6 +611,18 @@ async def set_flow_mode(
     return previous
 
 
+async def save_core_settings(
+    ctx: CheckContext, domain: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Save settings of a core controller; return the values they replace."""
+    previous = {
+        key: await ctx.client.send_command("config/core/get_value", domain=domain, key=key)
+        for key in values
+    }
+    await ctx.client.send_command("config/core/save", domain=domain, values=values)
+    return previous
+
+
 def flow_settings(config_values: dict[str, Any]) -> dict[str, str | bool]:
     """Return the value of each setting that decides flow mode, protocol outputs included."""
     for setting, _ in FLOW_SETTINGS:
@@ -779,8 +791,8 @@ async def _crossfade_overlaps(
     """Crossfade the pair and check overlap, gap and skip; with `flow`, in one flow stream."""
     queue_id = ctx.player_id(role)
     first, second = CROSSFADE_PAIR
-    previous = await _save_queue_settings(
-        ctx, {CROSSFADE_DURATION: CROSSFADE_S, CROSSFADE_MODE: STANDARD_CROSSFADE}
+    previous = await save_core_settings(
+        ctx, QUEUES_DOMAIN, {CROSSFADE_DURATION: CROSSFADE_S, CROSSFADE_MODE: STANDARD_CROSSFADE}
     )
     try:
         await _set_crossfade(ctx, queue_id, True)
@@ -834,17 +846,7 @@ async def _crossfade_overlaps(
     finally:
         await stop(ctx, queue_id)
         await _set_crossfade(ctx, queue_id, False)
-        await _save_queue_settings(ctx, previous)
-
-
-async def _save_queue_settings(ctx: CheckContext, values: dict[str, Any]) -> dict[str, Any]:
-    """Save global queue settings; return the values they replace."""
-    previous = {
-        key: await ctx.client.send_command("config/core/get_value", domain=QUEUES_DOMAIN, key=key)
-        for key in values
-    }
-    await ctx.client.send_command("config/core/save", domain=QUEUES_DOMAIN, values=values)
-    return previous
+        await save_core_settings(ctx, QUEUES_DOMAIN, previous)
 
 
 async def _set_crossfade(ctx: CheckContext, queue_id: str, enabled: bool) -> None:
