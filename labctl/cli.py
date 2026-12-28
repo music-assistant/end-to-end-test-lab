@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Coroutine, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator
 from dataclasses import replace
 from http.client import HTTPException
 from pathlib import Path
@@ -125,7 +125,9 @@ def run(
         # built before the lease, so the build holds no slot
         served = _prepare_frontend(config, frontend_ref) if frontend_ref is not None else None
         if any(areas.FRONTEND_AREA in spec.areas for spec in specs):
-            _build_browser_image()
+            _build_image("browser", runs.build_browser_image)
+        if any(areas.SURROUND_ROLE in spec.roles for spec in specs):
+            _build_image("surround player", runs.build_surround_image)
         exit_code = _run_all(config, ref, specs, test_expr, keep, served)
     except subprocess.CalledProcessError as err:
         raise click.ClickException(f"{' '.join(err.cmd)} failed: {err.stderr or ''}") from err
@@ -727,11 +729,11 @@ def _prepare_frontend(config: LabConfig, ref: str) -> frontend.Frontend:
     return served
 
 
-def _build_browser_image() -> None:
-    """Build the tests image of the frontend area, a cached no-op once built; print how long."""
+def _build_image(name: str, build: Callable[[], str]) -> None:
+    """Build an image only some runs need, a cached no-op once built; print how long it took."""
     started = time.monotonic()
-    image = runs.build_browser_image()
-    click.echo(f"browser image {image}, ready after {time.monotonic() - started:.0f} s")
+    image = build()
+    click.echo(f"{name} image {image}, ready after {time.monotonic() - started:.0f} s")
 
 
 def _pin_frontend(config: LabConfig, run: runs.Run, served: frontend.Frontend) -> Path:

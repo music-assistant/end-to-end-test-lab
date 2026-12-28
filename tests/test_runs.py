@@ -6,6 +6,7 @@ import os
 import time
 import tomllib
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -144,6 +145,25 @@ def test_fifo_player(config: LabConfig, kind: str, command_head: list[str]) -> N
     assert project["volumes"] == {f"{role}-fifo": {}}
     # only players that write as fast as the FIFO drains get a rate-limited pacer
     assert ("--bytes-per-second" in pacer["command"]) == (kind in ("slim", "mpd", "cast"))
+
+
+def test_surround_player(config: LabConfig) -> None:
+    """The player on a 5.1 sound card runs its own image; its pacer reads six channels."""
+    run = runs.Run("r1", config.runs_dir / "r1", ("surround-1",))
+    services = runs.render_compose(run, config, Path("/wt"), "img", "tok", SMOKE)["services"]
+    player, pacer = services["surround-1"], services["surround-1-pacer"]
+    assert player["image"] == runs.SURROUND_IMAGE
+    assert player["command"][:7] == [
+        "/fifo/pcm",
+        "sendspin",
+        "daemon",
+        "--url",
+        "ws://ma:8927/sendspin",
+        "--name",
+        "lab-surround-1",
+    ]
+    assert pacer["image"] == runs.PLAYERS_IMAGE
+    assert pacer["command"][-2:] == ["--channels", "6"]
 
 
 def test_load_roles_from_compose(config: LabConfig) -> None:
@@ -343,8 +363,17 @@ def test_frontend_area_runs_its_tests_in_the_browser_image(config: LabConfig) ->
         assert "init" not in tests["tests"]
 
 
-def test_build_browser_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The browser image builds from its directory, with docker's cache and no pull."""
+@pytest.mark.parametrize(
+    ("build", "image", "directory"),
+    [
+        (runs.build_browser_image, "lab/browser:latest", "images/browser"),
+        (runs.build_surround_image, "lab/surround-player:latest", "images/surround-player"),
+    ],
+)
+def test_build_image(
+    monkeypatch: pytest.MonkeyPatch, build: Callable[[], str], image: str, directory: str
+) -> None:
+    """An image only some runs need builds from its directory, with docker's cache and no pull."""
     built: list[tuple[str, ...]] = []
 
     def docker(*args: str) -> str:
@@ -352,8 +381,8 @@ def test_build_browser_image(monkeypatch: pytest.MonkeyPatch) -> None:
         return ""
 
     monkeypatch.setattr(runs, "_docker", docker)
-    assert runs.build_browser_image() == "lab/browser:latest"
-    assert built == [("build", "-q", "-t", "lab/browser:latest", str(REPO_ROOT / "images/browser"))]
+    assert build() == image
+    assert built == [("build", "-q", "-t", image, str(REPO_ROOT / directory))]
 
 
 def test_browser_image_matches_players_image_and_pin() -> None:
