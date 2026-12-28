@@ -7,7 +7,14 @@ import numpy.typing as npt
 import pytest
 
 from labctl.analyze import Capture, Manifest
-from scenarios.checks.multi_channel import misplaced, off_silence, off_tone, tone_levels
+from scenarios.checks.multi_channel import (
+    as_loud,
+    describe_levels,
+    misplaced,
+    off_silence,
+    off_tone,
+    tone_levels,
+)
 from tones.generate import MANIFEST as MANIFEST_FILE
 from tones.generate import RATE, synthesize
 
@@ -114,6 +121,32 @@ def test_off_tone(then: tuple[str, float] | None, heard: str | None) -> None:
         signal = np.concatenate([signal, gain * _tone(tone_id)[2 * RATE :]])
     found = off_tone(_capture(signal), "a1t1", 0.5, 3.5)
     assert found is None if heard is None else found is not None and heard in found, found
+
+
+@pytest.mark.parametrize(
+    ("on_set", "on_stereo", "expected"),
+    [
+        ([-19.7] * 3, [-19.66] * 3, True),
+        # not turned down: a 5.1 set, and a 4.0 set, whose own mix takes a part of it
+        ([-12.0] * 3, [-19.66] * 3, False),
+        ([-16.65] * 3, [-19.66] * 3, False),
+        # turned down too far
+        ([-27.32] * 3, [-19.66] * 3, False),
+        # equally silent, all the time or for one window
+        ([-200.0] * 3, [-200.0] * 3, False),
+        ([-19.66, -200.0, -19.66], [-19.66] * 3, False),
+    ],
+)
+def test_as_loud(on_set: list[float], on_stereo: list[float], expected: bool) -> None:
+    """A tone is as loud on both players only when it is heard on both, at one level."""
+    assert as_loud(on_set, on_stereo) is expected
+
+
+def test_describe_levels() -> None:
+    """The levels of both players and how much louder the set is."""
+    assert describe_levels([-12.0, -12.0, -12.1], [-19.66] * 3) == (
+        "set -12.00 (-12.10 to -12.00), stereo -19.66 (-19.66 to -19.66), difference +7.66"
+    )
 
 
 def _capture(signal: npt.NDArray[np.float64]) -> Capture:

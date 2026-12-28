@@ -17,8 +17,9 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "streams": ("slim-1", "sendspin-1", "cast-1"),
     "players": ("slim-1", "slim-2"),
     "bridge": ("slim-1", "slim-2", "sendspin-1"),
-    # the speakers of a 5.1 set: the front pair, the center with the subwoofer, the surround pair
-    "multi_channel": ("sendspin-1", "sendspin-2", "sendspin-3"),
+    # the speakers of a 5.1 set (the front pair, the center with the subwoofer, the surround pair)
+    # and a stereo speaker to group it with
+    "multi_channel": ("sendspin-1", "sendspin-2", "sendspin-3", "sendspin-4"),
     "library": ("slim-1",),
     # no player: the tag test set only reads files
     "tags": (),
@@ -63,11 +64,13 @@ SOURCE_AREAS = ("streams",)
 # as a live HLS stream
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin, the
-# multi-channel player a third sendspin, and `source_released` wants cast-1
+# multi-channel player a third sendspin and a fourth to group it with, and `source_released`
+# wants cast-1
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
     "sendspin-3",
+    "sendspin-4",
     "airplay-1",
     "dlna-1",
     "slim-1",
