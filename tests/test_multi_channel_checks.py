@@ -8,6 +8,8 @@ import pytest
 
 from labctl.analyze import Capture, Manifest
 from scenarios.checks.multi_channel import (
+    CARD_HEARD_ABOVE_DB,
+    CARD_TONE_TOLERANCE_DB,
     as_loud,
     describe_levels,
     misplaced,
@@ -44,6 +46,44 @@ def test_misplaced(left: tuple[float, float], right: tuple[float, float], wrong:
         for name, heard in (("sendspin-2 left", left), ("sendspin-2 right", right))
     }
     assert [line.split(" should")[0] for line in misplaced(levels, EXPECTED)] == wrong
+
+
+@pytest.mark.parametrize(("lfe_db", "wrong"), [(-12.0, []), (-8.0, ["surround-1 output 3"])])
+def test_misplaced_without_lfe_gain(lfe_db: float, wrong: list[str]) -> None:
+    """On an output without a subwoofer's gain the LFE is as loud as every other channel."""
+    output = "surround-1 output 3"
+    levels = {output: {"front_center": [-140.0] * 3, "lfe": [lfe_db] * 3}}
+    lines = misplaced(levels, {output: "lfe"}, lfe_gain_db=0.0)
+    assert [line.split(" should")[0] for line in lines] == wrong
+
+
+@pytest.mark.parametrize(
+    ("own_db", "other_db", "wrong_on_card", "wrong_on_set"),
+    [
+        # what a player that is getting in sync does to the tones
+        (-12.0, -37.2, False, True),
+        (-13.4, -140.0, False, True),
+        # another channel mixed in, and a channel turned down for it
+        (-12.0, -23.7, True, True),
+        (-16.65, -140.0, True, True),
+    ],
+)
+def test_misplaced_on_the_card(
+    own_db: float, other_db: float, wrong_on_card: bool, wrong_on_set: bool
+) -> None:
+    """The card's limits let a player get in sync and still find channels that are mixed."""
+    output = "surround-1 output 4"
+    # in one window of three
+    own, other = [-12.0, own_db, -12.0], [-140.0, other_db, -140.0]
+    levels = {output: {"side_left": own, "side_right": other}}
+    on_card = misplaced(
+        levels,
+        {output: "side_left"},
+        heard_above_db=CARD_HEARD_ABOVE_DB,
+        tolerance_db=CARD_TONE_TOLERANCE_DB,
+    )
+    assert bool(on_card) == wrong_on_card
+    assert bool(misplaced(levels, {output: "side_left"})) == wrong_on_set
 
 
 @pytest.mark.parametrize(
