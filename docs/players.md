@@ -5,12 +5,13 @@ on 2026-10-27 against `dev` at 291ddf91 (nightly 2.11.0.dev2026102704 base) with
 `lab run --ref dev` (the smoke test on every kind) and `lab run --ref dev --providers <domain>`
 (the provider's journey).
 
-All roles except Sendspin and the source write 48 kHz 16-bit stereo into a FIFO at `/fifo/pcm` on a
-per-role volume. A `<role>-pacer` sidecar (`lab-pacer --input /fifo/pcm`) creates the FIFO, stamps
-every read and is the player's `depends_on` with `service_healthy` (healthy once the FIFO exists),
-so compose stops the player first and the pacer finalizes after the last bytes. Bootstrap sets every
-player that has volume control to 100 (unity gain): AirPlay starts at 20 and the Snapcast builtin
-server at 25, which puts the tone below the analyzer's -60 dB silence floor.
+All roles except Sendspin and the source write 48 kHz 16-bit PCM into a FIFO at `/fifo/pcm` on a
+per-role volume, in stereo except for `surround`, which writes six channels. A `<role>-pacer`
+sidecar (`lab-pacer --input /fifo/pcm`) creates the FIFO, stamps every read and is the player's
+`depends_on` with `service_healthy` (healthy once the FIFO exists), so compose stops the player
+first and the pacer finalizes after the last bytes. Bootstrap sets every player that has volume
+control to 100 (unity gain): AirPlay starts at 20 and the Snapcast builtin server at 25, which puts
+the tone below the analyzer's -60 dB silence floor.
 
 Evidence: tone A (`a1t1`, 433.6 Hz, -12 dBFS) played on each role of one all-roles run
 (20261027-095037-2c09), 8 s of play then stop. "After play" is the first tone sample after the
@@ -237,6 +238,44 @@ its input, which tells when the server released it. Verified on 2026-12-10 again
 20261210-143016-3cb8, 20261210-143156-3763 and 20261210-144529-923e): the tone is heard 1.0 s after
 the select on `sendspin-1` and 1.3 to 1.4 s on `slim-1`, and the source stays connected through a
 whole streams gate.
+
+## surround
+
+The Sendspin player people run on a desktop (`sendspin` from PyPI, pinned in
+`images/surround-player/Dockerfile`) on a virtual 5.1 sound card. It plays to the card as to any
+other, so its own channel order and its own timing are under test, unlike the lab's client behind
+the `sendspin` roles. Only the `multi_channel` area and the deep run boot it: it is no player kind,
+so the smoke test, `--all` and `--providers` do not know it.
+
+Image `lab/surround-player:latest`: Debian with PipeWire and the player in a venv of its own. The
+card is a PipeWire null sink with the positions `FL FR FC LFE RL RR` (`sound-card.conf`), which the
+player opens through ALSA's `pipewire` device. The entrypoint `on-sound-card <fifo> <player
+command>` starts the card, records what it plays with `pw-record` into the FIFO as 48 kHz 16-bit
+PCM in six channels, and then runs the player command. It knows nothing of the player, so another
+player for this card only needs its own command. The pacer runs with `--channels 6`
+(`FIFO_CHANNELS` in `labctl/runs.py`) and `Capture.load(..., channel=n)` reads one output:
+
+| Channel | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| Output of the card | front left | front right | center | LFE | rear left | rear right |
+
+The surround pair of 5.1, `side_left` and `side_right` in the server and in `channel_freqs_hz`,
+plays on the card's rear outputs.
+
+Command: `sendspin daemon --url ws://ma:8927/sendspin --name lab-surround-1 --audio-device pipewire
+--hardware-volume false --log-level DEBUG`. The provider is the builtin `sendspin`, nothing to set
+up. The player asks the device how many channels it takes, and ALSA's `pipewire` device takes more
+than the card has, so the server offers 7.1 next to 5.1. It starts in stereo; a check picks the
+layout with the `output_channels` setting (`Output channels` in the player's settings).
+
+At the start of a stream the player is about 43 ms off its play-at time. It repeats up to 96 samples
+a second until it is in time, about 26 s later, and logs its distance as `Sync error`. Meanwhile a
+tone reads up to 1.3 dB low, and the tones of `a6t1` that belong to other outputs read up to
+-37.2 dBFS beside it. `surround_card_plays` measures right after the start, so it has limits of its
+own: the output's tone within 2 dB, and no other tone above -30 dBFS. A channel in the wrong place
+is at -12 dBFS, and of the channels the server mixes into others the loudest is at -23.7 dBFS or
+more, so both are found. A lone channel that leaks into another below -30 dBFS is not found on this
+role; the check of the 5.1 set finds one from -60 dBFS.
 
 # Bench devices
 
