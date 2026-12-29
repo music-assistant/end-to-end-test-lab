@@ -2,6 +2,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,7 +37,8 @@ class EventClient extends AbstractStreamClient<StreamClientConfigurationImpl, Ht
 
     @Override
     protected HttpRequest createRequest(StreamRequestMessage message) {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(message.getUri().toString()));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(message.getUri().toString()))
+            .timeout(Duration.ofSeconds(configuration.getTimeoutSeconds()));
         for (Map.Entry<String, List<String>> header : message.getHeaders().entrySet()) {
             if (!SET_BY_JDK.contains(header.getKey().toLowerCase())) {
                 header.getValue().forEach(value -> request.header(header.getKey(), value));

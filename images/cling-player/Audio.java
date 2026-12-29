@@ -57,6 +57,16 @@ class Audio {
         return session == null ? 0 : session.position;
     }
 
+    /** Return whether there is audio left to write, also while paused. */
+    synchronized boolean isPlaying() {
+        return session != null && !session.finished;
+    }
+
+    /** Return the URI {@code from} goes on with, or null without one or once it is replaced. */
+    private synchronized String advance(Session from) {
+        return session == from ? from.next.get() : null;
+    }
+
     private void scale(byte[] chunk, int length) {
         double gain = muted ? 0 : volume / 100.0;
         if (gain == 1) {
@@ -71,6 +81,7 @@ class Audio {
 
     private class Session extends Thread {
         volatile double position;
+        volatile boolean finished;
         private final Supplier<String> next;
         private final Runnable ended;
         private String uri;
@@ -90,7 +101,7 @@ class Audio {
         public void run() {
             try (OutputStream output = new FileOutputStream(fifo)) {
                 while (uri != null && play(output)) {
-                    uri = next.get();
+                    uri = advance(this);
                     position = 0;
                 }
             } catch (IOException ex) {
@@ -101,6 +112,7 @@ class Audio {
             }
             if (!isCancelled()) {
                 ClingPlayer.LOG.info("nothing left to play");
+                finished = true;
                 ended.run();
             }
         }

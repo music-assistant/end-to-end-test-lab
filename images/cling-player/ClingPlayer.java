@@ -144,6 +144,8 @@ public class ClingPlayer {
     public static class Transport extends AVTransport {
         final Audio audio;
         private final Runnable ended;
+        // where Play starts, set by a seek while stopped
+        double startAt;
         private MediaInfo next;
 
         Transport(UnsignedIntegerFourBytes id, LastChange lastChange, Audio audio, Runnable ended) {
@@ -162,10 +164,18 @@ public class ClingPlayer {
         }
 
         void start(double position) {
+            startAt = 0;
             audio.start(getMediaInfo().getCurrentURI(), position, this::takeNext, ended);
         }
 
-        void setCurrent(MediaInfo media) {
+        void load(URI uri, String metadata) {
+            // first, or the track that plays could still go on to the next one and replace this
+            audio.stop();
+            setCurrent(new MediaInfo(uri.toString(), metadata));
+        }
+
+        private void setCurrent(MediaInfo media) {
+            startAt = 0;
             setMediaInfo(media);
             URI uri = URI.create(media.getCurrentURI());
             getLastChange().setEventedValue(
@@ -179,7 +189,7 @@ public class ClingPlayer {
         }
 
         /** Make the next media the current one and return its URI, or null without a next one. */
-        private synchronized String takeNext() {
+        synchronized String takeNext() {
             if (next == null) {
                 return null;
             }
@@ -201,7 +211,7 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState> setTransportURI(URI uri, String metadata) {
-            getTransport().setCurrent(new MediaInfo(uri.toString(), metadata));
+            getTransport().load(uri, metadata);
             return Halted.class;
         }
     }
@@ -219,7 +229,7 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> setTransportURI(URI uri, String metadata) {
-            getTransport().setCurrent(new MediaInfo(uri.toString(), metadata));
+            getTransport().load(uri, metadata);
             return Halted.class;
         }
 
@@ -235,12 +245,13 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> play(String speed) {
-            getTransport().start(0);
+            getTransport().start(getTransport().startAt);
             return Running.class;
         }
 
         @Override
         public Class<? extends AbstractState<?>> next() {
+            getTransport().takeNext();
             return null;
         }
 
@@ -251,6 +262,7 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> seek(SeekMode unit, String target) {
+            getTransport().startAt = ModelUtil.fromTimeString(target);
             return null;
         }
     }
@@ -262,7 +274,7 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> setTransportURI(URI uri, String metadata) {
-            getTransport().setCurrent(new MediaInfo(uri.toString(), metadata));
+            getTransport().load(uri, metadata);
             return Halted.class;
         }
 
@@ -272,7 +284,8 @@ public class ClingPlayer {
         }
 
         public Class<? extends AbstractState<?>> ended() {
-            return Halted.class;
+            // another track may have started since this one ended
+            return getTransport().audio.isPlaying() ? null : Halted.class;
         }
 
         @Override
@@ -293,6 +306,9 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> next() {
+            if (getTransport().takeNext() != null) {
+                getTransport().start(0);
+            }
             return null;
         }
 
@@ -315,7 +331,7 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> setTransportURI(URI uri, String metadata) {
-            getTransport().setCurrent(new MediaInfo(uri.toString(), metadata));
+            getTransport().load(uri, metadata);
             return Halted.class;
         }
 
