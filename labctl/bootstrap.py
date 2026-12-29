@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import aiohttp
@@ -191,6 +192,16 @@ async def add_music_folder(client: MusicAssistantClient, path: str) -> str:
     return instance_id
 
 
+async def add_provider(
+    client: MusicAssistantClient, domain: str, values: Mapping[str, Mapping[str, Any]]
+) -> str:
+    """Add a provider with `values` for its setup flow, by step id; return its instance id."""
+    step = await client.send_command("config/providers/setup", provider_domain=domain)
+    step = await _answer_flow(client, step, values, domain)
+    instance_id: str = step["result"]["instance_id"]
+    return instance_id
+
+
 async def _add_player_providers(
     client: MusicAssistantClient, roles: tuple[str, ...], devices: dict[str, Device]
 ) -> None:
@@ -270,18 +281,13 @@ async def _run_source_setup(client: MusicAssistantClient, player_id: str) -> Non
 
 async def _add_media_server(client: MusicAssistantClient, server: MediaServer) -> list[str]:
     """Set up a media server's provider instances through their flow; return the instance ids."""
-    instance_ids = []
-    for values in server.setups():
-        step = await client.send_command("config/providers/setup", provider_domain=server.domain)
-        step = await _answer_flow(client, step, values, server.domain)
-        instance_ids.append(step["result"]["instance_id"])
-    return instance_ids
+    return [await add_provider(client, server.domain, values) for values in server.setups()]
 
 
 async def _answer_flow(
     client: MusicAssistantClient,
     step: dict[str, Any],
-    values: dict[str, dict[str, Any]],
+    values: Mapping[str, Mapping[str, Any]],
     subject: str,
 ) -> dict[str, Any]:
     """Answer a setup flow from `step` on with `values` by step id; return its finish step.
