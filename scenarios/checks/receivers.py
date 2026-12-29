@@ -49,7 +49,7 @@ ffmpeg -v error -i "$file" -f s16le -ar 44100 -ac 2 - |
         --cmdpipe {SENDER_PIPE} --port "$port" --volume 100 "$@" "$host"
 """
 
-# measured 0.6 s from the sender's start on sendspin (2026-12-29)
+# measured from the sender's start 0.6 to 0.9 s on sendspin and 1.8 s on slim (2026-12-29)
 HEARD_TIMEOUT_S = 15.0
 HEARD_MIN_S = 5.0
 # what the player still holds when the sender stops
@@ -77,7 +77,7 @@ async def airplay_receiver_plays(ctx: CheckContext, role: str) -> None:
             with ctx.step("heard", RECEIVER_ISSUES):
                 heard = await hear(ctx, role, SENT_TONE, started, HEARD_MIN_S, HEARD_TIMEOUT_S)
                 ctx.record_property("receiver_heard_s", round(heard.t0 - started, 2))
-        stopped = time.time()
+            stopped = time.time()
         with ctx.step("ends", RECEIVER_ISSUES):
 
             def player_stopped() -> bool:
@@ -87,7 +87,10 @@ async def airplay_receiver_plays(ctx: CheckContext, role: str) -> None:
             await until(player_stopped, SESSION_END_TIMEOUT_S, POLL_S)
             ctx.record_property("receiver_ended_s", round(time.time() - stopped, 2))
         with ctx.step("silent", RECEIVER_ISSUES):
-            sound = sound_after(ctx.capture(role, stopped).timeline(), stopped)
+            timeline = ctx.capture(role, stopped).timeline()
+            last = max((seg.t1 for seg in timeline if seg.kind != "silence"), default=stopped)
+            ctx.record_property("receiver_silent_s", round(last - stopped, 2))
+            sound = sound_after(timeline, stopped)
             assert not sound, f"sound after the sender stopped: {describe(sound, stopped)}"
 
 
