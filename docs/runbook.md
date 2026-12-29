@@ -47,7 +47,7 @@ lab run --ref <ref> [--providers <list>] [--areas <areas> | --all | --deep] [-k 
   - a music provider by its domain: `spotify`, `apple_music`, `tidal`, `ytmusic`, `qobuz`, `deezer`. It resolves to the frozen account set of that provider (`spotify` is `spotify-a`) and fails when there is none or more than one; a set name such as `spotify-a` works as well.
   - a media server: `jellyfin` or `plex`, see [Media servers](#media-servers).
   - a bench device id from `[devices]` (`sonos-1`), or `devices` for every registered one, over every protocol the device speaks; `<id>:<domain>` (`wiim-1:airplay`) or `devices:<domain>` takes one protocol. See Hardware.
-- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `multi_channel` and `frontend`, see [Frontend area](#frontend-area)).
+- `--areas` is a comma-separated list of gate areas (`AREA_ROLES` in `labctl/areas.py`: `core`, `queue`, `streams`, `players`, `bridge`, `library`, `tags`, and the opt-in `multi_channel`, `receivers` and `frontend`, see [Frontend area](#frontend-area)).
 - `-k` is a pytest `-k` expression. It narrows whichever mode the other flags picked; the smoke test only runs when nothing is listed. The smoke run has the smoke test, parametrized over every role; music runs have `continuity`, `external_pause`, `last_track_ends_clean`, `long_track_starts_fast` and `provider_reload`, see Account sets.
 - `--keep` leaves the run up instead of tearing it down and keeps its lease as a hold, see below.
 - `--on-demand` adds the on-demand bench scenarios to the device runs. They do what a run must not do unasked, such as cutting a device's power, so other runs leave them out; pick them with `-k`. See Apple setups.
@@ -57,7 +57,7 @@ The flags pick what runs:
 
 - `--areas <a>,<b>`: a gate with `-m "gate and (area_core or area_<a> ...)"`, `core` always included. The roles are the union of the areas' roles, or the listed player providers plus `slim-1` for `core`, so `core` never skips. Listed player providers also add their journeys, `or provider_<domain>`, since most areas run on fixed roles and would leave the listed players idle. A narrowed `players`, `bridge` or `frontend` gate still boots that area's roles: the `players` and `bridge` journeys run on `slim-1` with the others as partners, and the browser switches between the frontend area's two players.
 - Player providers without `--areas`, `--all` or `--deep`: a gate over `core` and each provider's journey, `-m "gate and (area_core or provider_<domain> ...)"`, on the listed players plus `slim-1` for `core`. `dlna` also boots `cling-1`, a DLNA renderer on another UPnP library (`COMPANION_ROLES`), here and next to `--areas` and `--deep`.
-- `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend or area_multi_channel)"`: every other area and every journey, on those areas' roles plus one player of each kind.
+- `--all`: a gate over everything but the opt-in areas, `-m "gate and not (area_frontend or area_multi_channel or area_receivers)"`: every other area and every journey, on those areas' roles plus one player of each kind.
 - Music providers: one music run per account set (`-m music`), one after another, each under its own lease, on the first listed player provider or `sendspin-1`. No rerun.
 - Media servers: one run per server (`-m media`) under its own lease, on the first listed player provider or `sendspin-1`, rerun once like a gate, see [Media servers](#media-servers).
 - Devices: one bench run per protocol, see Hardware.
@@ -178,7 +178,7 @@ Each run, a gate's rerun too, gets its own copy of the build in its run dir, `fr
 
 ### Frontend area
 
-`--areas frontend` runs browser tests of the frontend the run's server serves: Playwright drives a headless Chromium in the tests container. The area is opt-in: `--all` and `--deep` leave it out (`--all` collects `-m "gate and not (area_frontend or area_multi_channel)"`) until it has run green often enough to join the nightly runs. As in every gate, `core` runs too and a failed test is rerun once.
+`--areas frontend` runs browser tests of the frontend the run's server serves: Playwright drives a headless Chromium in the tests container. The area is opt-in: `--all` and `--deep` leave it out (`--all` collects `-m "gate and not (area_frontend or area_multi_channel or area_receivers)"`) until it has run green often enough to join the nightly runs. As in every gate, `core` runs too and a failed test is rerun once.
 
 ```
 lab run --ref dev --frontend main --areas frontend            # the frontend's main branch
@@ -1078,6 +1078,14 @@ ssh lab "docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/music-
 ssh lab 'nano /srv/lab/src/config/lab.toml'
 lab run --ref dev
 ```
+
+Then run the `receivers` area on `dev`:
+
+```
+lab run --ref dev --areas receivers
+```
+
+A run takes its binaries from the pinned image and only the Python source from the ref, so this is the run that shows whether the image's `shairport-sync` and `go-librespot` still work with Music Assistant. The tests record the versions they ran on in `junit.xml` (`shairport_sync`, `go_librespot`).
 
 labd does not read `[images]`, so it needs no restart. Update the digest when a ref fails at server start with `this ref needs a newer base image` (its PyAV pin is newer than the one in the base image). The stable image follows the `stable` tag and every run pulls it.
 

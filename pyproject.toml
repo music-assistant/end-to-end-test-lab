@@ -63,6 +63,7 @@ markers = [
     "area_players: gate area players",
     "area_bridge: gate area bridge",
     "area_multi_channel: gate area multi_channel, opt-in",
+    "area_receivers: gate area receivers, opt-in",
     "area_library: gate area library",
     "area_tags: gate area tags",
     "area_frontend: gate area frontend, opt-in: browser tests of the frontend",

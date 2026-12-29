@@ -31,6 +31,8 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
     "library": ("slim-1",),
     # no player: the tag test set only reads files
     "tags": (),
+    # a player that plays a live source at its play times and one that plays it as it arrives
+    "receivers": ("slim-1", "sendspin-1"),
     # players for the browser to switch between, and a Sendspin leader with two members to group
     "frontend": ("slim-1", "sendspin-1", "sendspin-2", "sendspin-3"),
 }
@@ -38,7 +40,7 @@ AREA_ROLES: dict[str, tuple[str, ...]] = {
 FRONTEND_AREA = "frontend"
 # areas a gate runs only when --areas names them, never with --all: new areas stay out of the
 # gates everyone starts until they have proven steady
-OPT_IN_AREAS = (FRONTEND_AREA, "multi_channel")
+OPT_IN_AREAS = (FRONTEND_AREA, "multi_channel", "receivers")
 # areas whose tests need every role of the area: the players and bridge journeys run on core's role
 # with the area's other roles as partners, a multi-channel player is made of all its speakers, and
 # the browser selects one player after the other and groups the Sendspin ones; a gate narrowed by
