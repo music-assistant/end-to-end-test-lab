@@ -32,6 +32,7 @@ PLAYERS_IMAGE = "lab/players:latest"
 BROWSER_IMAGE = "lab/browser:latest"
 # the player on a virtual 5.1 sound card, with the sound server that makes the card
 SURROUND_IMAGE = "lab/surround-player:latest"
+CLING_IMAGE = "lab/cling-player:latest"
 POTOKEN_SERVICE = "potoken"
 RADIO_SERVICE = "radio"
 RADIO_PORT = 8000
@@ -47,7 +48,7 @@ FIFO = "/fifo/pcm"
 FIFO_CHANNELS = {"surround": 6}
 PCM_BYTES_PER_SECOND = 48000 * 2 * 2
 # players that write as fast as the FIFO drains; their pacer drains it at the PCM rate
-UNPACED_KINDS = ("slim", "mpd", "cast")
+UNPACED_KINDS = ("slim", "mpd", "cast", "cling")
 # a device's `capture` is an HDMI capture card, which records stereo
 DEVICE_CAPTURE_CHANNELS = 2
 # the sound cards of the hardware the session holds
@@ -399,6 +400,16 @@ def build_surround_image() -> str:
     """
     _docker("build", "-q", "-t", SURROUND_IMAGE, str(REPO_ROOT / "images/surround-player"))
     return SURROUND_IMAGE
+
+
+def build_cling_image() -> str:
+    """Build the image of the DLNA renderer on Cling; return its tag.
+
+    It builds on the players image, so docker's layer cache makes this a no-op unless that image or
+    `images/cling-player` changed.
+    """
+    _docker("build", "-q", "-t", CLING_IMAGE, str(REPO_ROOT / "images/cling-player"))
+    return CLING_IMAGE
 
 
 def prepare_worktree(worktree: Path, cliairplay: Path) -> None:
@@ -1003,6 +1014,8 @@ def _player_service(run: Run, role: str, config: LabConfig) -> dict[str, Any]:
                     pipeline,
                 ],
             }
+        case "cling":
+            return {"image": CLING_IMAGE, "command": [name, str(_identity(run, role)), FIFO]}
         case "slim":
             squeezelite = (
                 # -u X: resample to the output rate even when it is no multiple of the source rate

@@ -123,6 +123,7 @@ def test_source(config: LabConfig) -> None:
     [
         ("airplay", ["-a", "lab-airplay-1"]),
         ("dlna", ["gmediarender", "-f", "lab-dlna-1"]),
+        ("cling", ["lab-cling-1"]),
         ("slim", ["sh", "-c"]),
         ("snap", ["snapclient", "--player", "file:filename=/fifo/pcm", "--hostID", "lab-snap-1"]),
         ("mpd", ["mpd", "--no-daemon"]),
@@ -144,7 +145,7 @@ def test_fifo_player(config: LabConfig, kind: str, command_head: list[str]) -> N
     assert f"{role}-fifo:/fifo" in pacer["volumes"]
     assert project["volumes"] == {f"{role}-fifo": {}}
     # only players that write as fast as the FIFO drains get a rate-limited pacer
-    assert ("--bytes-per-second" in pacer["command"]) == (kind in ("slim", "mpd", "cast"))
+    assert ("--bytes-per-second" in pacer["command"]) == (kind in ("slim", "mpd", "cast", "cling"))
 
 
 def test_surround_player(config: LabConfig) -> None:
@@ -385,6 +386,7 @@ def test_frontend_area_runs_its_tests_in_the_browser_image(config: LabConfig) ->
     [
         (runs.build_browser_image, "lab/browser:latest", "images/browser"),
         (runs.build_surround_image, "lab/surround-player:latest", "images/surround-player"),
+        (runs.build_cling_image, "lab/cling-player:latest", "images/cling-player"),
     ],
 )
 def test_build_image(

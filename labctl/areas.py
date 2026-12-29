@@ -13,6 +13,11 @@ CORE_AREA = "core"
 # a Sendspin player for desktops on a virtual 5.1 sound card, in an image of its own; no player
 # kind, so only the runs that test 5.1 on it boot it
 SURROUND_ROLE = "surround-1"
+# a DLNA renderer on Cling, another UPnP library than the one behind the `dlna` kind, in an image of
+# its own; no player kind, so only a gate over the DLNA provider and the deep run boot it
+CLING_ROLE = "cling-1"
+# roles that come with a listed player provider, next to those of its kind
+COMPANION_ROLES = {"dlna": (CLING_ROLE,)}
 # gate roles per area; a run started with --areas boots the union of the selected areas' roles
 AREA_ROLES: dict[str, tuple[str, ...]] = {
     CORE_AREA: ("slim-1",),
@@ -68,7 +73,8 @@ SOURCE_AREAS = ("streams",)
 SOURCE_PROTOCOLS = ("chromecast", "sonos")
 # every role a deep run boots: the deep matrices want two of slim, snap and sendspin, the
 # multi-channel player a third sendspin and a fourth to group it with, 5.1 on one player the
-# player on a 5.1 sound card, and `source_released` wants cast-1
+# player on a 5.1 sound card, `source_released` wants cast-1, and the queue checks also run on the
+# second DLNA renderer
 DEEP_ROLES = (
     "sendspin-1",
     "sendspin-2",
@@ -83,6 +89,7 @@ DEEP_ROLES = (
     "mpd-1",
     "cast-1",
     SURROUND_ROLE,
+    CLING_ROLE,
     SOURCE_ROLE,
 )
 # --providers word for every registered bench device
@@ -209,6 +216,11 @@ def with_source(roles: tuple[str, ...], areas: Iterable[str]) -> tuple[str, ...]
     if SOURCE_ROLE in roles or not any(area in SOURCE_AREAS for area in areas):
         return roles
     return (*roles, SOURCE_ROLE)
+
+
+def with_companion_roles(roles: tuple[str, ...], domains: Iterable[str]) -> tuple[str, ...]:
+    """Return `roles` with the roles added that come with the player providers `domains`."""
+    return (*roles, *(role for domain in domains for role in COMPANION_ROLES.get(domain, ())))
 
 
 def all_roles() -> tuple[str, ...]:

@@ -84,6 +84,23 @@ def test_players_alone() -> None:
     )
 
 
+def test_dlna_journey_on_two_renderers() -> None:
+    """The DLNA journey also gets the renderer on Cling, which no other gate boots."""
+    [alone] = specs(Providers(kinds=("dlna",)))
+    assert alone.roles == ("slim-1", "dlna-1", "cling-1")
+    assert (alone.purpose, alone.marker) == (
+        "gate dev dlna",
+        "gate and (area_core or provider_dlna)",
+    )
+    [narrowed] = specs(Providers(kinds=("dlna",)), gate_areas=("queue",))
+    assert narrowed.roles == ("slim-1", "dlna-1", "cling-1")
+    [everything] = specs(all_areas=True)
+    assert "cling-1" not in everything.roles
+    assert "cling-1" in specs(deep=True)[0].roles
+    listed = specs(Providers(kinds=("dlna",)), deep=True)[0]
+    assert listed.roles == ("dlna-1", "cling-1", "source-1")
+
+
 def test_all() -> None:
     """Everything marked gate but the opt-in areas, on every area's roles plus one of each kind."""
     [spec] = specs(all_areas=True, keep=True)
@@ -195,7 +212,7 @@ def test_keep_one_protocol() -> None:
 def test_deep() -> None:
     """The deep run on every deep role, then every frozen set on sendspin-1."""
     deep, spotify, tidal = specs(deep=True)
-    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 14)
+    assert (deep.purpose, deep.marker, deep.deep, len(deep.roles)) == ("deep dev", "deep", True, 15)
     assert spotify == RunSpec(
         "deep", "deep dev spotify-a", ("sendspin-1",), "music", account_set="spotify-a", deep=True
     )

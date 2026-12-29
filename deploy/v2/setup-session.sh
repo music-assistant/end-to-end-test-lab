@@ -68,6 +68,7 @@ cd /opt/lab
 docker build -q -t lab/players:latest -f images/players/Dockerfile . >/dev/null
 docker build -q -t lab/browser:latest images/browser >/dev/null
 docker build -q -t lab/surround-player:latest images/surround-player >/dev/null
+docker build -q -t lab/cling-player:latest images/cling-player >/dev/null
 # the media servers of runs with --providers jellyfin or plex, large downloads; see
 # labctl/media_server.py
 docker pull -q jellyfin/jellyfin:latest >/dev/null

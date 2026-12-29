@@ -35,7 +35,7 @@ async def test_player_airplay(role: str, ctx: CheckContext) -> None:
 
 
 @pytest.mark.provider_dlna
-@pytest.mark.roles("dlna-1")
+@pytest.mark.roles("dlna-1", "cling-1")
 async def test_player_dlna(role: str, ctx: CheckContext) -> None:
     """A DLNA player plays an album, resumes, skips, sets volume and announces."""
     await _journey(ctx, role)
