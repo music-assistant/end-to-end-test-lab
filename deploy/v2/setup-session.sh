@@ -23,7 +23,7 @@ if ! pct status "$CTID" >/dev/null 2>&1; then
   pct create "$CTID" "$tmpl" --hostname "${LAB_HOSTNAME:-session}" --unprivileged 1 \
     --features nesting=1,keyctl=1 \
     --cores 4 --memory 6144 --swap 1024 --rootfs local-lvm:40 \
-    --net0 "$net,gw=$LAB_GATEWAY" --nameserver 1.1.1.1 \
+    --net0 "$net,gw=$LAB_GATEWAY" --nameserver "${LAB_NAMESERVERS:-1.1.1.1}" \
     --mp0 /srv/lab,mp=/srv/lab --onboot 0 --tags lab-v2 --ssh-public-keys "$KEYS"
   pct start "$CTID"
   sleep 5

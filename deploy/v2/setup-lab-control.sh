@@ -31,7 +31,7 @@ if ! pct status "$CTID" >/dev/null 2>&1; then
   net="name=eth0,bridge=$LAB_BRIDGE${LAB_VLAN:+,tag=$LAB_VLAN},ip=$LAB_CONTROL_IP/${LAB_SUBNET#*/}"
   pct create "$CTID" "$tmpl" --hostname lab-control --unprivileged 1 --features nesting=1 \
     --cores 1 --memory 512 --swap 256 --rootfs local-lvm:8 \
-    --net0 "$net,gw=$LAB_GATEWAY" --nameserver 1.1.1.1 \
+    --net0 "$net,gw=$LAB_GATEWAY" --nameserver "${LAB_NAMESERVERS:-1.1.1.1}" \
     --mp0 /srv/lab,mp=/srv/lab --onboot 1 --startup order=1 --tags lab-v2 \
     --ssh-public-keys "$keys"
   pct start "$CTID"

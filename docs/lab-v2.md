@@ -193,6 +193,9 @@ LAB_BUILD_IP=10.50.0.30
 LAB_SESSION_START=10.50.0.101
 # session n's device runs in the n-th /29 from here
 LAB_RUN_START=10.50.0.128
+# optional: the DNS servers of the lab's containers, in order (default 1.1.1.1). Docker waits 4 s
+# for one that does not answer before it tries the next, so the first has to be reliable
+LAB_NAMESERVERS="10.50.0.1 9.9.9.9"
 # optional: the memory of a HAOS VM in MB (default 4096), HAOS VM n at VM id 300+n, and the
 # ESPHome devices, by address or hostname, that the HAOS template's Home Assistant adds
 LAB_HAOS_MEMORY=4096
