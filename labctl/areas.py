@@ -16,8 +16,8 @@ SURROUND_ROLE = "surround-1"
 # a DLNA renderer on Cling, another UPnP library than the one behind the `dlna` kind, in an image of
 # its own; no player kind, so only a gate over the DLNA provider and the deep run boot it
 CLING_ROLE = "cling-1"
-# roles the journey of a provider runs on next to the first one of its kind
-JOURNEY_ROLES = {"dlna": (CLING_ROLE,)}
+# roles that come with a listed player provider, next to those of its kind
+COMPANION_ROLES = {"dlna": (CLING_ROLE,)}
 # gate roles per area; a run started with --areas boots the union of the selected areas' roles
 AREA_ROLES: dict[str, tuple[str, ...]] = {
     CORE_AREA: ("slim-1",),
@@ -218,9 +218,9 @@ def with_source(roles: tuple[str, ...], areas: Iterable[str]) -> tuple[str, ...]
     return (*roles, SOURCE_ROLE)
 
 
-def with_journey_roles(roles: tuple[str, ...], domains: Iterable[str]) -> tuple[str, ...]:
-    """Return `roles` with the roles added that only the journeys of `domains` run on."""
-    return (*roles, *(role for domain in domains for role in JOURNEY_ROLES.get(domain, ())))
+def with_companion_roles(roles: tuple[str, ...], domains: Iterable[str]) -> tuple[str, ...]:
+    """Return `roles` with the roles added that come with the player providers `domains`."""
+    return (*roles, *(role for domain in domains for role in COMPANION_ROLES.get(domain, ())))
 
 
 def all_roles() -> tuple[str, ...]:

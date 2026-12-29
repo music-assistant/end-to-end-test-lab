@@ -13,6 +13,7 @@ import org.fourthline.cling.model.meta.LocalDevice;
 import org.fourthline.cling.model.meta.LocalService;
 import org.fourthline.cling.model.meta.ManufacturerDetails;
 import org.fourthline.cling.model.meta.ModelDetails;
+import org.fourthline.cling.model.types.ServiceType;
 import org.fourthline.cling.model.types.UDADeviceType;
 import org.fourthline.cling.model.types.UDN;
 import org.fourthline.cling.model.types.UnsignedIntegerFourBytes;
@@ -104,6 +105,12 @@ public class ClingPlayer {
             @Override
             public StreamClient<?> createStreamClient() {
                 return new EventClient(getSyncProtocolExecutorService());
+            }
+
+            @Override
+            public ServiceType[] getExclusiveServiceTypes() {
+                // look for no other devices on the network
+                return null;
             }
         });
         upnp.getRegistry().addDevice(device);

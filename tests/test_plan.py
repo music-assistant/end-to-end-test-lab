@@ -85,7 +85,7 @@ def test_players_alone() -> None:
 
 
 def test_dlna_journey_on_two_renderers() -> None:
-    """The DLNA journey also gets the renderer on Cling, which no other run of the gates boots."""
+    """The DLNA journey also gets the renderer on Cling, which no other gate boots."""
     [alone] = specs(Providers(kinds=("dlna",)))
     assert alone.roles == ("slim-1", "dlna-1", "cling-1")
     assert (alone.purpose, alone.marker) == (
@@ -97,6 +97,8 @@ def test_dlna_journey_on_two_renderers() -> None:
     [everything] = specs(all_areas=True)
     assert "cling-1" not in everything.roles
     assert "cling-1" in specs(deep=True)[0].roles
+    listed = specs(Providers(kinds=("dlna",)), deep=True)[0]
+    assert listed.roles == ("dlna-1", "cling-1", "source-1")
 
 
 def test_all() -> None:
