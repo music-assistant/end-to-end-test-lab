@@ -122,7 +122,8 @@ to set up; discovery finds it next to `dlna-1`.
 Where it differs from gmediarender:
 
 - It refuses an empty next URI with error 402, so the server cannot take back a next track it has
-  set. gmediarender accepts one.
+  set. gmediarender accepts one. Both keep the next track when they get a new current one, so here
+  a leftover one plays after it, unless the server hands over another in time.
 - It starts without media (`NO_MEDIA_PRESENT`), where `Stop` is the only action it offers and even
   that one is refused with error 701. gmediarender starts stopped and offers `PLAY`.
 - It offers `Next` and `Previous` while it plays, and no `Seek` while it is paused.

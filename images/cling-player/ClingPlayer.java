@@ -168,6 +168,7 @@ public class ClingPlayer {
             audio.start(getMediaInfo().getCurrentURI(), position, this::takeNext, ended);
         }
 
+        /** Take new current media. The next media stays, as it does on gmediarender. */
         void load(URI uri, String metadata) {
             // first, or the track that plays could still go on to the next one and replace this
             audio.stop();
