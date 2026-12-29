@@ -49,10 +49,10 @@ ffmpeg -v error -i "$file" -f s16le -ar 44100 -ac 2 - |
         --cmdpipe {SENDER_PIPE} --port "$port" --volume 100 "$@" "$host"
 """
 
-# measured from the sender's start 0.6 to 0.9 s on sendspin and 1.8 s on slim (2026-12-29)
+# measured from the sender's start 0.6 to 2.6 s on sendspin and 1.6 to 1.8 s on slim (2026-12-29)
 HEARD_TIMEOUT_S = 15.0
 HEARD_MIN_S = 5.0
-# what the player still holds when the sender stops
+# what the player still holds when the sender stops, measured 0.1 s on sendspin and 1.0 s on slim
 MAX_SOUND_AFTER_STOP_S = 3.0
 # the receiver ends a session 10 s after its client left, and only then stops the player
 SESSION_END_TIMEOUT_S = 20.0
@@ -67,7 +67,6 @@ DAEMON_STAYS_UP_S = 10.0
 async def airplay_receiver_plays(ctx: CheckContext, role: str) -> None:
     """Check what an AirPlay sender plays to the role's receiver is heard, and stops with it."""
     player_id = ctx.player_id(role)
-    ctx.record_property("shairport_sync", (await run_in(SERVER, ["shairport-sync", "-V"])).strip())
     async with _plugin(ctx, "airplay_receiver", {"players": {CONNECTED_PLAYERS: [player_id]}}):
         with ctx.step("announced", RECEIVER_ISSUES):
             receiver = await announced(RAOP_SERVICE, f"lab-{role}")
@@ -78,6 +77,9 @@ async def airplay_receiver_plays(ctx: CheckContext, role: str) -> None:
                 heard = await hear(ctx, role, SENT_TONE, started, HEARD_MIN_S, HEARD_TIMEOUT_S)
                 ctx.record_property("receiver_heard_s", round(heard.t0 - started, 2))
             stopped = time.time()
+        # not earlier, so a binary that does not run fails the check at what no longer works
+        version = await run_in(SERVER, ["shairport-sync", "-V"])
+        ctx.record_property("shairport_sync", version.strip())
         with ctx.step("ends", RECEIVER_ISSUES):
 
             def player_stopped() -> bool:
