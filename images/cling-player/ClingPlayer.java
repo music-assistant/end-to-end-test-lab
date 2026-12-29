@@ -347,6 +347,10 @@ public class ClingPlayer {
 
         @Override
         public Class<? extends AbstractState<?>> play(String speed) {
+            // the last track may have ended just as it was paused
+            if (!getTransport().audio.isPlaying()) {
+                return Halted.class;
+            }
             getTransport().audio.resume();
             return Running.class;
         }
