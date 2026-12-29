@@ -60,5 +60,6 @@ def _roles(mark: ast.expr) -> list[str]:
 
 
 def _domain_roles(domain: str) -> tuple[str, ...]:
-    """Return the first role of the player kind behind a provider domain."""
-    return tuple(f"{kind}-1" for kind, name in areas.PLAYER_DOMAINS.items() if name == domain)
+    """Return the first role of the player kind behind a provider domain, and its journey's own."""
+    kinds = tuple(f"{kind}-1" for kind, name in areas.PLAYER_DOMAINS.items() if name == domain)
+    return areas.with_journey_roles(kinds, (domain,))

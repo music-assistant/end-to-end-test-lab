@@ -287,14 +287,15 @@ def test_run_without_a_frontend_ref(monkeypatch: pytest.MonkeyPatch) -> None:
         (["--areas", "multi_channel"], ["surround player"]),
         (["--areas", "queue"], []),
         (["--all"], []),
-        (["--deep"], ["surround player"]),
+        (["--providers", "dlna"], ["Cling player"]),
+        (["--deep"], ["surround player", "Cling player"]),
         ([], []),
     ],
 )
 def test_run_builds_the_images_it_needs(
     monkeypatch: pytest.MonkeyPatch, args: list[str], built: list[str]
 ) -> None:
-    """A run builds the tests image of the frontend area and the 5.1 player before any lease."""
+    """A run builds the images only some runs need, and only those it needs, before any lease."""
     calls: list[str] = []
     served = frontend.Frontend("pr/12", "f" * 40, "2.17.409-3-gfffffff", Path("/p"))
 
@@ -309,6 +310,7 @@ def test_run_builds_the_images_it_needs(
     monkeypatch.setattr(frontend, "prepare", lambda *args: (served, False))
     monkeypatch.setattr(runs, "build_browser_image", partial(build, "browser"))
     monkeypatch.setattr(runs, "build_surround_image", partial(build, "surround player"))
+    monkeypatch.setattr(runs, "build_cling_image", partial(build, "Cling player"))
     monkeypatch.setattr(cli, "_run_all", run_all)
     config = load_config(REPO_ROOT / "config" / "lab.example.toml")
 

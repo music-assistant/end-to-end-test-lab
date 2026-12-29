@@ -66,6 +66,7 @@ def plan(
         domains = _domains(listed)
         purpose = areas.purpose("gate", ref, ",".join(gate_areas), ",".join(domains), keep=keep)
         roles = _narrowed(listed, gate_areas) if listed else areas.gate_roles(gate_areas)
+        roles = areas.with_journey_roles(roles, domains)
         # --providers picks only the players, so a narrowed run keeps the areas' audio source
         roles = areas.with_source(roles, gate_areas)
         # most areas run on fixed roles, so the listed players get their own journeys
@@ -93,9 +94,11 @@ def plan(
         # the listed players are the stage of the runs below, not a gate of their own
         pass
     elif listed:
-        purpose = areas.purpose("gate", ref, ",".join(_domains(listed)), keep=keep)
-        marker = areas.gate_expression((), _domains(listed))
-        specs.append(RunSpec("gate", purpose, _with_core(listed), marker, rerun=True))
+        domains = _domains(listed)
+        purpose = areas.purpose("gate", ref, ",".join(domains), keep=keep)
+        roles = areas.with_journey_roles(_with_core(listed), domains)
+        marker = areas.gate_expression((), domains)
+        specs.append(RunSpec("gate", purpose, roles, marker, rerun=True))
     else:
         roles = parse_roles(",".join(PLAYER_KINDS))
         purpose = areas.purpose("smoke", ref, keep=keep)

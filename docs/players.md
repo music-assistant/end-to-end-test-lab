@@ -98,6 +98,35 @@ Provider: `dlna` (`config/providers/setup`, no values). SSDP discovery on the ru
 renderer at provider load; MA names it after the friendly name (`-f`) and wraps it in a universal
 player `lab-dlna-1`.
 
+## cling
+
+A second DLNA renderer, on Cling 2.1.2: a UPnP library in Java that apps and streamers with a DLNA
+renderer build on, no longer maintained since 2019. gmediarender is on another library, `libupnp`,
+and the two answer differently, so a DLNA change is tried on both. It is no player kind:
+`--providers dlna` and the deep run boot it, the smoke test, `--all` and the `queue` area do not.
+
+Image `lab/cling-player:latest`: the players image plus a Java runtime, Cling built from its source
+at a pinned commit, and the player in `images/cling-player/`. Which actions it offers in which
+state, and what it answers and refuses, is Cling's own `AVTransportService`; the player adds only
+what Cling leaves to its maker:
+
+- `ClingPlayer.java`: what each transport state does, the volume, and the current and next track.
+- `Audio.java`: ffmpeg fetches and decodes the stream, and the next one starts right after it. The
+  pacer drains the FIFO at the PCM rate.
+- `EventClient.java`: sends the events, as Cling's own HTTP client does not start on a current
+  Java.
+
+Command: `ClingPlayer lab-cling-1 <uuid5 of run id and role> /fifo/pcm`. Provider: `dlna`, nothing
+to set up; discovery finds it next to `dlna-1`.
+
+Where it differs from gmediarender:
+
+- It refuses an empty next URI with error 402, so the server cannot take back a next track it has
+  set. gmediarender accepts one.
+- It starts without media (`NO_MEDIA_PRESENT`), where `Stop` is the only action it offers and even
+  that one is refused with error 701. gmediarender starts stopped and offers `PLAY`.
+- It offers `Next` and `Previous` while it plays, and no `Seek` while it is paused.
+
 ## slim
 
 `sh -c "exec squeezelite -o - -a 16 -r 48000 -R -u X -s ma -m <locally administered MAC from run id and

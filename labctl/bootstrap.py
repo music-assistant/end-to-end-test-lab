@@ -42,6 +42,7 @@ LOCAL_PLAYER_PROVIDERS = ("sync_group", "builtin_player")
 PROVIDER_DOMAINS = {
     "airplay": "airplay",
     "dlna": "dlna",
+    "cling": "dlna",
     "slim": "squeezelite",
     "snap": "snapcast",
     "mpd": "mpd",

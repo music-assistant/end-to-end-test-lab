@@ -128,6 +128,8 @@ def run(
             _build_image("browser", runs.build_browser_image)
         if any(areas.SURROUND_ROLE in spec.roles for spec in specs):
             _build_image("surround player", runs.build_surround_image)
+        if any(areas.CLING_ROLE in spec.roles for spec in specs):
+            _build_image("Cling player", runs.build_cling_image)
         exit_code = _run_all(config, ref, specs, test_expr, keep, served)
     except subprocess.CalledProcessError as err:
         raise click.ClickException(f"{' '.join(err.cmd)} failed: {err.stderr or ''}") from err
