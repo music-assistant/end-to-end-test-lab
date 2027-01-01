@@ -15,6 +15,7 @@ from labctl.media_server import MediaServer
 from labctl.protocols import (
     linked_domains,
     output_option,
+    output_pending,
     player_of_protocol,
     protocol_id,
     protocol_key,
@@ -100,7 +101,7 @@ async def bootstrap(
             await _wait_track_count(client, track_count)
         await _name_mpd_players(client, roles)
         await _approve_sources(client, roles)
-        players = await _wait_players(client, roles, devices)
+        players = await _wait_players(client, roles, devices, protocol)
         if protocol is not None:
             await _pin_outputs(client, [players[device] for device in devices], protocol)
         await _prepare_players(client, players, roles)
@@ -334,11 +335,15 @@ async def _wait_track_count(client: MusicAssistantClient, expected: int) -> None
 
 
 async def _wait_players(
-    client: MusicAssistantClient, roles: tuple[str, ...], devices: dict[str, Device]
+    client: MusicAssistantClient,
+    roles: tuple[str, ...],
+    devices: dict[str, Device],
+    protocol: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Wait until every role (`lab-<role>`) and device is an available player; return them by id.
 
-    A device's player counts once the server has linked every provider of the device into it.
+    A device's player counts once the server has linked every provider of the device into it. With
+    `protocol`, its output over that provider domain has to be available too.
     """
     wanted = len(roles) + len(devices)
     found: dict[str, dict[str, Any]] = {}
@@ -359,6 +364,9 @@ async def _wait_players(
                             [o["protocol_domain"] for o in player["output_protocols"]],
                         ):
                             linked = linked_domains(player)
+                            # the server refuses to pin an output that is not available yet
+                            if protocol is not None and output_pending(player, protocol):
+                                linked.discard(protocol)
                             unlinked[device_id] = [d for d in device.providers if d not in linked]
                             if not unlinked[device_id]:
                                 found[device_id] = player

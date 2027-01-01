@@ -227,6 +227,51 @@ async def test_device_missing_a_protocol() -> None:
         await bootstrap._wait_players(cast(Any, server), (), {"frame-1": FRAME})
 
 
+class NativeServer:
+    """A server that lists a WiiM's native output as available from a given player read on."""
+
+    def __init__(self, available_at: int) -> None:
+        """Take the player read at which the native output becomes available."""
+        self._available_at = available_at
+        self._reads = 0
+
+    async def send_command(self, command: str, **kwargs: Any) -> Any:
+        """Answer a player read."""
+        assert command == "players/all", command
+        self._reads += 1
+        output = {
+            "output_protocol_id": "native",
+            "protocol_domain": "wiim",
+            "is_native": True,
+            "available": self._reads >= self._available_at,
+        }
+        return [
+            {
+                "player_id": WIIM_ID,
+                "name": "WiiM",
+                "provider": "wiim--x1",
+                "available": True,
+                "output_protocols": [output],
+            }
+        ]
+
+
+async def test_device_waits_for_the_output_to_pin() -> None:
+    """In a run over one protocol a device counts once its output of it is available."""
+    server = NativeServer(available_at=3)
+    devices = {"wiim-1": Device(("wiim",), "WiiM")}
+    players = await bootstrap._wait_players(cast(Any, server), (), devices, "wiim")
+    assert players["wiim-1"]["output_protocols"][0]["available"]
+
+
+async def test_device_output_to_pin_never_available() -> None:
+    """A device whose output to pin stays unavailable fails bootstrap, naming the protocol."""
+    server = NativeServer(available_at=10**9)
+    devices = {"wiim-1": Device(("wiim",), "WiiM")}
+    with pytest.raises(RuntimeError, match=r"\['wiim-1 without wiim'\]$"):
+        await bootstrap._wait_players(cast(Any, server), (), devices, "wiim")
+
+
 async def test_pin_outputs() -> None:
     """Each device player is pinned to its output of the protocol; one without it is left alone."""
     server = PlayersServer([])
