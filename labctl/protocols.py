@@ -74,6 +74,19 @@ def output_option(player: dict[str, Any], domain: str) -> str | None:
     return None
 
 
+def output_pending(player: dict[str, Any], domain: str) -> bool:
+    """Return whether the player lists its own output over `domain` as not available yet.
+
+    The server refuses to pin a player to such an output.
+    """
+    return any(
+        output["protocol_domain"] == domain
+        and not output.get("derived_from")
+        and not output["available"]
+        for output in player["output_protocols"]
+    )
+
+
 def keeps_group_on(player: dict[str, Any], domain: str) -> bool:
     """Return whether a group the player leads stays on `domain` once its output is pinned there.
 

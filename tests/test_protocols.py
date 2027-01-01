@@ -8,6 +8,7 @@ from labctl.protocols import (
     keeps_group_on,
     linked_domains,
     output_option,
+    output_pending,
     player_of_protocol,
     protocol_id,
     protocol_ids,
@@ -128,6 +129,21 @@ def test_linked_domains() -> None:
 def test_output_option(player: dict[str, Any], domain: str, expected: str | None) -> None:
     """A protocol's own output is the value to pin, `native` for the native one; control none."""
     assert output_option(player, domain) == expected
+
+
+@pytest.mark.parametrize(
+    ("outputs", "expected"),
+    [
+        ([output("native", "wiim")], False),
+        ([output("native", "wiim", available=False)], True),
+        ([output("dl1", "dlna", available=False)], False),
+        ([output("ss1", "wiim", derived_from="ap2", available=False)], False),
+    ],
+    ids=["available", "unavailable", "no_output", "derived"],
+)
+def test_output_pending(outputs: list[dict[str, Any]], expected: bool) -> None:
+    """Only a protocol's own output that is not available yet is pending."""
+    assert output_pending({"output_protocols": outputs}, "wiim") is expected
 
 
 @pytest.mark.parametrize(
